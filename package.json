@@ -1,0 +1,15 @@
+{
+  "name": "cashconnect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CashConnect — Hyperlocal Peer-to-Peer Cash and Digital Payment Matching Platform",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c blue,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "test": "npm --prefix backend test && npm --prefix frontend test",
+    "seed": "npm --prefix backend run seed"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

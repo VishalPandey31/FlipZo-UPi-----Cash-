@@ -1,0 +1,620 @@
+import { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+import { z } from 'zod';
+import { cache } from '../config/redis.js';
+import { env } from '../config/env.js';
+import { Session } from '../models/Session.js';
+import { User } from '../models/User.js';
+import { sendEmail, sendSmsOtp, getIntegrationStatus } from '../services/adapters.js';
+import { recordAuditLog } from '../services/auditService.js';
+import { assertNotBanEvading, normalizeDeviceHash } from '../services/faceVerificationService.js';
+import { AppError } from '../utils/AppError.js';
+import {
+  generateNumericOtp,
+  generateRandomToken,
+  hashPassword,
+  hashToken,
+  verifyPassword,
+} from '../utils/security.js';
+import { RefreshTokenPayload, signAccessToken, signRefreshToken } from '../middleware/auth.js';
+
+export const signupSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
+  email: z.string().trim().email('Valid email required').toLowerCase(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[+]?[0-9]{10,15}$/, 'Valid mobile number (10-15 digits) required'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(100)
+    .regex(/[A-Z]/, 'Password must contain an uppercase letter')
+    .regex(/[0-9]/, 'Password must contain a number'),
+  preferredMeetupArea: z.string().trim().max(120).optional(),
+});
+
+export const loginSchema = z.object({
+  identifier: z.string().trim().min(3, 'Email or phone is required'),
+  password: z.string().min(1, 'Password is required'),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email().toLowerCase(),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(10),
+  newPassword: z
+    .string()
+    .min(8)
+    .max(100)
+    .regex(/[A-Z]/, 'Must contain uppercase letter')
+    .regex(/[0-9]/, 'Must contain number'),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z
+    .string()
+    .min(8)
+    .max(100)
+    .regex(/[A-Z]/, 'Must contain uppercase letter')
+    .regex(/[0-9]/, 'Must contain number'),
+});
+
+export const sendLoginOtpSchema = z.object({
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number'),
+});
+
+export const verifyLoginOtpSchema = z.object({
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid mobile number'),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP'),
+  name: z.string().trim().min(2).max(80).optional(),
+});
+
+function normalizeIndianPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  if (raw.startsWith('+')) return `+${digits}`;
+  return `+${digits}`;
+}
+
+function setAuthCookies(res: Response, refreshToken: string, csrfToken: string): void {
+  const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
+  res.cookie('cc_refresh', refreshToken, {
+    httpOnly: true,
+    secure: env.COOKIE_SECURE,
+    sameSite: env.COOKIE_SAME_SITE,
+    maxAge: maxAgeMs,
+    path: '/api/auth',
+  });
+  res.cookie('cc_csrf', csrfToken, {
+    httpOnly: false,
+    secure: env.COOKIE_SECURE,
+    sameSite: env.COOKIE_SAME_SITE,
+    maxAge: maxAgeMs,
+    path: '/',
+  });
+}
+
+function clearAuthCookies(res: Response): void {
+  res.clearCookie('cc_refresh', { path: '/api/auth' });
+  res.clearCookie('cc_csrf', { path: '/' });
+}
+
+export async function signup(req: Request, res: Response): Promise<void> {
+  const { name, email, phone, password, preferredMeetupArea } = req.body as z.infer<
+    typeof signupSchema
+  >;
+
+  const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
+  await assertNotBanEvading({
+    deviceHash,
+    phone,
+    ipAddress: req.ip,
+  });
+
+  const existing = await User.findOne({ $or: [{ email }, { phone }] });
+  if (existing) {
+    throw new AppError(
+      existing.email === email
+        ? 'An account with this email already exists.'
+        : 'An account with this mobile number already exists.',
+      409,
+      'DUPLICATE_ACCOUNT'
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+  const emailVerifyRaw = generateRandomToken(24);
+
+  // Role is ALWAYS 'USER' on public signup - never accept role from client
+  const user = await User.create({
+    name,
+    email,
+    phone,
+    passwordHash,
+    role: 'USER',
+    preferredMeetupArea: preferredMeetupArea || '',
+    ...(deviceHash ? { knownDeviceHashes: [deviceHash] } : {}),
+    emailVerificationTokenHash: hashToken(emailVerifyRaw),
+    emailVerificationExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+  });
+
+  const session = new Session({
+    userId: user._id,
+    refreshTokenHash: 'pending',
+    userAgent: req.headers['user-agent'] || 'unknown',
+    ipAddress: req.ip || 'unknown',
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
+  session.refreshTokenHash = hashToken(refreshToken);
+  await session.save();
+
+  const accessToken = signAccessToken(user);
+  const csrfToken = generateRandomToken(16);
+  setAuthCookies(res, refreshToken, csrfToken);
+
+  if (user.email) {
+    await sendEmail({
+      to: user.email,
+      subject: 'Verify your FlipZo email',
+      text: `Welcome to FlipZo! Your verification token is: ${emailVerifyRaw}`,
+      html: `<p>Welcome to <strong>FlipZo</strong>!</p><p>Use this verification code/link to confirm your email: <code>${emailVerifyRaw}</code></p>`,
+    });
+  }
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'USER_SIGNUP',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.status(201).json({
+    success: true,
+    data: {
+      accessToken,
+      csrfToken,
+      user: user.toOwnProfile(),
+    },
+  });
+}
+
+export async function login(req: Request, res: Response): Promise<void> {
+  const { identifier, password } = req.body as z.infer<typeof loginSchema>;
+  const normalized = identifier.toLowerCase();
+
+  const user = await User.findOne({
+    $or: [{ email: normalized }, { phone: identifier }],
+  }).select('+passwordHash');
+
+  if (!user) {
+    throw new AppError('Invalid credentials.', 401, 'INVALID_CREDENTIALS');
+  }
+
+  const valid = await verifyPassword(password, user.passwordHash);
+  if (!valid) {
+    await recordAuditLog({
+      actorId: user._id,
+      action: 'LOGIN_FAILED',
+      targetType: 'User',
+      targetId: user._id.toString(),
+      ipAddress: req.ip,
+    });
+    throw new AppError('Invalid credentials.', 401, 'INVALID_CREDENTIALS');
+  }
+
+  if (user.accountStatus !== 'ACTIVE') {
+    throw new AppError(
+      `Account is ${user.accountStatus.toLowerCase()}. Contact support for assistance.`,
+      403,
+      'ACCOUNT_RESTRICTED'
+    );
+  }
+
+  user.lastActiveAt = new Date();
+  const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
+  await assertNotBanEvading({
+    deviceHash,
+    phone: user.phone,
+    actorId: user._id,
+    ipAddress: req.ip,
+  });
+  if (deviceHash && !user.knownDeviceHashes.includes(deviceHash)) {
+    user.knownDeviceHashes.push(deviceHash);
+  }
+  await user.save();
+
+  const session = new Session({
+    userId: user._id,
+    refreshTokenHash: 'pending',
+    userAgent: req.headers['user-agent'] || 'unknown',
+    ipAddress: req.ip || 'unknown',
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
+  session.refreshTokenHash = hashToken(refreshToken);
+  await session.save();
+
+  const accessToken = signAccessToken(user);
+  const csrfToken = generateRandomToken(16);
+  setAuthCookies(res, refreshToken, csrfToken);
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'USER_LOGIN',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      accessToken,
+      csrfToken,
+      user: user.toOwnProfile(),
+    },
+  });
+}
+
+export async function refresh(req: Request, res: Response): Promise<void> {
+  const rawToken = req.cookies?.cc_refresh as string | undefined;
+  if (!rawToken) {
+    throw new AppError('Refresh token missing.', 401, 'NO_REFRESH_TOKEN');
+  }
+
+  let decoded: RefreshTokenPayload;
+  try {
+    decoded = jwt.verify(rawToken, env.JWT_REFRESH_SECRET) as RefreshTokenPayload;
+  } catch {
+    clearAuthCookies(res);
+    throw new AppError('Refresh token expired or invalid.', 401, 'INVALID_REFRESH_TOKEN');
+  }
+
+  const session = await Session.findOne({
+    _id: decoded.sid,
+    userId: decoded.sub,
+    revokedAt: { $exists: false },
+    expiresAt: { $gt: new Date() },
+  });
+
+  if (!session || session.refreshTokenHash !== hashToken(rawToken)) {
+    clearAuthCookies(res);
+    throw new AppError('Session is invalid or revoked.', 401, 'SESSION_REVOKED');
+  }
+
+  const user = await User.findById(decoded.sub);
+  if (!user || user.accountStatus !== 'ACTIVE') {
+    clearAuthCookies(res);
+    throw new AppError('Account unavailable.', 403, 'ACCOUNT_RESTRICTED');
+  }
+
+  // Rotate refresh token
+  const newRefreshToken = signRefreshToken(user._id.toString(), session._id.toString());
+  session.refreshTokenHash = hashToken(newRefreshToken);
+  session.expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await session.save();
+
+  const accessToken = signAccessToken(user);
+  const csrfToken = generateRandomToken(16);
+  setAuthCookies(res, newRefreshToken, csrfToken);
+
+  res.json({
+    success: true,
+    data: {
+      accessToken,
+      csrfToken,
+      user: user.toOwnProfile(),
+    },
+  });
+}
+
+export async function logout(req: Request, res: Response): Promise<void> {
+  const rawToken = req.cookies?.cc_refresh as string | undefined;
+  if (rawToken) {
+    try {
+      const decoded = jwt.verify(rawToken, env.JWT_REFRESH_SECRET) as RefreshTokenPayload;
+      await Session.updateOne(
+        { _id: decoded.sid, userId: decoded.sub },
+        { $set: { revokedAt: new Date() } }
+      );
+    } catch {
+      // Ignore expired tokens on logout
+    }
+  }
+  clearAuthCookies(res);
+  res.json({ success: true, data: { message: 'Logged out successfully.' } });
+}
+
+export async function listSessions(req: Request, res: Response): Promise<void> {
+  const sessions = await Session.find({
+    userId: req.user!._id,
+    revokedAt: { $exists: false },
+    expiresAt: { $gt: new Date() },
+  })
+    .sort({ createdAt: -1 })
+    .select('_id userAgent ipAddress createdAt expiresAt');
+
+  res.json({ success: true, data: { sessions } });
+}
+
+export async function revokeSession(req: Request, res: Response): Promise<void> {
+  const { sessionId } = req.params;
+  const result = await Session.updateOne(
+    { _id: sessionId, userId: req.user!._id },
+    { $set: { revokedAt: new Date() } }
+  );
+  if (result.matchedCount === 0) {
+    throw new AppError('Session not found.', 404, 'NOT_FOUND');
+  }
+  res.json({ success: true, data: { message: 'Session revoked.' } });
+}
+
+export async function logoutAll(req: Request, res: Response): Promise<void> {
+  await Session.updateMany(
+    { userId: req.user!._id, revokedAt: { $exists: false } },
+    { $set: { revokedAt: new Date() } }
+  );
+  clearAuthCookies(res);
+  res.json({ success: true, data: { message: 'All sessions signed out.' } });
+}
+
+export async function forgotPassword(req: Request, res: Response): Promise<void> {
+  const { email } = req.body as z.infer<typeof forgotPasswordSchema>;
+  const user = await User.findOne({ email });
+
+  let devResetToken: string | undefined;
+
+  if (user && user.email) {
+    const rawToken = generateRandomToken(24);
+    user.passwordResetTokenHash = hashToken(rawToken);
+    user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
+    await user.save();
+
+    const resetUrl = `${env.CLIENT_URL}/reset-password?token=${rawToken}`;
+    const result = await sendEmail({
+      to: user.email,
+      subject: 'FlipZo Password Reset',
+      text: `Reset your password using this link (valid 30 minutes): ${resetUrl}`,
+      html: `<p>Click to reset your FlipZo password (valid 30 minutes): <a href="${resetUrl}">${resetUrl}</a></p>`,
+    });
+
+    if (env.NODE_ENV !== 'production' && result.mode === 'dev-log') {
+      devResetToken = rawToken;
+    }
+
+    await recordAuditLog({
+      actorId: user._id,
+      action: 'PASSWORD_RESET_REQUESTED',
+      targetType: 'User',
+      targetId: user._id.toString(),
+      ipAddress: req.ip,
+    });
+  }
+
+  // Always return generic success to avoid email enumeration
+  res.json({
+    success: true,
+    data: {
+      message: 'If an account matches that email, password reset instructions have been sent.',
+      ...(devResetToken ? { devNote: 'SMTP not configured; local dev token provided.', devResetToken } : {}),
+    },
+  });
+}
+
+export async function resetPassword(req: Request, res: Response): Promise<void> {
+  const { token, newPassword } = req.body as z.infer<typeof resetPasswordSchema>;
+  const hashed = hashToken(token);
+
+  const user = await User.findOne({
+    passwordResetTokenHash: hashed,
+    passwordResetExpiresAt: { $gt: new Date() },
+  }).select('+passwordResetTokenHash +passwordResetExpiresAt');
+
+  if (!user) {
+    throw new AppError('Reset token is invalid or has expired.', 400, 'INVALID_RESET_TOKEN');
+  }
+
+  user.passwordHash = await hashPassword(newPassword);
+  user.passwordResetTokenHash = undefined;
+  user.passwordResetExpiresAt = undefined;
+  await user.save();
+
+  await Session.updateMany(
+    { userId: user._id, revokedAt: { $exists: false } },
+    { $set: { revokedAt: new Date() } }
+  );
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'PASSWORD_RESET_COMPLETED',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.json({ success: true, data: { message: 'Password updated. Please log in again.' } });
+}
+
+export async function changePassword(req: Request, res: Response): Promise<void> {
+  const { currentPassword, newPassword } = req.body as z.infer<typeof changePasswordSchema>;
+  const user = await User.findById(req.user!._id).select('+passwordHash');
+  if (!user) {
+    throw new AppError('User not found.', 404, 'NOT_FOUND');
+  }
+
+  const valid = await verifyPassword(currentPassword, user.passwordHash);
+  if (!valid) {
+    throw new AppError('Current password is incorrect.', 400, 'INVALID_PASSWORD');
+  }
+
+  user.passwordHash = await hashPassword(newPassword);
+  await user.save();
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'PASSWORD_CHANGED',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.json({ success: true, data: { message: 'Password updated successfully.' } });
+}
+
+export async function getIntegrationsInfo(_req: Request, res: Response): Promise<void> {
+  res.json({ success: true, data: { integrations: getIntegrationStatus() } });
+}
+
+export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
+  const { phone } = req.body as z.infer<typeof sendLoginOtpSchema>;
+  const normalizedPhone = normalizeIndianPhone(phone);
+
+  const existingUser = await User.findOne({ phone: normalizedPhone });
+  if (existingUser && existingUser.accountStatus !== 'ACTIVE') {
+    throw new AppError(
+      `Account is ${existingUser.accountStatus.toLowerCase()}. Contact support for assistance.`,
+      403,
+      'ACCOUNT_RESTRICTED'
+    );
+  }
+
+  const otp = generateNumericOtp(6);
+  await cache.set(`auth-otp:${normalizedPhone}`, hashToken(otp), 600);
+  const delivery = await sendSmsOtp(normalizedPhone, otp);
+
+  res.json({
+    success: true,
+    data: {
+      phone: normalizedPhone,
+      isNewUser: !existingUser,
+      mode: delivery.mode,
+      message:
+        delivery.mode === 'twilio'
+          ? `6-digit OTP sent to ${normalizedPhone}.`
+          : `Local dev mode: OTP generated for ${normalizedPhone}.`,
+      ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
+    },
+  });
+}
+
+export async function verifyLoginOtp(req: Request, res: Response): Promise<void> {
+  const { phone, otp, name } = req.body as z.infer<typeof verifyLoginOtpSchema>;
+  const normalizedPhone = normalizeIndianPhone(phone);
+  const failKey = `auth-otp-fails:${normalizedPhone}`;
+  const failCount = Number((await cache.get(failKey)) || '0');
+  if (failCount >= 5) {
+    throw new AppError(
+      'Too many failed OTP attempts. Please request a fresh OTP after 10 minutes.',
+      429,
+      'TOO_MANY_OTP_ATTEMPTS'
+    );
+  }
+
+  const cacheKey = `auth-otp:${normalizedPhone}`;
+  const storedHash = await cache.get(cacheKey);
+
+  if (!storedHash || storedHash !== hashToken(otp)) {
+    await cache.set(failKey, String(failCount + 1), 600);
+    throw new AppError('Invalid or expired OTP. Please request a new code.', 400, 'INVALID_OTP');
+  }
+  await cache.del(failKey);
+
+  const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
+  await assertNotBanEvading({
+    deviceHash,
+    phone: normalizedPhone,
+    ipAddress: req.ip,
+  });
+
+  let user = await User.findOne({ phone: normalizedPhone });
+  if (!user) {
+    if (!name || name.trim().length < 2) {
+      throw new AppError(
+        'Please enter your full name to finish creating your FlipZo account.',
+        400,
+        'NAME_REQUIRED_FOR_SIGNUP'
+      );
+    }
+    // Create new mobile-verified USER account (never trust role from client)
+    const randomPwdHash = await hashPassword(generateRandomToken(24));
+    user = await User.create({
+      name: name.trim(),
+      phone: normalizedPhone,
+      passwordHash: randomPwdHash,
+      role: 'USER',
+      ...(deviceHash ? { knownDeviceHashes: [deviceHash] } : {}),
+      verificationStatus: {
+        emailVerified: false,
+        phoneVerified: true,
+        identityVerified: false,
+        level: 'BASIC',
+      },
+      isAvailable: true,
+    });
+  } else {
+    if (user.accountStatus !== 'ACTIVE') {
+      throw new AppError(
+        `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
+        403,
+        'ACCOUNT_RESTRICTED'
+      );
+    }
+    user.verificationStatus.phoneVerified = true;
+    if (user.verificationStatus.level === 'UNVERIFIED') {
+      user.verificationStatus.level = 'BASIC';
+    }
+    user.lastActiveAt = new Date();
+    if (deviceHash && !user.knownDeviceHashes.includes(deviceHash)) {
+      user.knownDeviceHashes.push(deviceHash);
+    }
+    await user.save();
+  }
+
+  await cache.del(cacheKey);
+
+  const session = new Session({
+    userId: user._id,
+    refreshTokenHash: 'pending',
+    userAgent: req.headers['user-agent'] || 'unknown',
+    ipAddress: req.ip || 'unknown',
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+  });
+  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
+  session.refreshTokenHash = hashToken(refreshToken);
+  await session.save();
+
+  const accessToken = signAccessToken(user);
+  const csrfToken = generateRandomToken(16);
+  setAuthCookies(res, refreshToken, csrfToken);
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'USER_OTP_LOGIN',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      accessToken,
+      csrfToken,
+      user: user.toOwnProfile(),
+    },
+  });
+}

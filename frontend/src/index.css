@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+    overflow-x: clip;
+    overflow-y: auto;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+    min-height: 100%;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.leaflet-container {
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  z-index: 1;
+}
+
+/* Safe area padding for mobile bottom navigation */
+.pb-safe {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+}
+
+@keyframes flipzo-scan-bar {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+.animate-flipzo-scan {
+  animation: flipzo-scan-bar 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.flipzo-purple-gradient {
+  background: linear-gradient(135deg, #6d28d9 0%, #7c3aed 55%, #5b21b6 100%);
+}
+
+.flipzo-card-surface {
+  background: #ffffff;
+  border: 1px solid rgba(139, 92, 246, 0.14);
+  box-shadow: 0 4px 20px -4px rgba(109, 40, 217, 0.08);
+}

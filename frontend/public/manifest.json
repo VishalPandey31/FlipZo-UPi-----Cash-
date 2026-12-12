@@ -1,0 +1,32 @@
+{
+  "id": "/app",
+  "name": "FlipZo — Cash ↔ UPI",
+  "short_name": "FlipZo",
+  "description": "Cash ho ya UPI, Exchange karo! Hyperlocal peer-to-peer cash and UPI matching.",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#6D28D9",
+  "theme_color": "#6D28D9",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
