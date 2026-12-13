@@ -1,9 +1,13 @@
 import { Router } from 'express';
 import multer from 'multer';
 import {
+  getPrivateKycAsset,
   getVerificationStatus,
+  sendEmailSchema,
   sendEmailVerification,
   sendPhoneOtp,
+  submitFullKycSchema,
+  submitFullProductionKyc,
   submitIdentityVerification,
   submitKycSchema,
   verifyEmail,
@@ -27,13 +31,23 @@ router.use(authenticate);
 router.get('/status', asyncHandler(getVerificationStatus));
 router.post('/phone/send', otpLimiter, asyncHandler(sendPhoneOtp));
 router.post('/phone/verify', otpLimiter, validateBody(verifyOtpSchema), asyncHandler(verifyPhoneOtp));
-router.post('/email/send', otpLimiter, asyncHandler(sendEmailVerification));
-router.post('/email/verify', validateBody(verifyEmailSchema), asyncHandler(verifyEmail));
+router.post('/email/send', otpLimiter, validateBody(sendEmailSchema), asyncHandler(sendEmailVerification));
+router.post('/email/verify', otpLimiter, validateBody(verifyEmailSchema), asyncHandler(verifyEmail));
 router.post(
   '/identity',
   upload.single('document'),
   validateBody(submitKycSchema),
   asyncHandler(submitIdentityVerification)
 );
+router.post(
+  '/full-kyc',
+  upload.fields([
+    { name: 'document', maxCount: 1 },
+    { name: 'selfie', maxCount: 1 },
+  ]),
+  validateBody(submitFullKycSchema),
+  asyncHandler(submitFullProductionKyc)
+);
+router.get('/kyc-asset/:submissionId/:kind', asyncHandler(getPrivateKycAsset));
 
 export default router;

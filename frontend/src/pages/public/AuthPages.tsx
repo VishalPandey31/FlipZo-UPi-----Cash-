@@ -74,7 +74,7 @@ export function LoginPage() {
       setOtpSent(true);
       setIsNewUser(Boolean(res.data.data.isNewUser));
       setDevOtpHint(res.data.data.devOtp || '');
-      setResendTimer(30);
+      setResendTimer(60);
     } catch (err) {
       setError(getApiErrorMessage(err));
     } finally {
@@ -113,7 +113,7 @@ export function LoginPage() {
     try {
       const user = await login(values.identifier, values.password);
       if (user.role === 'ADMIN' || user.role === 'SUPPORT') {
-        navigate(from.startsWith('/admin') ? from : '/app', { replace: true });
+        navigate(from.startsWith('/admin') ? from : '/admin', { replace: true });
       } else {
         navigate(from, { replace: true });
       }
@@ -294,14 +294,17 @@ export function LoginPage() {
 
               <div className="text-center text-xs text-slate-500">
                 {resendTimer > 0 ? (
-                  <span>Resend OTP in {resendTimer}s</span>
+                  <span className="font-semibold text-fresh-700">
+                    OTP sent · Resend OTP in 00:{String(resendTimer).padStart(2, '0')}
+                  </span>
                 ) : (
                   <button
                     type="button"
+                    disabled={otpBusy || resendTimer > 0}
                     onClick={handleSendOtp}
-                    className="font-bold text-electric-600 hover:underline"
+                    className="font-bold text-electric-600 hover:underline disabled:opacity-50"
                   >
-                    Resend OTP
+                    {otpBusy ? 'Sending OTP...' : 'Resend OTP'}
                   </button>
                 )}
               </div>

@@ -136,6 +136,14 @@ export function AdminDashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
   };
 
+  const handleOpenEncryptedAsset = async (submissionId: string, kind: 'document' | 'selfie') => {
+    const res = await api.get(`/verification/kyc-asset/${submissionId}/${kind}`, {
+      responseType: 'blob',
+    });
+    const blobUrl = URL.createObjectURL(res.data as Blob);
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  };
+
   const handleUpdateReport = async (reportId: string, status: 'INVESTIGATING' | 'RESOLVED' | 'DISMISSED') => {
     await api.patch(`/admin/reports/${reportId}`, {
       status,
@@ -439,7 +447,7 @@ export function AdminDashboardPage() {
                 No identity verification submissions found.
               </p>
             ) : (
-              verifQ.data.submissions.map((s: { _id: string; documentType: string; documentLast4: string; status: string; userId?: { name: string; email: string } }) => (
+              verifQ.data.submissions.map((s: { _id: string; type?: string; documentType: string; documentLast4: string; status: string; reviewerNotes?: string; userId?: { name: string; email: string } }) => (
                 <div
                   key={s._id}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-soft"
@@ -451,25 +459,48 @@ export function AdminDashboardPage() {
                     <p className="text-xs text-slate-500">
                       {s.userId?.email} · Status: <strong>{s.status}</strong>
                     </p>
+                    {s.reviewerNotes && (
+                      <p className="mt-0.5 text-[11px] text-slate-500">{s.reviewerNotes}</p>
+                    )}
                   </div>
-                  {s.status === 'PENDING' && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleReviewKyc(s._id, 'APPROVED')}
-                        className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReviewKyc(s._id, 'REJECTED')}
-                        className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {s.type === 'FULL_KYC' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEncryptedAsset(s._id, 'document')}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                        >
+                          View ID Doc
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEncryptedAsset(s._id, 'selfie')}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                        >
+                          View Selfie
+                        </button>
+                      </>
+                    )}
+                    {s.status === 'PENDING' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleReviewKyc(s._id, 'APPROVED')}
+                          className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReviewKyc(s._id, 'REJECTED')}
+                          className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))
             )}

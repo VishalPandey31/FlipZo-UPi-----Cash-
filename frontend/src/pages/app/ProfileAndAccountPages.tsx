@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Bell,
   Bot,
   Camera,
@@ -11,6 +12,7 @@ import {
   History,
   Inbox,
   KeyRound,
+  Lock,
   LogOut,
   MapPin,
   Settings,
@@ -20,6 +22,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { FlipZoAiConcierge } from '../../components/ai/FlipZoAiConcierge';
+import { FlipZoLogo } from '../../components/ui/FlipZoLogo';
 import { ErrorState, LoadingSkeleton, VerificationBadge } from '../../components/ui/StateViews';
 import { useAuth } from '../../context/AuthContext';
 import { api, getApiErrorMessage } from '../../lib/api';
@@ -235,28 +238,68 @@ export function ProfilePage() {
 }
 
 export function VerificationCenterPage() {
-  const { refreshUser } = useAuth();
+  const { user, refreshUser } = useAuth();
   const queryClient = useQueryClient();
   const [phoneOtp, setPhoneOtp] = useState('');
   const [devOtpHint, setDevOtpHint] = useState('');
+  const [phoneCooldown, setPhoneCooldown] = useState(0);
+  const [phoneSending, setPhoneSending] = useState(false);
+  const [phoneSentMsg, setPhoneSentMsg] = useState('');
+  const [emailInput, setEmailInput] = useState(user?.email || '');
   const [emailToken, setEmailToken] = useState('');
   const [devEmailHint, setDevEmailHint] = useState('');
-  const [docType, setDocType] = useState('AADHAAR_MASKED');
-  const [docLast4, setDocLast4] = useState('');
+  const [emailCooldown, setEmailCooldown] = useState(0);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailSentMsg, setEmailSentMsg] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [aadhaarNumber, setAadhaarNumber] = useState('');
+  const [panNumber, setPanNumber] = useState('');
   const [docFile, setDocFile] = useState<File | null>(null);
+  const [selfieFile, setSelfieFile] = useState<File | null>(null);
+  const [selfiePreview, setSelfiePreview] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(true);
+  const [kycBusy, setKycBusy] = useState(false);
+  const [kycErr, setKycErr] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const [feedback, setFeedback] = useState('');
   const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (phoneCooldown <= 0) return;
+    const t = setTimeout(() => setPhoneCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [phoneCooldown]);
+
+  useEffect(() => {
+    if (emailCooldown <= 0) return;
+    const t = setTimeout(() => setEmailCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [emailCooldown]);
+
+  useEffect(() => {
+    return () => {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['verification-status'],
     queryFn: async () => {
       const res = await api.get('/verification/status');
-      return res.data.data as {
+      const payload = res.data.data as {
         verificationStatus: {
           emailVerified: boolean;
           phoneVerified: boolean;
           identityVerified: boolean;
+          liveSelfieVerified?: boolean;
           level: 'UNVERIFIED' | 'BASIC' | 'VERIFIED';
+        };
+        integrations?: {
+          strictKycGate?: boolean;
+          kycProvider?: { provider: string };
+          fileStorage?: { provider: string };
         };
         submissions: Array<{
           _id: string;
@@ -267,19 +310,100 @@ export function VerificationCenterPage() {
           createdAt: string;
         }>;
       };
+      if (
+        payload.verificationStatus.identityVerified &&
+        !user?.verificationStatus?.identityVerified
+      ) {
+        void refreshUser();
+      }
+      return payload;
     },
+    refetchInterval: user?.verificationStatus?.identityVerified ? false : 10_000,
   });
 
   if (isLoading) return <LoadingSkeleton rows={3} />;
   if (isError) return <ErrorState message={getApiErrorMessage(error)} onRetry={() => refetch()} />;
 
   const status = data!.verificationStatus;
+  const latestKycSubmission = data!.submissions.find(
+    (s) => s.type === 'FULL_KYC' || s.type === 'IDENTITY_KYC'
+  );
+  const pendingKycSubmission =
+    latestKycSubmission?.status === 'PENDING' ? latestKycSubmission : undefined;
+  const rejectedKycSubmission =
+    !status.identityVerified && !pendingKycSubmission && latestKycSubmission?.status === 'REJECTED'
+      ? latestKycSubmission
+      : undefined;
+  const allChecksComplete =
+    status.phoneVerified && status.emailVerified && status.identityVerified;
+
+  const stopCamera = () => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setCameraOpen(false);
+  };
+
+  const openLiveCamera = async () => {
+    setErr('');
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setErr('Live camera stream requires HTTPS on mobile; use Capture Selfie Photo button below.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play();
+        }
+      }, 60);
+    } catch {
+      setErr('Camera permission denied or HTTP mode on phone — use Upload / Camera Photo button below.');
+    }
+  };
+
+  const captureLiveSelfie = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 480;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const file = new File([blob], `live-selfie-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        setSelfieFile(file);
+        setSelfiePreview(URL.createObjectURL(blob));
+        stopCamera();
+      },
+      'image/jpeg',
+      0.88
+    );
+  };
 
   const sendOtp = async () => {
+    if (phoneCooldown > 0 || phoneSending) return;
     setErr('');
-    const res = await api.post('/verification/phone/send');
-    setFeedback(res.data.data.message);
-    if (res.data.data.devOtp) setDevOtpHint(res.data.data.devOtp);
+    setPhoneSending(true);
+    try {
+      const res = await api.post('/verification/phone/send');
+      setFeedback(res.data.data.message);
+      setPhoneSentMsg(`OTP sent to ${user?.phone || 'your mobile number'}`);
+      setPhoneCooldown(60);
+      if (res.data.data.devOtp) setDevOtpHint(res.data.data.devOtp);
+    } catch (error) {
+      setErr(getApiErrorMessage(error));
+    } finally {
+      setPhoneSending(false);
+    }
   };
 
   const verifyOtp = async (e: React.FormEvent) => {
@@ -288,6 +412,8 @@ export function VerificationCenterPage() {
     try {
       await api.post('/verification/phone/verify', { otp: phoneOtp });
       setFeedback('Mobile number verified!');
+      setPhoneCooldown(0);
+      setPhoneSentMsg('');
       await refreshUser();
       queryClient.invalidateQueries({ queryKey: ['verification-status'] });
     } catch (error) {
@@ -296,18 +422,34 @@ export function VerificationCenterPage() {
   };
 
   const sendEmailCode = async () => {
+    if (emailCooldown > 0 || emailSending) return;
     setErr('');
-    const res = await api.post('/verification/email/send');
-    setFeedback(res.data.data.message);
-    if (res.data.data.devEmailToken) setDevEmailHint(res.data.data.devEmailToken);
+    setEmailSending(true);
+    try {
+      const targetEmail = emailInput.trim();
+      const res = await api.post('/verification/email/send', targetEmail ? { email: targetEmail } : {});
+      setFeedback(res.data.data.message);
+      setEmailSentMsg(`OTP sent to ${res.data.data.email || targetEmail || user?.email || 'your email'}`);
+      setEmailCooldown(60);
+      if (res.data.data.devEmailOtp || res.data.data.devEmailToken) {
+        setDevEmailHint(res.data.data.devEmailOtp || res.data.data.devEmailToken);
+      }
+      await refreshUser();
+    } catch (error) {
+      setErr(getApiErrorMessage(error));
+    } finally {
+      setEmailSending(false);
+    }
   };
 
   const verifyEmailCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
     try {
-      await api.post('/verification/email/verify', { token: emailToken });
+      await api.post('/verification/email/verify', { token: emailToken.trim(), otp: emailToken.trim() });
       setFeedback('Email verified!');
+      setEmailCooldown(0);
+      setEmailSentMsg('');
       await refreshUser();
       queryClient.invalidateQueries({ queryKey: ['verification-status'] });
     } catch (error) {
@@ -315,37 +457,86 @@ export function VerificationCenterPage() {
     }
   };
 
-  const submitKyc = async (e: React.FormEvent) => {
+  const submitFullKyc = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    setKycErr('');
+    const cleanFullName = fullName.trim();
+    if (cleanFullName.length < 3 || !/^[A-Za-z][A-Za-z\s.]{2,99}$/.test(cleanFullName)) {
+      const msg = 'Name galat hai — Aadhaar card par likha apna poora naam daalein.';
+      setKycErr(msg);
+      setErr(msg);
+      return;
+    }
+    if (!docFile) {
+      const msg = 'Please upload your Aadhaar or PAN Card photo.';
+      setKycErr(msg);
+      setErr(msg);
+      return;
+    }
+    if (!selfieFile) {
+      const msg = 'Please capture your live camera selfie before submitting.';
+      setKycErr(msg);
+      setErr(msg);
+      return;
+    }
+    setKycBusy(true);
     try {
       const form = new FormData();
-      form.append('documentType', docType);
-      form.append('documentLast4', docLast4);
-      if (docFile) form.append('document', docFile);
-      const res = await api.post('/verification/identity', form, {
+      form.append('fullName', cleanFullName);
+      form.append('aadhaarNumber', aadhaarNumber.replace(/\D/g, ''));
+      form.append('panNumber', panNumber.trim().toUpperCase());
+      form.append('consentAccepted', String(consentAccepted));
+      form.append('document', docFile);
+      form.append('selfie', selfieFile);
+      const res = await api.post('/verification/full-kyc', form, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setFeedback(res.data.data.message);
-      setDocLast4('');
+      setAadhaarNumber('');
+      setPanNumber('');
       setDocFile(null);
-      refetch();
+      setSelfieFile(null);
+      await refreshUser();
+      await refetch();
     } catch (error) {
-      setErr(getApiErrorMessage(error));
+      const msg = getApiErrorMessage(error);
+      setKycErr(msg);
+      setErr(msg);
+    } finally {
+      setKycBusy(false);
     }
   };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto max-w-3xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-electric-200 bg-gradient-to-r from-navy-900 to-electric-900 p-5 text-white shadow-soft">
         <div>
-          <h1 className="text-2xl font-extrabold text-navy-900">Verification Center</h1>
-          <p className="mt-1 text-xs text-slate-600">
-            Verification badges only update after completing genuine verification checks.
+          <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-electric-200">
+            <Lock className="h-3.5 w-3.5" /> Verified &amp; Protected Account
+          </p>
+          <h1 className="mt-1 text-2xl font-extrabold">Complete Your Verification</h1>
+          <p className="mt-1 text-xs text-slate-300">
+            Complete Mobile, Email, Aadhaar + PAN &amp; Live Selfie to start safe exchanges.
           </p>
         </div>
         <VerificationBadge status={status} />
       </div>
+
+      {allChecksComplete && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-fresh-200 bg-fresh-50 p-4">
+          <div className="flex items-center gap-2.5 text-sm font-bold text-fresh-700">
+            <ShieldCheck className="h-5 w-5" />
+            <span>All 3 verification checks completed! Your FlipZo account is unlocked.</span>
+          </div>
+          <Link
+            to="/app"
+            className="inline-flex items-center gap-1.5 rounded-2xl bg-fresh-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-fresh-700"
+          >
+            Enter FlipZo App <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
 
       {feedback && (
         <div className="rounded-2xl bg-fresh-50 p-3.5 text-xs font-semibold text-fresh-600">
@@ -358,159 +549,345 @@ export function VerificationCenterPage() {
         </div>
       )}
 
-      {/* Mobile OTP */}
+      {/* Step 1: Mobile OTP */}
       <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-navy-900">1. Mobile Number Verification</h2>
           {status.phoneVerified ? (
             <span className="inline-flex items-center gap-1 text-xs font-bold text-fresh-600">
-              <CheckCircle2 className="h-4 w-4" /> Verified
+              <CheckCircle2 className="h-4 w-4" /> Verified ({user?.phone})
             </span>
           ) : (
             <button
               type="button"
+              disabled={phoneSending || phoneCooldown > 0}
               onClick={sendOtp}
-              className="rounded-xl bg-electric-600 px-3.5 py-1.5 text-xs font-bold text-white"
+              className="rounded-xl bg-electric-600 px-3.5 py-1.5 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-55"
             >
-              Send OTP
+              {phoneSending
+                ? 'Sending...'
+                : phoneCooldown > 0
+                  ? `Resend in 00:${String(phoneCooldown).padStart(2, '0')}`
+                  : phoneSentMsg
+                    ? 'Resend OTP'
+                    : 'Send Mobile OTP'}
             </button>
           )}
         </div>
         {!status.phoneVerified && (
-          <form onSubmit={verifyOtp} className="mt-3 flex flex-wrap gap-2">
-            <input
-              value={phoneOtp}
-              onChange={(e) => setPhoneOtp(e.target.value)}
-              placeholder="6-digit OTP"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-bold text-white"
-            >
-              Verify OTP
-            </button>
+          <form onSubmit={verifyOtp} className="mt-3 space-y-2.5">
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={phoneOtp}
+                onChange={(e) => setPhoneOtp(e.target.value)}
+                placeholder="6-digit Mobile OTP"
+                maxLength={6}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-bold text-white"
+              >
+                Verify Mobile OTP
+              </button>
+            </div>
+            {phoneSentMsg && (
+              <p className="inline-flex items-center gap-1.5 rounded-xl bg-fresh-50 px-3 py-1.5 text-xs font-semibold text-fresh-700">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>
+                  {phoneSentMsg}
+                  {phoneCooldown > 0
+                    ? ` · Resend in 00:${String(phoneCooldown).padStart(2, '0')}`
+                    : ' · You can resend OTP now'}
+                </span>
+              </p>
+            )}
             {devOtpHint && (
-              <span className="self-center text-xs font-semibold text-electric-700">
+              <p className="text-xs font-semibold text-electric-700">
                 Local Dev OTP: {devOtpHint}
-              </span>
+              </p>
             )}
           </form>
         )}
       </div>
 
-      {/* Email Verification */}
+      {/* Step 2: Gmail / Email 6-Digit OTP */}
       <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-navy-900">2. Email Verification</h2>
           {status.emailVerified ? (
             <span className="inline-flex items-center gap-1 text-xs font-bold text-fresh-600">
-              <CheckCircle2 className="h-4 w-4" /> Verified
+              <CheckCircle2 className="h-4 w-4" /> Verified ({user?.email})
             </span>
           ) : (
             <button
               type="button"
+              disabled={emailSending || emailCooldown > 0}
               onClick={sendEmailCode}
-              className="rounded-xl bg-electric-600 px-3.5 py-1.5 text-xs font-bold text-white"
+              className="rounded-xl bg-electric-600 px-3.5 py-1.5 text-xs font-bold text-white transition disabled:cursor-not-allowed disabled:opacity-55"
             >
-              Send Code
+              {emailSending
+                ? 'Sending...'
+                : emailCooldown > 0
+                  ? `Resend in 00:${String(emailCooldown).padStart(2, '0')}`
+                  : emailSentMsg
+                    ? 'Resend OTP'
+                    : 'Send Gmail OTP'}
             </button>
           )}
         </div>
         {!status.emailVerified && (
-          <form onSubmit={verifyEmailCode} className="mt-3 flex flex-wrap gap-2">
-            <input
-              value={emailToken}
-              onChange={(e) => setEmailToken(e.target.value)}
-              placeholder="Verification token"
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-bold text-white"
-            >
-              Verify Email
-            </button>
+          <form onSubmit={verifyEmailCode} className="mt-3 space-y-2.5">
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="email"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="yourname@gmail.com"
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+              <input
+                value={emailToken}
+                onChange={(e) => setEmailToken(e.target.value)}
+                placeholder="6-digit Gmail OTP"
+                maxLength={6}
+                className="w-40 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-navy-900 px-4 py-2 text-xs font-bold text-white"
+              >
+                Verify Gmail
+              </button>
+            </div>
+            {emailSentMsg && (
+              <p className="inline-flex items-center gap-1.5 rounded-xl bg-fresh-50 px-3 py-1.5 text-xs font-semibold text-fresh-700">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>
+                  {emailSentMsg}
+                  {emailCooldown > 0
+                    ? ` · Resend in 00:${String(emailCooldown).padStart(2, '0')}`
+                    : ' · You can resend OTP now'}
+                </span>
+              </p>
+            )}
             {devEmailHint && (
-              <span className="self-center text-xs font-semibold text-electric-700">
-                Dev Token: {devEmailHint}
-              </span>
+              <p className="text-xs font-semibold text-electric-700">
+                Dev Gmail OTP: {devEmailHint}
+              </p>
             )}
           </form>
         )}
       </div>
 
-      {/* Identity KYC */}
+      {/* Step 3: Full Encrypted KYC (Aadhaar + PAN + Doc + Live Selfie) */}
       <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-navy-900">3. Identity Verification (KYC)</h2>
-          {status.identityVerified && (
+          <div>
+            <h2 className="text-base font-bold text-navy-900">
+              3. Identity &amp; Live Selfie Verification
+            </h2>
+            <p className="mt-1 text-xs text-slate-600">
+              Verify your Aadhaar, PAN, ID card photo &amp; live selfie to keep FlipZo safe.
+            </p>
+          </div>
+          {status.identityVerified ? (
             <span className="inline-flex items-center gap-1 text-xs font-bold text-fresh-600">
-              <ShieldCheck className="h-4 w-4" /> Approved
+              <ShieldCheck className="h-4 w-4" /> Verified
             </span>
-          )}
+          ) : pendingKycSubmission ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800">
+              Under Review
+            </span>
+          ) : null}
         </div>
-        <p className="mt-1 text-xs text-slate-600">
-          Documents are reviewed privately by compliance staff and never shown to other users.
-        </p>
 
-        {!status.identityVerified && (
-          <form onSubmit={submitKyc} className="mt-4 space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <select
-                value={docType}
-                onChange={(e) => setDocType(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
-              >
-                <option value="AADHAAR_MASKED">Masked Aadhaar</option>
-                <option value="PAN">PAN Card</option>
-                <option value="DRIVING_LICENSE">Driving License</option>
-                <option value="PASSPORT">Passport</option>
-                <option value="VOTER_ID">Voter ID</option>
-              </select>
+        {!status.identityVerified && pendingKycSubmission && (
+          <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+            <p className="font-bold">Verification Under Review</p>
+            <p className="mt-1">
+              Your Aadhaar, PAN &amp; live selfie have been submitted. You will be notified once verification is complete.
+            </p>
+          </div>
+        )}
+
+        {rejectedKycSubmission && (
+          <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+            <p className="font-bold">Previous submission could not be verified</p>
+            <p className="mt-0.5">
+              Please re-submit with clear Aadhaar/PAN details and a matching live selfie.
+            </p>
+          </div>
+        )}
+
+        {!status.identityVerified && !pendingKycSubmission && (
+          <form onSubmit={submitFullKyc} className="mt-4 space-y-3.5">
+            {kycErr && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                {kycErr}
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-3">
               <input
                 required
-                maxLength={4}
-                minLength={4}
-                value={docLast4}
-                onChange={(e) => setDocLast4(e.target.value)}
-                placeholder="Last 4 characters (e.g. 4821)"
+                value={fullName}
+                onChange={(e) => {
+                  setFullName(e.target.value);
+                  if (kycErr) setKycErr('');
+                }}
+                placeholder="Full Name (As per Aadhaar)"
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
+              <input
+                required
+                maxLength={14}
+                value={aadhaarNumber}
+                onChange={(e) => setAadhaarNumber(e.target.value)}
+                placeholder="12-digit Aadhaar No."
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm"
+              />
+              <input
+                required
+                maxLength={10}
+                value={panNumber}
+                onChange={(e) => setPanNumber(e.target.value.toUpperCase())}
+                placeholder="PAN (e.g. ABCDE1234F)"
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm uppercase"
+              />
             </div>
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={(e) => setDocFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-600"
-            />
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-3">
+                <p className="text-xs font-bold text-navy-900">Aadhaar / PAN Card Photo</p>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                  className="mt-2 block w-full text-xs text-slate-600"
+                />
+                {docFile && (
+                  <p className="mt-1 text-[11px] font-semibold text-fresh-600">
+                    Selected: {docFile.name}
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-dashed border-electric-300 bg-electric-50/40 p-3">
+                <p className="text-xs font-bold text-navy-900">Live Camera Selfie</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={openLiveCamera}
+                    className="inline-flex items-center gap-1 rounded-xl bg-electric-600 px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    <Camera className="h-3.5 w-3.5" /> Open Live Camera
+                  </button>
+                  <label className="cursor-pointer rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700">
+                    Or Capture Photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="user"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        setSelfieFile(f);
+                        if (f) setSelfiePreview(URL.createObjectURL(f));
+                      }}
+                    />
+                  </label>
+                </div>
+                {selfiePreview && (
+                  <img
+                    src={selfiePreview}
+                    alt="Live Selfie Preview"
+                    className="mt-2 h-20 w-20 rounded-xl object-cover ring-2 ring-fresh-500"
+                  />
+                )}
+              </div>
+            </div>
+
+            {cameraOpen && (
+              <div className="rounded-2xl border border-slate-200 bg-slate-900 p-3 text-white">
+                <video ref={videoRef} autoPlay playsInline muted className="max-h-56 w-full rounded-xl object-cover" />
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={captureLiveSelfie}
+                    className="rounded-xl bg-fresh-600 px-4 py-2 text-xs font-bold text-white"
+                  >
+                    Capture Live Selfie
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="rounded-xl bg-slate-700 px-3 py-2 text-xs font-semibold text-white"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <label className="flex items-start gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={consentAccepted}
+                onChange={(e) => setConsentAccepted(e.target.checked)}
+                required
+                className="mt-0.5 rounded"
+              />
+              <span>
+                I consent to FlipZo verifying my Aadhaar, PAN, and live selfie for account safety. Your full Aadhaar number is never stored.
+              </span>
+            </label>
+
             <button
               type="submit"
-              className="rounded-xl bg-electric-600 px-5 py-2.5 text-xs font-bold text-white"
+              disabled={kycBusy}
+              className="rounded-xl bg-electric-600 px-5 py-2.5 text-xs font-bold text-white disabled:opacity-60"
             >
-              Submit for Review
+              {kycBusy ? 'Verifying Details...' : 'Submit Verification'}
             </button>
           </form>
         )}
-
-        {data!.submissions.length > 0 && (
-          <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
-            <p className="text-xs font-bold text-slate-500">Submission History</p>
-            {data!.submissions.map((s) => (
-              <div
-                key={s._id}
-                className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
-              >
-                <span>
-                  {s.type} {s.documentType ? `(${s.documentType})` : ''} ·{' '}
-                  {formatRelativeTime(s.createdAt)}
-                </span>
-                <span className="font-bold text-navy-900">{s.status}</span>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Standalone Login-style Verification Onboarding Gate (NO AppShell, NO bottom tabs,
+ * NO Available toggle) — shown right after Mobile OTP / Signup until all KYC passes.
+ */
+export function PreAppVerificationGatePage() {
+  const { user, logout } = useAuth();
+
+  return (
+    <div className="relative min-h-screen overflow-x-hidden bg-gradient-to-b from-[#FAF8FF] via-white to-electric-50/60 pb-14">
+      <header className="sticky top-0 z-20 border-b border-electric-100/80 bg-white/90 px-4 py-3 backdrop-blur-md">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
+          <FlipZoLogo />
+          <div className="flex items-center gap-2.5">
+            {user?.phone && (
+              <span className="hidden rounded-full bg-electric-50 px-3 py-1 text-xs font-bold text-electric-700 sm:inline-flex">
+                {user.phone}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-navy-900 shadow-sm hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5 text-rose-600" /> Switch Account
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-3xl px-4 pt-6">
+        <VerificationCenterPage />
+      </main>
     </div>
   );
 }

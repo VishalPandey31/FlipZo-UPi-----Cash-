@@ -16,6 +16,7 @@ export interface IUser extends Document {
     emailVerified: boolean;
     phoneVerified: boolean;
     identityVerified: boolean;
+    liveSelfieVerified?: boolean;
     level: VerificationLevel;
   };
   isAvailable: boolean;
@@ -44,6 +45,17 @@ export interface IUser extends Document {
   fcmTokens: string[];
   knownDeviceHashes: string[];
   kycFingerprint?: string;
+  aadhaarHmacHash?: string;
+  panHmacHash?: string;
+  encryptedKycProfile?: {
+    legalNameEnc?: string;
+    maskedAadhaarEnc?: string;
+    maskedPanEnc?: string;
+    liveSelfieAssetKeyEnc?: string;
+    documentAssetKeyEnc?: string;
+    consentAcceptedAt?: Date;
+    kycProvider?: string;
+  };
   suspiciousFlagsCount: number;
   lastActiveAt: Date;
   passwordResetTokenHash?: string;
@@ -95,6 +107,7 @@ const userSchema = new Schema<IUser>(
       emailVerified: { type: Boolean, default: false },
       phoneVerified: { type: Boolean, default: false },
       identityVerified: { type: Boolean, default: false },
+      liveSelfieVerified: { type: Boolean, default: false },
       level: { type: String, enum: ['UNVERIFIED', 'BASIC', 'VERIFIED'], default: 'UNVERIFIED' },
     },
     isAvailable: { type: Boolean, default: true },
@@ -123,6 +136,20 @@ const userSchema = new Schema<IUser>(
     fcmTokens: [{ type: String }],
     knownDeviceHashes: [{ type: String }],
     kycFingerprint: { type: String, select: false, index: true, sparse: true },
+    aadhaarHmacHash: { type: String, select: false, index: true, sparse: true },
+    panHmacHash: { type: String, select: false, index: true, sparse: true },
+    encryptedKycProfile: {
+      type: {
+        legalNameEnc: { type: String },
+        maskedAadhaarEnc: { type: String },
+        maskedPanEnc: { type: String },
+        liveSelfieAssetKeyEnc: { type: String },
+        documentAssetKeyEnc: { type: String },
+        consentAcceptedAt: { type: Date },
+        kycProvider: { type: String },
+      },
+      select: false,
+    },
     suspiciousFlagsCount: { type: Number, default: 0, min: 0 },
     lastActiveAt: { type: Date, default: Date.now },
     passwordResetTokenHash: { type: String, select: false },

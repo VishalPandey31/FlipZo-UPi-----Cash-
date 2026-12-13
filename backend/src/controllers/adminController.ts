@@ -64,7 +64,7 @@ export async function getAdminOverview(_req: Request, res: Response): Promise<vo
     ExchangeRequest.countDocuments({ status: 'CANCELLED' }),
     ExchangeRecord.countDocuments({ completionStatus: 'DISPUTED' }),
     Report.countDocuments({ status: { $in: ['OPEN', 'INVESTIGATING'] } }),
-    VerificationSubmission.countDocuments({ status: 'PENDING', type: 'IDENTITY_KYC' }),
+    VerificationSubmission.countDocuments({ status: 'PENDING', type: { $in: ['IDENTITY_KYC', 'FULL_KYC'] } }),
     AuditLog.find({}).sort({ timestamp: -1 }).limit(12).populate('actorId', 'name email role'),
   ]);
 
@@ -168,13 +168,13 @@ export async function updateUserAccountStatus(req: Request, res: Response): Prom
 
 export async function listVerificationSubmissions(req: Request, res: Response): Promise<void> {
   const status = req.query.status as string | undefined;
-  const query: Record<string, unknown> = { type: 'IDENTITY_KYC' };
+  const query: Record<string, unknown> = { type: { $in: ['IDENTITY_KYC', 'FULL_KYC'] } };
   if (status) query.status = status;
 
   const submissions = await VerificationSubmission.find(query)
     .sort({ createdAt: -1 })
     .limit(50)
-    .populate('userId', 'name email verificationStatus accountStatus');
+    .populate('userId', 'name email phone verificationStatus accountStatus');
 
   res.json({ success: true, data: { submissions } });
 }
@@ -199,6 +199,9 @@ export async function reviewVerificationSubmission(req: Request, res: Response):
   const user = await User.findById(submission.userId);
   if (user) {
     user.verificationStatus.identityVerified = status === 'APPROVED';
+    if (submission.type === 'FULL_KYC') {
+      user.verificationStatus.liveSelfieVerified = status === 'APPROVED';
+    }
     user.verificationStatus.level =
       user.verificationStatus.identityVerified && user.verificationStatus.phoneVerified
         ? 'VERIFIED'

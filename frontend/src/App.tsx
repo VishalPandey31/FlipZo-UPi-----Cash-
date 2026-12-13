@@ -57,6 +57,11 @@ const VerificationCenterPage = lazy(() =>
     default: m.VerificationCenterPage,
   }))
 );
+const PreAppVerificationGatePage = lazy(() =>
+  import('./pages/app/ProfileAndAccountPages').then((m) => ({
+    default: m.PreAppVerificationGatePage,
+  }))
+);
 const ForgotPasswordPage = lazy(() =>
   import('./pages/public/AuthPages').then((m) => ({ default: m.ForgotPasswordPage }))
 );
@@ -137,8 +142,9 @@ export function AppRoutes() {
         <Route path="/reset-password" element={<ResetPasswordPage />} />
       </Route>
 
-      {/* Authenticated User App */}
+      {/* Authenticated User App & Standalone Pre-App KYC Onboarding */}
       <Route element={<ProtectedRoute />}>
+        <Route path="/verify-onboarding" element={<PreAppVerificationGatePage />} />
         <Route path="/app" element={<AppShell />}>
           <Route index element={<DashboardPage />} />
           <Route path="create" element={<CreateAndMatchPage />} />

@@ -6,6 +6,8 @@ build/
 backend/.env
 frontend/.env
 uploads/
+private_kyc_vault/
+backend/private_kyc_vault/
 coverage/
 *.log
 .DS_Store

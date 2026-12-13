@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { env } from '../config/env.js';
+import { AppError } from '../utils/AppError.js';
+import { decryptBuffer, encryptBuffer } from '../utils/encryption.js';
 import { logger } from '../utils/logger.js';
 
 export interface IntegrationStatus {
@@ -10,37 +12,72 @@ export interface IntegrationStatus {
   smsOtp: { configured: boolean; provider: string };
   pushNotifications: { configured: boolean; provider: string };
   fileStorage: { configured: boolean; provider: string };
+  kycProvider: { configured: boolean; provider: string };
+  strictKycGate: boolean;
+}
+
+export function isStrictKycGateActive(): boolean {
+  if (process.env.FORCE_TEST_STRICT_KYC === 'true') return true;
+  if (process.env.FORCE_TEST_STRICT_KYC === 'false') return false;
+  if (env.NODE_ENV === 'test') return false;
+  return Boolean(env.STRICT_KYC_GATE);
 }
 
 export function getIntegrationStatus(): IntegrationStatus {
-  const emailConfigured = Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
-  const smsConfigured =
+  const isTestEnv = env.NODE_ENV === 'test';
+  const resendConfigured = !isTestEnv && Boolean(env.RESEND_API_KEY);
+  const smtpConfigured = !isTestEnv && Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+  const emailConfigured = resendConfigured || smtpConfigured;
+
+  const twilioConfigured =
+    !isTestEnv &&
     env.OTP_PROVIDER === 'twilio' &&
-    Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER);
-  const pushConfigured = Boolean(
-    env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY
-  );
-  const storageConfigured = Boolean(
+    Boolean(
+      env.TWILIO_ACCOUNT_SID &&
+        env.TWILIO_AUTH_TOKEN &&
+        (env.TWILIO_VERIFY_SERVICE_SID || env.TWILIO_PHONE_NUMBER)
+    );
+  const msg91Configured =
+    !isTestEnv &&
+    env.OTP_PROVIDER === 'msg91' &&
+    Boolean(env.MSG91_AUTH_KEY && env.MSG91_TEMPLATE_ID);
+  const smsConfigured = twilioConfigured || msg91Configured;
+
+  const pushConfigured = Boolean(env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL);
+  const cloudinaryConfigured = Boolean(
     env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET
   );
+  const cashfreeConfigured = Boolean(env.CASHFREE_CLIENT_ID && env.CASHFREE_CLIENT_SECRET);
+  const surepassConfigured = Boolean(env.SUREPASS_API_TOKEN);
 
   return {
     email: {
       configured: emailConfigured,
-      provider: emailConfigured ? 'nodemailer-smtp' : 'local-dev-log',
+      provider: resendConfigured ? 'resend' : smtpConfigured ? 'smtp' : 'dev-log',
     },
     smsOtp: {
       configured: smsConfigured,
-      provider: smsConfigured ? 'twilio' : 'local-dev-otp',
+      provider: msg91Configured ? 'msg91' : twilioConfigured ? 'twilio' : 'dev-log',
     },
     pushNotifications: {
       configured: pushConfigured,
-      provider: pushConfigured ? 'firebase-fcm' : 'socket-inapp-only',
+      provider: pushConfigured ? 'fcm' : 'disabled',
     },
     fileStorage: {
-      configured: storageConfigured,
-      provider: storageConfigured ? 'cloudinary' : 'local-uploads',
+      configured: cloudinaryConfigured,
+      provider: cloudinaryConfigured ? 'cloudinary' : 'encrypted-local-vault',
     },
+    kycProvider: {
+      configured: cashfreeConfigured || surepassConfigured,
+      provider: cashfreeConfigured
+        ? 'cashfree-secure-id'
+        : surepassConfigured
+          ? 'surepass'
+          : env.GEMINI_API_KEY
+            ? 'verhoeff+gemini-vision'
+            : 'verhoeff+manual-review',
+    },
+    strictKycGate: isStrictKycGateActive(),
   };
 }
 
@@ -50,7 +87,7 @@ export async function sendEmail(params: {
   html: string;
   text: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
-}): Promise<{ delivered: boolean; mode: 'smtp' | 'dev-log' }> {
+}): Promise<{ delivered: boolean; mode: 'resend' | 'smtp' | 'dev-log' }> {
   const status = getIntegrationStatus();
   if (!status.email.configured) {
     logger.info('[EmailAdapter:dev-log]', {
@@ -60,6 +97,36 @@ export async function sendEmail(params: {
       attachmentCount: params.attachments?.length || 0,
     });
     return { delivered: false, mode: 'dev-log' };
+  }
+
+  if (env.RESEND_API_KEY) {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: env.EMAIL_FROM,
+        to: [params.to],
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+        ...(params.attachments?.length
+          ? {
+              attachments: params.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content.toString('base64'),
+              })),
+            }
+          : {}),
+      }),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Resend email delivery failed (${resp.status}): ${errBody.slice(0, 180)}`);
+    }
+    return { delivered: true, mode: 'resend' };
   }
 
   const transporter = nodemailer.createTransport({
@@ -118,19 +185,118 @@ async function sendTwilioSms(
   );
 
   if (!resp.ok) {
-    throw new Error(`Twilio SMS delivery failed with status ${resp.status}`);
+    const errJson = (await resp.json().catch(() => ({}))) as { message?: string };
+    throw new AppError(
+      errJson.message || `Twilio SMS delivery failed with status ${resp.status}`,
+      resp.status >= 400 && resp.status < 500 ? 400 : 502,
+      'TWILIO_SMS_ERROR'
+    );
   }
   return { delivered: true, mode: 'twilio' };
+}
+
+async function sendTwilioVerifyOtp(phone: string): Promise<{ delivered: boolean; mode: 'twilio' }> {
+  const auth = Buffer.from(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`).toString('base64');
+  const body = new URLSearchParams({
+    To: phone,
+    Channel: 'sms',
+  });
+  const resp = await fetch(
+    `https://verify.twilio.com/v2/Services/${env.TWILIO_VERIFY_SERVICE_SID}/Verifications`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${auth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+    }
+  );
+  if (!resp.ok) {
+    const errJson = (await resp.json().catch(() => ({}))) as { message?: string };
+    throw new AppError(
+      errJson.message || `Twilio Verify OTP failed with status ${resp.status}`,
+      resp.status >= 400 && resp.status < 500 ? 400 : 502,
+      'TWILIO_VERIFY_ERROR'
+    );
+  }
+  return { delivered: true, mode: 'twilio' };
+}
+
+export async function verifySmsOtpWithProvider(
+  phone: string,
+  code: string
+): Promise<'approved' | 'rejected' | 'not-applicable'> {
+  if (
+    env.OTP_PROVIDER === 'twilio' &&
+    env.TWILIO_VERIFY_SERVICE_SID &&
+    env.TWILIO_ACCOUNT_SID &&
+    env.TWILIO_AUTH_TOKEN &&
+    env.NODE_ENV !== 'test'
+  ) {
+    const auth = Buffer.from(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`).toString('base64');
+    const resp = await fetch(
+      `https://verify.twilio.com/v2/Services/${env.TWILIO_VERIFY_SERVICE_SID}/VerificationCheck`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ To: phone, Code: code.trim() }).toString(),
+      }
+    );
+    const json = (await resp.json().catch(() => ({}))) as { status?: string; valid?: boolean };
+    if (resp.ok && (json.status === 'approved' || json.valid === true)) {
+      return 'approved';
+    }
+    return 'rejected';
+  }
+  return 'not-applicable';
+}
+
+async function sendMsg91Otp(phone: string, otp: string): Promise<{ delivered: boolean; mode: 'msg91' }> {
+  const cleanDigits = phone.replace(/\D/g, '');
+  const mobile = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+  const resp = await fetch('https://control.msg91.com/api/v5/otp', {
+    method: 'POST',
+    headers: {
+      authkey: env.MSG91_AUTH_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      template_id: env.MSG91_TEMPLATE_ID,
+      mobile,
+      otp,
+      otp_expiry: 10,
+      sender: env.MSG91_SENDER_ID || 'FLIPZO',
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`MSG91 OTP failed (${resp.status}): ${errText.slice(0, 180)}`);
+  }
+  return { delivered: true, mode: 'msg91' };
 }
 
 export async function sendSmsOtp(
   phone: string,
   otp: string
-): Promise<{ delivered: boolean; mode: 'twilio' | 'dev-log' }> {
-  return sendTwilioSms(
-    phone,
-    `Your FlipZo verification code is ${otp}. Valid for 10 minutes. Never share this code.`
-  );
+): Promise<{ delivered: boolean; mode: 'msg91' | 'twilio' | 'dev-log' }> {
+  const message = `Your FlipZo verification code is ${otp}. Valid for 10 minutes. Never share this code.`;
+  if (
+    env.OTP_PROVIDER === 'twilio' &&
+    env.TWILIO_VERIFY_SERVICE_SID &&
+    env.TWILIO_ACCOUNT_SID &&
+    env.TWILIO_AUTH_TOKEN &&
+    env.NODE_ENV !== 'test'
+  ) {
+    return sendTwilioVerifyOtp(phone);
+  }
+  if (env.OTP_PROVIDER === 'msg91' && env.MSG91_AUTH_KEY && env.MSG91_TEMPLATE_ID) {
+    return sendMsg91Otp(phone, otp);
+  }
+  return sendTwilioSms(phone, message);
 }
 
 export async function sendAlertSms(
@@ -261,4 +427,89 @@ export async function storeUploadedFile(params: {
     url: `${env.API_BASE_URL}/uploads/${params.folder}/${filename}`,
     provider: 'local',
   };
+}
+
+/**
+ * Stores highly sensitive KYC documents and live selfies in a private, AES-256-GCM
+ * encrypted vault (never served via public static /uploads HTTP paths).
+ */
+export async function storePrivateKycAsset(params: {
+  buffer: Buffer;
+  mimetype: string;
+  category: 'id-doc' | 'live-selfie';
+}): Promise<{ assetKey: string; provider: 'cloudinary-private' | 'encrypted-local-vault' }> {
+  const status = getIntegrationStatus();
+  const ext = params.mimetype === 'image/png' ? 'png' : params.mimetype === 'image/webp' ? 'webp' : 'jpg';
+
+  if (status.fileStorage.provider === 'cloudinary') {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const folder = `flipzo/private_kyc/${params.category}`;
+    const toSign = `folder=${folder}&timestamp=${timestamp}&type=authenticated${env.CLOUDINARY_API_SECRET}`;
+    const signature = crypto.createHash('sha1').update(toSign).digest('hex');
+
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(params.buffer)], { type: params.mimetype }));
+    form.append('folder', folder);
+    form.append('timestamp', String(timestamp));
+    form.append('type', 'authenticated');
+    form.append('api_key', env.CLOUDINARY_API_KEY);
+    form.append('signature', signature);
+
+    const resp = await fetch(
+      `https://api.cloudinary.com/v1_1/${env.CLOUDINARY_CLOUD_NAME}/image/upload`,
+      { method: 'POST', body: form }
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as { secure_url: string; public_id: string };
+      return {
+        assetKey: `cloudinary-auth://${data.public_id}?url=${encodeURIComponent(data.secure_url)}`,
+        provider: 'cloudinary-private',
+      };
+    }
+    logger.warn('[PrivateKycVault] Cloudinary authenticated upload failed, using encrypted vault.');
+  }
+
+  const vaultDir = path.resolve(process.cwd(), 'private_kyc_vault', params.category);
+  fs.mkdirSync(vaultDir, { recursive: true });
+  const safeId = `${crypto.randomUUID()}.${ext}.enc`;
+  const fullPath = path.join(vaultDir, safeId);
+  const encrypted = encryptBuffer(params.buffer);
+  fs.writeFileSync(fullPath, encrypted);
+
+  return {
+    assetKey: `vault://${params.category}/${safeId}`,
+    provider: 'encrypted-local-vault',
+  };
+}
+
+export async function readPrivateKycAsset(assetKey: string): Promise<{ buffer: Buffer; mimetype: string }> {
+  if (assetKey.startsWith('vault://')) {
+    const rel = assetKey.slice('vault://'.length);
+    const vaultRoot = path.resolve(process.cwd(), 'private_kyc_vault');
+    const resolved = path.resolve(vaultRoot, rel);
+    if (!resolved.startsWith(vaultRoot) || !fs.existsSync(resolved)) {
+      throw new Error('Encrypted KYC asset not found.');
+    }
+    const encrypted = fs.readFileSync(resolved);
+    const buffer = decryptBuffer(encrypted);
+    const mimetype = rel.includes('.png.')
+      ? 'image/png'
+      : rel.includes('.webp.')
+        ? 'image/webp'
+        : 'image/jpeg';
+    return { buffer, mimetype };
+  }
+
+  if (assetKey.startsWith('cloudinary-auth://')) {
+    const queryIdx = assetKey.indexOf('?url=');
+    const signedUrl = queryIdx >= 0 ? decodeURIComponent(assetKey.slice(queryIdx + 5)) : '';
+    if (!signedUrl) throw new Error('Invalid Cloudinary asset key.');
+    const resp = await fetch(signedUrl);
+    if (!resp.ok) throw new Error('Unable to fetch authenticated Cloudinary KYC asset.');
+    const arr = await resp.arrayBuffer();
+    const contentType = resp.headers.get('content-type') || 'image/jpeg';
+    return { buffer: Buffer.from(arr), mimetype: contentType };
+  }
+
+  throw new Error('Unsupported KYC asset key.');
 }

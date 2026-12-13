@@ -7,6 +7,7 @@ export interface VerificationStatus {
   emailVerified: boolean;
   phoneVerified: boolean;
   identityVerified: boolean;
+  liveSelfieVerified?: boolean;
   level: VerificationLevel;
 }
 

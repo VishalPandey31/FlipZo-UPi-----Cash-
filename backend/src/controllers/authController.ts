@@ -5,7 +5,12 @@ import { cache } from '../config/redis.js';
 import { env } from '../config/env.js';
 import { Session } from '../models/Session.js';
 import { User } from '../models/User.js';
-import { sendEmail, sendSmsOtp, getIntegrationStatus } from '../services/adapters.js';
+import {
+  sendEmail,
+  sendSmsOtp,
+  getIntegrationStatus,
+  verifySmsOtpWithProvider,
+} from '../services/adapters.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { assertNotBanEvading, normalizeDeviceHash } from '../services/faceVerificationService.js';
 import { AppError } from '../utils/AppError.js';
@@ -503,7 +508,7 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
       isNewUser: !existingUser,
       mode: delivery.mode,
       message:
-        delivery.mode === 'twilio'
+        delivery.mode !== 'dev-log'
           ? `6-digit OTP sent to ${normalizedPhone}.`
           : `Local dev mode: OTP generated for ${normalizedPhone}.`,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
@@ -525,11 +530,19 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
   }
 
   const cacheKey = `auth-otp:${normalizedPhone}`;
-  const storedHash = await cache.get(cacheKey);
+  const providerCheck = await verifySmsOtpWithProvider(normalizedPhone, otp);
 
-  if (!storedHash || storedHash !== hashToken(otp)) {
+  if (providerCheck === 'rejected') {
     await cache.set(failKey, String(failCount + 1), 600);
     throw new AppError('Invalid or expired OTP. Please request a new code.', 400, 'INVALID_OTP');
+  }
+
+  if (providerCheck === 'not-applicable') {
+    const storedHash = await cache.get(cacheKey);
+    if (!storedHash || storedHash !== hashToken(otp)) {
+      await cache.set(failKey, String(failCount + 1), 600);
+      throw new AppError('Invalid or expired OTP. Please request a new code.', 400, 'INVALID_OTP');
+    }
   }
   await cache.del(failKey);
 

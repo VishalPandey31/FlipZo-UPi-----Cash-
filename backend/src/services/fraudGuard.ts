@@ -6,6 +6,7 @@ import { Session } from '../models/Session.js';
 import { IUser, User, VerificationLevel } from '../models/User.js';
 import { emitToUser } from '../socket/index.js';
 import { AppError } from '../utils/AppError.js';
+import { isStrictKycGateActive } from './adapters.js';
 import { recordAuditLog } from './auditService.js';
 import { blacklistUserAccount } from './faceVerificationService.js';
 import { createAndDispatchNotification } from './notificationService.js';
@@ -106,10 +107,29 @@ export function assertTierAmountAllowed(user: IUser, amount: number): void {
 }
 
 /**
+ * Blocks entry into matchmaking/exchanges until Mobile OTP, Gmail OTP,
+ * masked Aadhaar + PAN, and live selfie KYC are completed (when strict gate is enabled).
+ */
+export function assertStrictKycComplete(user: IUser): void {
+  if (!isStrictKycGateActive()) return;
+  if (user.role === 'ADMIN' || user.role === 'SUPPORT') return;
+
+  const status = user.verificationStatus;
+  if (!status?.phoneVerified || !status?.emailVerified || !status?.identityVerified) {
+    throw new AppError(
+      'Complete Mobile OTP, Gmail OTP, Aadhaar/PAN & Live Selfie KYC in Verification Center before using FlipZo.',
+      403,
+      'KYC_GATE_INCOMPLETE'
+    );
+  }
+}
+
+/**
  * Full pre-flight guard before creating a new exchange request:
- * account status, safety flags, open-dispute freeze, trust-tier cap, and 24h velocity limit.
+ * account status, safety flags, open-dispute freeze, strict KYC gate, trust-tier cap, and 24h velocity limit.
  */
 export async function assertUserCanTransact(user: IUser, amount: number): Promise<void> {
+  assertStrictKycComplete(user);
   await assertAccountAndDisputeClear(user);
   assertTierAmountAllowed(user, amount);
 
@@ -139,6 +159,8 @@ export async function assertUsersCanMatch(
   receiver: IUser,
   amount: number
 ): Promise<void> {
+  assertStrictKycComplete(requester);
+  assertStrictKycComplete(receiver);
   await Promise.all([
     assertAccountAndDisputeClear(requester),
     assertAccountAndDisputeClear(receiver),

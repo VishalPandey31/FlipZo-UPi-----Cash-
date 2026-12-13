@@ -1462,4 +1462,168 @@ describe('CashConnect Backend Integration Tests', () => {
       .set('Authorization', `Bearer ${honestPeer.token}`);
     expect(honestAfter.status).toBe(200);
   });
+
+  it('17. Strict entry KYC gate: 6-digit Gmail OTP, Verhoeff Aadhaar, PAN, AES-256-GCM encryption & private KYC asset lock', async () => {
+    const { isValidVerhoeffAadhaar, encryptSensitiveText, decryptSensitiveText } = await import(
+      '../utils/encryption.js'
+    );
+
+    // Find a valid 12-digit Verhoeff test number starting with 2..9 (never real UIDAI PII)
+    let validAadhaar = '';
+    for (let d = 0; d <= 9; d += 1) {
+      const candidate = `23456789012${d}`;
+      if (isValidVerhoeffAadhaar(candidate)) {
+        validAadhaar = candidate;
+        break;
+      }
+    }
+    expect(validAadhaar).toHaveLength(12);
+
+    // Verify AES-256-GCM field round-trip
+    const cipher = encryptSensitiveText('Test Legal Name');
+    expect(cipher.startsWith('enc:v1:')).toBe(true);
+    expect(cipher).not.toContain('Test Legal Name');
+    expect(decryptSensitiveText(cipher)).toBe('Test Legal Name');
+
+    process.env.FORCE_TEST_STRICT_KYC = 'true';
+    try {
+      const alice = await signupUser({
+        name: 'Alice KYC Gate',
+        email: 'alice17@test.local',
+        phone: '+919876541701',
+      });
+
+      // Strict gate blocks unverified users from creating exchange requests
+      const blockedReq = await request(app)
+        .post('/api/requests')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({
+          direction: 'CASH_TO_UPI',
+          amount: 1000,
+          longitude: 72.87,
+          latitude: 19.07,
+          areaLabel: 'Andheri West',
+          searchRadiusKm: 3,
+        });
+      expect(blockedReq.status).toBe(403);
+      expect(blockedReq.body.error.code).toBe('KYC_GATE_INCOMPLETE');
+
+      // 1. Mobile 6-digit OTP
+      const phoneSend = await request(app)
+        .post('/api/verification/phone/send')
+        .set('Authorization', `Bearer ${alice.token}`);
+      expect(phoneSend.status).toBe(200);
+      const phoneOtp = phoneSend.body.data.devOtp as string;
+      const phoneVerify = await request(app)
+        .post('/api/verification/phone/verify')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ otp: phoneOtp });
+      expect(phoneVerify.status).toBe(200);
+      expect(phoneVerify.body.data.verificationStatus.phoneVerified).toBe(true);
+
+      // 2. Gmail 6-digit OTP
+      const emailSend = await request(app)
+        .post('/api/verification/email/send')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ email: 'alice17@gmail.com' });
+      expect(emailSend.status).toBe(200);
+      const emailOtp = emailSend.body.data.devEmailOtp as string;
+      expect(emailOtp).toMatch(/^\d{6}$/);
+
+      const emailVerify = await request(app)
+        .post('/api/verification/email/verify')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ otp: emailOtp });
+      expect(emailVerify.status).toBe(200);
+      expect(emailVerify.body.data.verificationStatus.emailVerified).toBe(true);
+
+      // 3. Invalid Aadhaar rejected by Verhoeff checksum
+      const fakePng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      const badAadhaarRes = await request(app)
+        .post('/api/verification/full-kyc')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .field('fullName', 'Alice Sharma')
+        .field('aadhaarNumber', '123456789012')
+        .field('panNumber', 'ABCDE1234F')
+        .field('consentAccepted', 'true')
+        .attach('document', fakePng, { filename: 'doc.png', contentType: 'image/png' })
+        .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' });
+      expect(badAadhaarRes.status).toBe(400);
+      expect(badAadhaarRes.body.error.code).toBe('INVALID_AADHAAR_NUMBER');
+
+      // 4. Valid Verhoeff Aadhaar + PAN + Live Selfie
+      const fullKycRes = await request(app)
+        .post('/api/verification/full-kyc')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .field('fullName', 'Alice Sharma')
+        .field('aadhaarNumber', validAadhaar)
+        .field('panNumber', 'ABCDE1234F')
+        .field('consentAccepted', 'true')
+        .attach('document', fakePng, { filename: 'doc.png', contentType: 'image/png' })
+        .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' });
+      expect(fullKycRes.status).toBe(201);
+      expect(fullKycRes.body.data.verificationStatus.identityVerified).toBe(true);
+      expect(fullKycRes.body.data.maskedSummary.maskedAadhaar).toMatch(/^XXXX-XXXX-\d{4}$/);
+      expect(fullKycRes.body.data.maskedSummary.maskedPan).toBe('ABXXXXX34F');
+      const submissionId = fullKycRes.body.data.submission._id as string;
+
+      // DB contains encrypted PII & blind HMAC hashes, never raw 12-digit Aadhaar
+      const savedUser = await User.findOne({ email: 'alice17@gmail.com' }).select(
+        '+encryptedKycProfile +aadhaarHmacHash +panHmacHash'
+      );
+      expect(savedUser?.encryptedKycProfile?.legalNameEnc?.startsWith('enc:v1:')).toBe(true);
+      expect(savedUser?.encryptedKycProfile?.maskedAadhaarEnc?.startsWith('enc:v1:')).toBe(true);
+      expect(decryptSensitiveText(savedUser?.encryptedKycProfile?.legalNameEnc)).toBe('Alice Sharma');
+      expect(JSON.stringify(savedUser?.toObject())).not.toContain(validAadhaar);
+      expect(JSON.stringify(savedUser?.toObject())).not.toContain('ABCDE1234F');
+
+      // Private KYC asset allowed for owner, forbidden for stranger
+      const ownerAsset = await request(app)
+        .get(`/api/verification/kyc-asset/${submissionId}/selfie`)
+        .set('Authorization', `Bearer ${alice.token}`);
+      expect(ownerAsset.status).toBe(200);
+      expect(ownerAsset.headers['content-type']).toBe('image/png');
+
+      const stranger = await signupUser({
+        name: 'Stranger 17',
+        email: 'stranger17@test.local',
+        phone: '+919876541702',
+      });
+      const strangerAsset = await request(app)
+        .get(`/api/verification/kyc-asset/${submissionId}/selfie`)
+        .set('Authorization', `Bearer ${stranger.token}`);
+      expect(strangerAsset.status).toBe(403);
+
+      // Duplicate PAN/Aadhaar blocked on another account
+      const dupKyc = await request(app)
+        .post('/api/verification/full-kyc')
+        .set('Authorization', `Bearer ${stranger.token}`)
+        .field('fullName', 'Alice Sharma')
+        .field('aadhaarNumber', validAadhaar)
+        .field('panNumber', 'ABCDE1234F')
+        .field('consentAccepted', 'true')
+        .attach('document', fakePng, { filename: 'doc.png', contentType: 'image/png' })
+        .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' });
+      expect(dupKyc.status).toBe(409);
+
+      // Now Alice has unlocked the strict KYC gate and can create requests
+      const allowedReq = await request(app)
+        .post('/api/requests')
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({
+          direction: 'CASH_TO_UPI',
+          amount: 1000,
+          longitude: 72.87,
+          latitude: 19.07,
+          areaLabel: 'Andheri West',
+          searchRadiusKm: 3,
+        });
+      expect(allowedReq.status).toBe(201);
+    } finally {
+      delete process.env.FORCE_TEST_STRICT_KYC;
+    }
+  });
 });

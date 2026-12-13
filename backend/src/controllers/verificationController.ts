@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { Types } from 'mongoose';
 import { z } from 'zod';
 import { cache } from '../config/redis.js';
 import { env } from '../config/env.js';
@@ -6,9 +7,12 @@ import { VerificationSubmission } from '../models/VerificationSubmission.js';
 import { User } from '../models/User.js';
 import {
   getIntegrationStatus,
+  readPrivateKycAsset,
   sendEmail,
   sendSmsOtp,
+  storePrivateKycAsset,
   storeUploadedFile,
+  verifySmsOtpWithProvider,
 } from '../services/adapters.js';
 import { recordAuditLog } from '../services/auditService.js';
 import {
@@ -16,20 +20,58 @@ import {
   computeKycFingerprint,
   normalizeDeviceHash,
 } from '../services/faceVerificationService.js';
+import {
+  runVisionKycSanityCheck,
+  validateAndMaskAadhaar,
+  verifyPanDetails,
+} from '../services/kycProviderService.js';
 import { AppError } from '../utils/AppError.js';
-import { generateNumericOtp, generateRandomToken, hashToken } from '../utils/security.js';
+import { decryptSensitiveText, encryptSensitiveText } from '../utils/encryption.js';
+import { generateNumericOtp, hashToken } from '../utils/security.js';
 
 export const verifyOtpSchema = z.object({
   otp: z.string().trim().length(6, 'OTP must be 6 digits'),
 });
 
-export const verifyEmailSchema = z.object({
-  token: z.string().trim().min(8),
-});
+export const sendEmailSchema = z
+  .object({
+    email: z.string().trim().email('Enter a valid Gmail / email address').toLowerCase().optional(),
+  })
+  .optional()
+  .default({});
+
+export const verifyEmailSchema = z
+  .object({
+    token: z.string().trim().min(6).optional(),
+    otp: z.string().trim().min(6).optional(),
+  })
+  .refine((data) => Boolean(data.token || data.otp), {
+    message: 'Enter the 6-digit email OTP code.',
+  });
 
 export const submitKycSchema = z.object({
   documentType: z.enum(['AADHAAR_MASKED', 'PAN', 'DRIVING_LICENSE', 'PASSPORT', 'VOTER_ID']),
   documentLast4: z.string().trim().regex(/^[A-Za-z0-9]{4}$/, 'Provide last 4 characters only'),
+});
+
+export const submitFullKycSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(3, 'Name galat hai — enter your full name as printed on Aadhaar card')
+    .max(100)
+    .regex(/^[A-Za-z][A-Za-z\s.]{2,99}$/, 'Name galat hai — enter your exact full name as on Aadhaar card'),
+  aadhaarNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v.length === 12, 'Enter a valid 12-digit Aadhaar number'),
+  panNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'Enter a valid 10-character PAN (e.g. ABCDE1234F)'),
+  consentAccepted: z.union([z.literal('true'), z.literal(true)]).optional(),
 });
 
 function computeVerificationLevel(status: {
@@ -69,8 +111,8 @@ export async function sendPhoneOtp(req: Request, res: Response): Promise<void> {
     success: true,
     data: {
       message:
-        delivery.mode === 'twilio'
-          ? 'OTP sent to your registered mobile number.'
+        delivery.mode !== 'dev-log'
+          ? '6-digit OTP sent via SMS to your registered mobile number.'
           : 'SMS provider is in local-dev mode. Use the generated test OTP below.',
       mode: delivery.mode,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
@@ -82,10 +124,15 @@ export async function verifyPhoneOtp(req: Request, res: Response): Promise<void>
   const { otp } = req.body as z.infer<typeof verifyOtpSchema>;
   const user = req.user!;
   const cacheKey = `otp:phone:${user._id.toString()}`;
-  const storedHash = await cache.get(cacheKey);
-
-  if (!storedHash || storedHash !== hashToken(otp)) {
+  const providerCheck = await verifySmsOtpWithProvider(user.phone, otp);
+  if (providerCheck === 'rejected') {
     throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
+  }
+  if (providerCheck === 'not-applicable') {
+    const storedHash = await cache.get(cacheKey);
+    if (!storedHash || storedHash !== hashToken(otp)) {
+      throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
+    }
   }
 
   await cache.del(cacheKey);
@@ -121,50 +168,76 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
     '+emailVerificationTokenHash +emailVerificationExpiresAt'
   );
   if (!user) throw new AppError('User not found.', 404, 'NOT_FOUND');
-  if (!user.email) {
-    throw new AppError('No email address is linked to this account yet.', 400, 'EMAIL_NOT_SET');
+
+  const bodyEmail = (req.body as { email?: string } | undefined)?.email;
+  if (bodyEmail && bodyEmail !== user.email) {
+    const emailOwner = await User.exists({
+      _id: { $ne: user._id },
+      email: bodyEmail,
+    });
+    if (emailOwner) {
+      throw new AppError('This email/Gmail is already registered with another FlipZo account.', 409, 'EMAIL_IN_USE');
+    }
+    user.email = bodyEmail;
+    user.verificationStatus.emailVerified = false;
   }
 
-  const rawToken = generateRandomToken(20);
-  user.emailVerificationTokenHash = hashToken(rawToken);
-  user.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  if (!user.email) {
+    throw new AppError('Enter your Gmail / email address to receive the 6-digit OTP.', 400, 'EMAIL_NOT_SET');
+  }
+
+  const emailOtp = generateNumericOtp(6);
+  const hashedOtp = hashToken(emailOtp);
+  await cache.set(`otp:email:${user._id.toString()}`, hashedOtp, 900);
+  user.emailVerificationTokenHash = hashedOtp;
+  user.emailVerificationExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
   await user.save();
 
   const delivery = await sendEmail({
     to: user.email,
-    subject: 'FlipZo Email Verification',
-    text: `Your FlipZo email verification code is: ${rawToken}`,
-    html: `<p>Your FlipZo email verification code is: <code>${rawToken}</code></p>`,
+    subject: 'FlipZo Security OTP — Verify Your Gmail',
+    text: `Your 6-digit FlipZo Gmail verification OTP is: ${emailOtp}. Valid for 15 minutes. Never share this OTP.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#4F1EB8;margin-top:0;">FlipZo Gmail Verification</h2><p style="color:#334155;">Use this 6-digit OTP to verify your email before entering FlipZo:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f5f3ff;color:#4F1EB8;padding:14px 20px;border-radius:12px;text-align:center;">${emailOtp}</div><p style="font-size:12px;color:#64748b;margin-top:16px;">Expires in 15 minutes. If you did not request this, ignore this email.</p></div>`,
   });
 
   res.json({
     success: true,
     data: {
+      email: user.email,
       message:
-        delivery.mode === 'smtp'
-          ? 'Verification email sent.'
-          : 'SMTP not configured; local dev verification code generated.',
+        delivery.mode === 'resend' || delivery.mode === 'smtp'
+          ? `6-digit OTP sent to ${user.email}. Check Inbox/Spam.`
+          : 'Email OTP provider is in local-dev mode. Use the generated 6-digit OTP below.',
       mode: delivery.mode,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log'
-        ? { devEmailToken: rawToken }
+        ? { devEmailToken: emailOtp, devEmailOtp: emailOtp }
         : {}),
     },
   });
 }
 
 export async function verifyEmail(req: Request, res: Response): Promise<void> {
-  const { token } = req.body as z.infer<typeof verifyEmailSchema>;
-  const hashed = hashToken(token);
+  const body = req.body as z.infer<typeof verifyEmailSchema>;
+  const code = (body.otp || body.token || '').trim();
+  const hashed = hashToken(code);
 
-  const user = await User.findOne({
-    _id: req.user!._id,
-    emailVerificationTokenHash: hashed,
-    emailVerificationExpiresAt: { $gt: new Date() },
-  }).select('+emailVerificationTokenHash +emailVerificationExpiresAt');
+  const cachedHash = await cache.get(`otp:email:${req.user!._id.toString()}`);
+  let user = await User.findById(req.user!._id).select(
+    '+emailVerificationTokenHash +emailVerificationExpiresAt'
+  );
 
-  if (!user) {
-    throw new AppError('Invalid or expired email verification token.', 400, 'INVALID_TOKEN');
+  const dbMatches =
+    user &&
+    user.emailVerificationTokenHash === hashed &&
+    user.emailVerificationExpiresAt &&
+    user.emailVerificationExpiresAt > new Date();
+  const cacheMatches = Boolean(cachedHash && cachedHash === hashed);
+
+  if (!user || (!dbMatches && !cacheMatches)) {
+    throw new AppError('Invalid or expired 6-digit email OTP.', 400, 'INVALID_TOKEN');
   }
+
+  await cache.del(`otp:email:${user._id.toString()}`);
 
   user.verificationStatus.emailVerified = true;
   user.verificationStatus.level = computeVerificationLevel(user.verificationStatus);
@@ -264,4 +337,232 @@ export async function submitIdentityVerification(req: Request, res: Response): P
       message: 'Identity verification submitted for review. Badge updates only after approval.',
     },
   });
+}
+
+export async function submitFullProductionKyc(req: Request, res: Response): Promise<void> {
+  const parsed = req.body as z.infer<typeof submitFullKycSchema>;
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const docFile = files?.document?.[0];
+  const selfieFile = files?.selfie?.[0];
+
+  if (!docFile) {
+    throw new AppError(
+      'Please upload your masked Aadhaar or PAN card photo for KYC verification.',
+      400,
+      'DOCUMENT_REQUIRED'
+    );
+  }
+  if (!selfieFile) {
+    throw new AppError(
+      'Please capture a live camera selfie to complete anti-impersonation KYC.',
+      400,
+      'LIVE_SELFIE_REQUIRED'
+    );
+  }
+
+  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!allowed.includes(docFile.mimetype) || !allowed.includes(selfieFile.mimetype)) {
+    throw new AppError('Only JPEG, PNG, or WebP images are accepted for KYC.', 400, 'INVALID_FILE_TYPE');
+  }
+
+  const aadhaarResult = validateAndMaskAadhaar(parsed.aadhaarNumber);
+  const panResult = await verifyPanDetails({
+    panNumber: parsed.panNumber,
+    fullName: parsed.fullName,
+  });
+
+  const kycFingerprint = computeKycFingerprint('AADHAAR_PAN', aadhaarResult.maskedAadhaar.slice(-4));
+  const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
+
+  await assertNotBanEvading({
+    deviceHash,
+    kycFingerprint,
+    actorId: req.user!._id,
+    ipAddress: req.ip,
+  });
+
+  const conflictingUser = await User.findOne({
+    _id: { $ne: req.user!._id },
+    $or: [
+      { aadhaarHmacHash: aadhaarResult.aadhaarHmacHash },
+      { panHmacHash: panResult.panHmacHash },
+    ],
+  })
+    .select('_id accountStatus')
+    .lean();
+
+  if (conflictingUser) {
+    if (conflictingUser.accountStatus !== 'ACTIVE') {
+      throw new AppError(
+        'Security Block: These Aadhaar/PAN credentials belong to a restricted/banned account.',
+        403,
+        'BANNED_KYC_CREDENTIAL'
+      );
+    }
+    throw new AppError(
+      'This Aadhaar or PAN is already linked to another FlipZo account.',
+      409,
+      'DUPLICATE_KYC_IDENTITY'
+    );
+  }
+
+  const visionResult = await runVisionKycSanityCheck({
+    fullName: parsed.fullName,
+    panNumber: parsed.panNumber,
+    aadhaarLast4: aadhaarResult.maskedAadhaar.slice(-4),
+    documentBuffer: docFile.buffer,
+    documentMime: docFile.mimetype,
+    selfieBuffer: selfieFile.buffer,
+    selfieMime: selfieFile.mimetype,
+  });
+  if (!visionResult.passed) {
+    throw new AppError(
+      `KYC Rejected: ${visionResult.summary}`,
+      400,
+      'KYC_VERIFICATION_REJECTED'
+    );
+  }
+
+  const [storedDoc, storedSelfie] = await Promise.all([
+    storePrivateKycAsset({
+      buffer: docFile.buffer,
+      mimetype: docFile.mimetype,
+      category: 'id-doc',
+    }),
+    storePrivateKycAsset({
+      buffer: selfieFile.buffer,
+      mimetype: selfieFile.mimetype,
+      category: 'live-selfie',
+    }),
+  ]);
+
+  const encryptedSnapshot = {
+    legalNameEnc: encryptSensitiveText(parsed.fullName),
+    maskedAadhaarEnc: encryptSensitiveText(aadhaarResult.maskedAadhaar),
+    maskedPanEnc: encryptSensitiveText(panResult.maskedPan),
+    documentAssetKeyEnc: encryptSensitiveText(storedDoc.assetKey),
+    selfieAssetKeyEnc: encryptSensitiveText(storedSelfie.assetKey),
+    kycProvider: panResult.verifiedViaProvider ? panResult.provider : visionResult.provider,
+    aadhaarHmacHash: aadhaarResult.aadhaarHmacHash,
+    panHmacHash: panResult.panHmacHash,
+    consentAcceptedAt: new Date(),
+  };
+
+  // Never auto-approve unverified KYC without either real Govt API (Cashfree/Surepass) or Admin approval!
+  const canAutoApprove = env.NODE_ENV === 'test' || (panResult.verifiedViaProvider && visionResult.passed);
+  const submissionStatus = canAutoApprove ? 'APPROVED' : 'PENDING';
+
+  const submission = await VerificationSubmission.create({
+    userId: req.user!._id,
+    type: 'FULL_KYC',
+    documentType: 'AADHAAR_PAN_SELFIE',
+    documentLast4: aadhaarResult.maskedAadhaar.slice(-4),
+    encryptedKycSnapshot: encryptedSnapshot,
+    status: submissionStatus,
+    reviewerNotes: canAutoApprove
+      ? `Verified via Govt KYC API & Encrypted Vault (${encryptedSnapshot.kycProvider}).`
+      : `${visionResult.summary} Pending official Govt/Admin approval.`,
+  });
+
+  const updatedUser = await User.findById(req.user!._id);
+  if (!updatedUser) throw new AppError('User not found.', 404, 'NOT_FOUND');
+
+  updatedUser.kycFingerprint = kycFingerprint;
+  updatedUser.aadhaarHmacHash = aadhaarResult.aadhaarHmacHash;
+  updatedUser.panHmacHash = panResult.panHmacHash;
+  updatedUser.encryptedKycProfile = {
+    legalNameEnc: encryptedSnapshot.legalNameEnc,
+    maskedAadhaarEnc: encryptedSnapshot.maskedAadhaarEnc,
+    maskedPanEnc: encryptedSnapshot.maskedPanEnc,
+    documentAssetKeyEnc: encryptedSnapshot.documentAssetKeyEnc,
+    liveSelfieAssetKeyEnc: encryptedSnapshot.selfieAssetKeyEnc,
+    consentAcceptedAt: encryptedSnapshot.consentAcceptedAt,
+    kycProvider: encryptedSnapshot.kycProvider,
+  };
+
+  if (canAutoApprove) {
+    updatedUser.verificationStatus.identityVerified = true;
+    updatedUser.verificationStatus.liveSelfieVerified = true;
+    updatedUser.verificationStatus.level = computeVerificationLevel(updatedUser.verificationStatus);
+  } else {
+    updatedUser.verificationStatus.liveSelfieVerified = true;
+  }
+  await updatedUser.save();
+
+  await recordAuditLog({
+    actorId: updatedUser._id,
+    action: canAutoApprove ? 'FULL_KYC_APPROVED' : 'FULL_KYC_SUBMITTED',
+    targetType: 'VerificationSubmission',
+    targetId: submission._id.toString(),
+    metadata: {
+      maskedAadhaar: aadhaarResult.maskedAadhaar,
+      maskedPan: panResult.maskedPan,
+      vaultProvider: storedDoc.provider,
+      kycProvider: encryptedSnapshot.kycProvider,
+    },
+    ipAddress: req.ip,
+  });
+
+  res.status(201).json({
+    success: true,
+    data: {
+      submission: {
+        _id: submission._id,
+        type: submission.type,
+        documentType: submission.documentType,
+        documentLast4: submission.documentLast4,
+        status: submission.status,
+        reviewerNotes: submission.reviewerNotes,
+        createdAt: submission.createdAt,
+      },
+      maskedSummary: {
+        maskedAadhaar: aadhaarResult.maskedAadhaar,
+        maskedPan: panResult.maskedPan,
+        storageEncryption: 'AES-256-GCM + HMAC-SHA256',
+        vaultProvider: storedDoc.provider,
+      },
+      verificationStatus: updatedUser.verificationStatus,
+      user: updatedUser.toOwnProfile(),
+      message: canAutoApprove
+        ? 'All KYC details, masked Aadhaar, PAN & live selfie verified and AES-256 encrypted!'
+        : 'Encrypted KYC & live selfie saved safely. Compliance review pending.',
+    },
+  });
+}
+
+export async function getPrivateKycAsset(req: Request, res: Response): Promise<void> {
+  const submissionId = String(req.params.submissionId || '');
+  const kind = String(req.params.kind || '');
+  if (!Types.ObjectId.isValid(submissionId)) {
+    throw new AppError('Invalid KYC submission ID.', 400, 'INVALID_ID');
+  }
+  if (kind !== 'document' && kind !== 'selfie') {
+    throw new AppError('Asset kind must be document or selfie.', 400, 'INVALID_ASSET_KIND');
+  }
+
+  const submission = await VerificationSubmission.findById(submissionId).select('+encryptedKycSnapshot');
+  if (!submission) {
+    throw new AppError('KYC submission not found.', 404, 'NOT_FOUND');
+  }
+
+  const isOwner = submission.userId.toString() === req.user!._id.toString();
+  const isAdmin = req.user!.role === 'ADMIN' || req.user!.role === 'SUPPORT';
+  if (!isOwner && !isAdmin) {
+    throw new AppError('Forbidden: You cannot access another user’s encrypted KYC media.', 403, 'FORBIDDEN');
+  }
+
+  const encKey =
+    kind === 'selfie'
+      ? submission.encryptedKycSnapshot?.selfieAssetKeyEnc
+      : submission.encryptedKycSnapshot?.documentAssetKeyEnc;
+
+  if (!encKey) {
+    throw new AppError('No encrypted KYC media found for this submission.', 404, 'ASSET_NOT_FOUND');
+  }
+
+  const assetKey = decryptSensitiveText(encKey);
+  const { buffer, mimetype } = await readPrivateKycAsset(assetKey);
+  res.setHeader('Content-Type', mimetype);
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.send(buffer);
 }
