@@ -8,6 +8,7 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "splash": {
+      "image": "./assets/splash-icon.png",
       "backgroundColor": "#6D28D9",
       "resizeMode": "contain"
     },
@@ -16,7 +17,8 @@
       "bundleIdentifier": "app.flipzo.mobile",
       "infoPlist": {
         "NSCameraUsageDescription": "FlipZo uses your camera for live Aadhaar/PAN capture, active selfie liveness, and meetup face verification.",
-        "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence."
+        "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence.",
+        "NSFaceIDUsageDescription": "FlipZo uses Face ID to confirm mutual cash/UPI handover securely."
       }
     },
     "android": {
@@ -31,7 +33,9 @@
         "CAMERA",
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
-        "VIBRATE"
+        "VIBRATE",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT"
       ],
       "predictiveBackGestureEnabled": false
     },

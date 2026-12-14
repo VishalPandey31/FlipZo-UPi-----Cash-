@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flipzo-app-v5';
+const CACHE_NAME = 'flipzo-app-v6';
 const APP_SHELL = ['/', '/welcome', '/manifest.json', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/flipzo-logo.jpg'];
 
 self.addEventListener('install', (event) => {

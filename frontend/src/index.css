@@ -7,12 +7,17 @@
     font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
     overflow-x: clip;
     overflow-y: auto;
+    overscroll-behavior: none;
+    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
   }
 
   body {
     font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
     min-height: 100%;
-    overscroll-behavior-y: contain;
+    overscroll-behavior: none;
+    overscroll-behavior-y: none;
+    overscroll-behavior-x: none;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -20,6 +25,47 @@
   a {
     touch-action: manipulation;
   }
+}
+
+/* Native app-like feel inside installed FlipZo PWA (disable accidental text highlight, long-press menu, and pull-to-refresh) */
+@media (display-mode: standalone), (display-mode: minimal-ui) {
+  html,
+  body {
+    overscroll-behavior: none !important;
+    overscroll-behavior-y: none !important;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable='true'],
+  .select-text {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    -webkit-touch-callout: default !important;
+  }
+}
+
+html[data-flipzo-app='1'],
+html[data-flipzo-app='1'] body {
+  overscroll-behavior: none !important;
+  overscroll-behavior-y: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-flipzo-app='1'] input,
+html[data-flipzo-app='1'] textarea,
+html[data-flipzo-app='1'] select,
+html[data-flipzo-app='1'] [contenteditable='true'],
+html[data-flipzo-app='1'] .select-text {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -webkit-touch-callout: default !important;
 }
 
 .no-scrollbar::-webkit-scrollbar {

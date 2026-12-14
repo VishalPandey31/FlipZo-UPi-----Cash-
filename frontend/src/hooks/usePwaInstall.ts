@@ -22,6 +22,7 @@ export function isStandaloneAppMode(): boolean {
   if (mqStandalone || iosStandalone || queryAppLaunch) {
     try {
       window.sessionStorage.setItem(LAUNCHED_AS_APP_SESSION_KEY, '1');
+      document.documentElement.setAttribute('data-flipzo-app', '1');
     } catch {
       // Ignore storage error
     }
@@ -29,7 +30,11 @@ export function isStandaloneAppMode(): boolean {
   }
 
   try {
-    return window.sessionStorage.getItem(LAUNCHED_AS_APP_SESSION_KEY) === '1';
+    const active = window.sessionStorage.getItem(LAUNCHED_AS_APP_SESSION_KEY) === '1';
+    if (active) {
+      document.documentElement.setAttribute('data-flipzo-app', '1');
+    }
+    return active;
   } catch {
     return false;
   }
