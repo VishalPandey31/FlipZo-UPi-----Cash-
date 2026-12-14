@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { cache } from '../config/redis.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 import { decryptBuffer, encryptBuffer } from '../utils/encryption.js';
@@ -41,7 +42,11 @@ export function getIntegrationStatus(): IntegrationStatus {
     !isTestEnv &&
     env.OTP_PROVIDER === 'msg91' &&
     Boolean(env.MSG91_AUTH_KEY && env.MSG91_TEMPLATE_ID);
-  const smsConfigured = twilioConfigured || msg91Configured;
+  const webhookConfigured =
+    !isTestEnv &&
+    env.OTP_PROVIDER === 'webhook' &&
+    Boolean(env.SMS_WEBHOOK_URL);
+  const smsConfigured = twilioConfigured || msg91Configured || webhookConfigured;
 
   const pushConfigured = Boolean(env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL);
   const cloudinaryConfigured = Boolean(
@@ -57,7 +62,13 @@ export function getIntegrationStatus(): IntegrationStatus {
     },
     smsOtp: {
       configured: smsConfigured,
-      provider: msg91Configured ? 'msg91' : twilioConfigured ? 'twilio' : 'dev-log',
+      provider: webhookConfigured
+        ? 'webhook'
+        : msg91Configured
+          ? 'msg91'
+          : twilioConfigured
+            ? 'twilio'
+            : 'dev-log',
     },
     pushNotifications: {
       configured: pushConfigured,
@@ -227,6 +238,11 @@ export async function verifySmsOtpWithProvider(
   phone: string,
   code: string
 ): Promise<'approved' | 'rejected' | 'not-applicable'> {
+  const sentViaWebhook = await cache.get(`otp:via-webhook:${phone}`);
+  if (sentViaWebhook) {
+    return 'not-applicable';
+  }
+
   if (
     env.OTP_PROVIDER === 'twilio' &&
     env.TWILIO_VERIFY_SERVICE_SID &&
@@ -253,6 +269,71 @@ export async function verifySmsOtpWithProvider(
     return 'rejected';
   }
   return 'not-applicable';
+}
+
+async function sendWebhookSms(
+  phone: string,
+  message: string,
+  otp?: string
+): Promise<{ delivered: boolean; mode: 'webhook' }> {
+  const rawTemplate = env.SMS_WEBHOOK_URL.trim();
+  if (!rawTemplate) {
+    throw new AppError('SMS webhook URL is not configured.', 500, 'SMS_WEBHOOK_NOT_CONFIGURED');
+  }
+
+  const headers: Record<string, string> = {};
+  if (env.SMS_WEBHOOK_SECRET.trim()) {
+    headers['x-webhook-secret'] = env.SMS_WEBHOOK_SECRET.trim();
+  }
+
+  const hasPlaceholders =
+    rawTemplate.includes('{phone}') ||
+    rawTemplate.includes('{otp}') ||
+    rawTemplate.includes('{message}');
+
+  let resp: Response;
+  if (env.SMS_WEBHOOK_METHOD === 'POST' && !hasPlaceholders) {
+    headers['Content-Type'] = 'application/json';
+    resp = await fetch(rawTemplate, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        phone,
+        otp: otp || '',
+        message,
+      }),
+    });
+  } else {
+    let targetUrl: string;
+    if (hasPlaceholders) {
+      targetUrl = rawTemplate
+        .replace(/\{phone\}/g, encodeURIComponent(phone))
+        .replace(/\{otp\}/g, encodeURIComponent(otp || ''))
+        .replace(/\{message\}/g, encodeURIComponent(message));
+    } else {
+      const parsedUrl = new URL(rawTemplate);
+      parsedUrl.searchParams.set('phone', phone);
+      if (otp) parsedUrl.searchParams.set('otp', otp);
+      parsedUrl.searchParams.set('message', message);
+      targetUrl = parsedUrl.toString();
+    }
+    resp = await fetch(targetUrl, {
+      method: env.SMS_WEBHOOK_METHOD,
+      headers,
+    });
+  }
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new AppError(
+      `SIM SMS webhook failed (${resp.status}): ${errText.slice(0, 140) || 'No response'}`,
+      502,
+      'SMS_WEBHOOK_ERROR'
+    );
+  }
+
+  await cache.set(`otp:via-webhook:${phone}`, '1', 600);
+  return { delivered: true, mode: 'webhook' };
 }
 
 async function sendMsg91Otp(phone: string, otp: string): Promise<{ delivered: boolean; mode: 'msg91' }> {
@@ -282,8 +363,13 @@ async function sendMsg91Otp(phone: string, otp: string): Promise<{ delivered: bo
 export async function sendSmsOtp(
   phone: string,
   otp: string
-): Promise<{ delivered: boolean; mode: 'msg91' | 'twilio' | 'dev-log' }> {
+): Promise<{ delivered: boolean; mode: 'msg91' | 'twilio' | 'webhook' | 'dev-log' }> {
   const message = `Your FlipZo verification code is ${otp}. Valid for 10 minutes. Never share this code.`;
+
+  if (env.OTP_PROVIDER === 'webhook' && env.SMS_WEBHOOK_URL && env.NODE_ENV !== 'test') {
+    return sendWebhookSms(phone, message, otp);
+  }
+
   if (
     env.OTP_PROVIDER === 'twilio' &&
     env.TWILIO_VERIFY_SERVICE_SID &&
@@ -291,11 +377,41 @@ export async function sendSmsOtp(
     env.TWILIO_AUTH_TOKEN &&
     env.NODE_ENV !== 'test'
   ) {
-    return sendTwilioVerifyOtp(phone);
+    await cache.del(`otp:via-webhook:${phone}`);
+    try {
+      return await sendTwilioVerifyOtp(phone);
+    } catch (err) {
+      // If Twilio trial blocks an unverified unknown number and a SIM webhook is configured, fall back seamlessly
+      if (env.SMS_WEBHOOK_URL.trim()) {
+        logger.warn('[SmsAdapter:twilio-fallback-to-webhook]', {
+          phoneMasked: `***${phone.slice(-4)}`,
+          reason: err instanceof Error ? err.message : 'Twilio error',
+        });
+        return sendWebhookSms(phone, message, otp);
+      }
+      throw err;
+    }
   }
+
   if (env.OTP_PROVIDER === 'msg91' && env.MSG91_AUTH_KEY && env.MSG91_TEMPLATE_ID) {
     return sendMsg91Otp(phone, otp);
   }
+
+  if (env.OTP_PROVIDER === 'twilio') {
+    try {
+      return await sendTwilioSms(phone, message);
+    } catch (err) {
+      if (env.SMS_WEBHOOK_URL.trim()) {
+        logger.warn('[SmsAdapter:twilio-sms-fallback-to-webhook]', {
+          phoneMasked: `***${phone.slice(-4)}`,
+          reason: err instanceof Error ? err.message : 'Twilio SMS error',
+        });
+        return sendWebhookSms(phone, message, otp);
+      }
+      throw err;
+    }
+  }
+
   return sendTwilioSms(phone, message);
 }
 
