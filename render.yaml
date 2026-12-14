@@ -11,7 +11,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: CLIENT_URL
-        value: https://flipzo-upicash.surge.sh
+        value: https://flipzo.surge.sh,https://flipzo-upicash.surge.sh
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAME_SITE
