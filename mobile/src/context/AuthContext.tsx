@@ -1,5 +1,16 @@
+import axios from 'axios';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { api, getAccessToken, saveAuthTokens, setOnKycRequired } from '../services/api';
+import {
+  api,
+  getAccessToken,
+  getCachedUser,
+  getRefreshToken,
+  refreshMobileAccessToken,
+  saveAuthTokens,
+  saveCachedUser,
+  setOnKycRequired,
+  setOnUnauthorized,
+} from '../services/api';
 import { OwnUser } from '../types';
 
 interface AuthContextValue {
@@ -34,7 +45,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setOnKycRequired(() => setKycPromptVisible(true));
-    return () => setOnKycRequired(null);
+    setOnUnauthorized(() => setUser(null));
+    return () => {
+      setOnKycRequired(null);
+      setOnUnauthorized(null);
+    };
   }, []);
 
   const fetchIntegrations = useCallback(async () => {
@@ -50,9 +65,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.get('/profile');
       const nextUser = res.data?.data?.user as OwnUser;
+      await saveCachedUser(nextUser);
       setUser(nextUser);
       return nextUser;
-    } catch {
+    } catch (err) {
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      if (status === 401 || status === 403) {
+        await saveAuthTokens(null, null);
+        await saveCachedUser(null);
+        setUser(null);
+      }
       return null;
     }
   }, []);
@@ -61,13 +83,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     (async () => {
       try {
-        await fetchIntegrations();
-        const existingToken = await getAccessToken();
-        if (existingToken) {
-          const loaded = await refreshUser();
-          if (!loaded && active) {
-            await saveAuthTokens(null, null);
-            setUser(null);
+        const [cachedUser, existingAccess, existingRefresh] = await Promise.all([
+          getCachedUser(),
+          getAccessToken(),
+          getRefreshToken(),
+        ]);
+
+        // Hydrate persisted user instantly on launch so restarts never flash/drop to OTP login
+        if (cachedUser && (existingAccess || existingRefresh) && active) {
+          setUser(cachedUser);
+          setIsLoading(false);
+        }
+
+        void fetchIntegrations();
+
+        if (existingAccess) {
+          await refreshUser();
+        } else if (existingRefresh) {
+          const nextAccess = await refreshMobileAccessToken();
+          if (nextAccess && active) {
+            await refreshUser();
           }
         }
       } finally {
@@ -84,20 +119,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.data.data as { isNewUser: boolean; message: string; devOtp?: string };
   };
 
+  const applySignedInSession = async (payload: {
+    accessToken: string;
+    refreshToken?: string;
+    user: OwnUser;
+  }) => {
+    await saveAuthTokens(payload.accessToken, payload.refreshToken || null);
+    await saveCachedUser(payload.user);
+    setUser(payload.user);
+    return payload.user;
+  };
+
   const verifyPhoneOtpLogin = async (payload: { phone: string; otp: string; name?: string }) => {
     const res = await api.post('/auth/otp/verify', payload);
-    const { accessToken, refreshToken, user: u } = res.data.data;
-    await saveAuthTokens(accessToken, refreshToken || null);
-    setUser(u);
-    return u as OwnUser;
+    return applySignedInSession(res.data.data);
   };
 
   const loginWithPassword = async (identifier: string, password: string) => {
     const res = await api.post('/auth/login', { identifier, password });
-    const { accessToken, refreshToken, user: u } = res.data.data;
-    await saveAuthTokens(accessToken, refreshToken || null);
-    setUser(u);
-    return u as OwnUser;
+    return applySignedInSession(res.data.data);
   };
 
   const signupWithPassword = async (payload: {
@@ -107,19 +147,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string;
   }) => {
     const res = await api.post('/auth/signup', payload);
-    const { accessToken, refreshToken, user: u } = res.data.data;
-    await saveAuthTokens(accessToken, refreshToken || null);
-    setUser(u);
-    return u as OwnUser;
+    return applySignedInSession(res.data.data);
   };
 
   const logout = async () => {
     try {
-      await api.post('/auth/logout');
+      const storedRefresh = await getRefreshToken();
+      await api.post('/auth/logout', storedRefresh ? { refreshToken: storedRefresh } : undefined);
     } catch {
       // Ignore network errors on local signout
     } finally {
       await saveAuthTokens(null, null);
+      await saveCachedUser(null);
       setUser(null);
     }
   };

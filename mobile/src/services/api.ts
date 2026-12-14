@@ -4,23 +4,39 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { API_BASE_URL } from '../config/env';
 
+import { OwnUser } from '../types';
+
 const ACCESS_TOKEN_KEY = 'flipzo_access_token';
 const REFRESH_TOKEN_KEY = 'flipzo_refresh_token';
 const DEVICE_FP_KEY = 'flipzo_device_fingerprint';
+const USER_CACHE_KEY = 'flipzo_cached_user';
 
 let memoryAccessToken: string | null = null;
+let memoryRefreshToken: string | null = null;
 let memoryDeviceFingerprint: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;
 let onKycRequiredCallback: (() => void) | null = null;
+let onUnauthorizedCallback: (() => void) | null = null;
 
 export function setOnKycRequired(cb: (() => void) | null) {
   onKycRequiredCallback = cb;
+}
+
+export function setOnUnauthorized(cb: (() => void) | null) {
+  onUnauthorizedCallback = cb;
 }
 
 export async function getAccessToken(): Promise<string | null> {
   if (memoryAccessToken) return memoryAccessToken;
   const stored = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY).catch(() => null);
   memoryAccessToken = stored;
+  return stored;
+}
+
+export async function getRefreshToken(): Promise<string | null> {
+  if (memoryRefreshToken) return memoryRefreshToken;
+  const stored = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY).catch(() => null);
+  memoryRefreshToken = stored;
   return stored;
 }
 
@@ -32,11 +48,35 @@ export async function saveAuthTokens(accessToken: string | null, refreshToken?: 
     await SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY).catch(() => undefined);
   }
   if (refreshToken !== undefined) {
+    memoryRefreshToken = refreshToken;
     if (refreshToken) {
       await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken).catch(() => undefined);
     } else {
       await SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY).catch(() => undefined);
     }
+  }
+}
+
+export async function saveCachedUser(user: OwnUser | null) {
+  if (!user) {
+    await SecureStore.deleteItemAsync(USER_CACHE_KEY).catch(() => undefined);
+    return;
+  }
+  const slimUser: OwnUser = {
+    ...user,
+    profileImage:
+      user.profileImage && user.profileImage.length < 300 ? user.profileImage : undefined,
+  };
+  await SecureStore.setItemAsync(USER_CACHE_KEY, JSON.stringify(slimUser)).catch(() => undefined);
+}
+
+export async function getCachedUser(): Promise<OwnUser | null> {
+  const raw = await SecureStore.getItemAsync(USER_CACHE_KEY).catch(() => null);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as OwnUser;
+  } catch {
+    return null;
   }
 }
 
@@ -61,7 +101,7 @@ export async function getDeviceFingerprint(): Promise<string> {
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 20000,
+  timeout: 45000,
 });
 
 api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
@@ -74,11 +114,11 @@ api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
   return config;
 });
 
-async function refreshMobileAccessToken(): Promise<string | null> {
+export async function refreshMobileAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     try {
-      const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY).catch(() => null);
+      const refreshToken = await getRefreshToken();
       if (!refreshToken) return null;
       const fp = await getDeviceFingerprint();
       const res = await axios.post(
@@ -90,18 +130,24 @@ async function refreshMobileAccessToken(): Promise<string | null> {
             'x-device-fingerprint': fp,
             'x-refresh-token': refreshToken,
           },
-          timeout: 15000,
+          timeout: 45000,
         }
       );
       const nextAccess = res.data?.data?.accessToken as string | undefined;
       const nextRefresh = res.data?.data?.refreshToken as string | undefined;
+      const nextUser = res.data?.data?.user as OwnUser | undefined;
       if (!nextAccess) return null;
       await saveAuthTokens(nextAccess, nextRefresh || refreshToken);
+      if (nextUser) {
+        await saveCachedUser(nextUser);
+      }
       return nextAccess;
     } catch (err) {
       const status = (err as AxiosError)?.response?.status;
       if (status === 401 || status === 403) {
         await saveAuthTokens(null, null);
+        await saveCachedUser(null);
+        onUnauthorizedCallback?.();
       }
       return null;
     } finally {
