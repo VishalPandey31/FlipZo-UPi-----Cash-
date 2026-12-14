@@ -37,6 +37,7 @@ export function AdminDashboardPage() {
   const [settingVal, setSettingVal] = useState('{"minAmountInr":100,"maxAmountInr":50000,"maxRadiusKm":25}');
   const [feedback, setFeedback] = useState('');
   const [rejectingSubmissionId, setRejectingSubmissionId] = useState<string | null>(null);
+  const [reviewingSubmissionId, setReviewingSubmissionId] = useState<string | null>(null);
   const [rejectReasonText, setRejectReasonText] = useState('');
   const [rejectReasonErr, setRejectReasonErr] = useState('');
   const queryClient = useQueryClient();
@@ -134,6 +135,7 @@ export function AdminDashboardPage() {
     status: 'APPROVED' | 'REJECTED',
     customNotes?: string
   ) => {
+    if (reviewingSubmissionId === submissionId) return;
     if (status === 'REJECTED') {
       const cleaned = (customNotes || '').trim();
       if (cleaned.length < 5) {
@@ -141,23 +143,33 @@ export function AdminDashboardPage() {
         return;
       }
       setRejectReasonErr('');
-      await api.patch(`/admin/verifications/${submissionId}`, {
-        status,
-        reviewerNotes: cleaned,
-      });
-      setRejectingSubmissionId(null);
-      setRejectReasonText('');
-      setFeedback(`Verification rejected with reason: "${cleaned}".`);
-    } else {
-      await api.patch(`/admin/verifications/${submissionId}`, {
-        status,
-        reviewerNotes: 'Approved by admin after reviewing Aadhaar, PAN & live selfie.',
-      });
-      if (rejectingSubmissionId === submissionId) {
+      setReviewingSubmissionId(submissionId);
+      try {
+        await api.patch(`/admin/verifications/${submissionId}`, {
+          status,
+          reviewerNotes: cleaned,
+        });
         setRejectingSubmissionId(null);
         setRejectReasonText('');
+        setFeedback(`Verification rejected with reason: "${cleaned}".`);
+      } finally {
+        setReviewingSubmissionId(null);
       }
-      setFeedback('Verification approved.');
+    } else {
+      setReviewingSubmissionId(submissionId);
+      try {
+        await api.patch(`/admin/verifications/${submissionId}`, {
+          status,
+          reviewerNotes: 'Approved by admin after reviewing Aadhaar, PAN & live selfie.',
+        });
+        if (rejectingSubmissionId === submissionId) {
+          setRejectingSubmissionId(null);
+          setRejectReasonText('');
+        }
+        setFeedback('Verification approved.');
+      } finally {
+        setReviewingSubmissionId(null);
+      }
     }
     queryClient.invalidateQueries({ queryKey: ['admin-verifications'] });
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
@@ -559,10 +571,11 @@ export function AdminDashboardPage() {
                         <>
                           <button
                             type="button"
+                            disabled={reviewingSubmissionId === s._id}
                             onClick={() => handleReviewKyc(s._id, 'APPROVED')}
-                            className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white"
+                            className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
                           >
-                            Approve
+                            {reviewingSubmissionId === s._id ? 'Approving...' : 'Approve'}
                           </button>
                           <button
                             type="button"
@@ -622,10 +635,11 @@ export function AdminDashboardPage() {
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
+                          disabled={reviewingSubmissionId === s._id}
                           onClick={() => handleReviewKyc(s._id, 'REJECTED', rejectReasonText)}
-                          className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+                          className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
                         >
-                          Confirm Reject &amp; Notify User
+                          {reviewingSubmissionId === s._id ? 'Rejecting...' : 'Confirm Reject & Notify User'}
                         </button>
                         <button
                           type="button"

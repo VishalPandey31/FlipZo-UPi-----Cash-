@@ -210,15 +210,46 @@ export async function reviewVerificationSubmission(req: Request, res: Response):
   }
 
   const { status, reviewerNotes } = req.body as z.infer<typeof reviewVerificationSchema>;
-  const submission = await VerificationSubmission.findById(submissionId);
+  const submission = await VerificationSubmission.findOneAndUpdate(
+    { _id: submissionId, status: 'PENDING' },
+    {
+      $set: {
+        status,
+        reviewerId: req.user!._id,
+        reviewerNotes,
+      },
+    },
+    { new: true }
+  );
   if (!submission) {
+    const existing = await VerificationSubmission.exists({ _id: submissionId });
+    if (existing) {
+      throw new AppError(
+        'This verification submission has already been reviewed.',
+        409,
+        'ALREADY_REVIEWED'
+      );
+    }
     throw new AppError('Verification submission not found.', 404, 'NOT_FOUND');
   }
 
-  submission.status = status;
-  submission.reviewerId = req.user!._id;
-  submission.reviewerNotes = reviewerNotes;
-  await submission.save();
+  if (status === 'APPROVED') {
+    await VerificationSubmission.updateMany(
+      {
+        _id: { $ne: submission._id },
+        userId: submission.userId,
+        type: submission.type,
+        status: 'PENDING',
+      },
+      {
+        $set: {
+          status: 'APPROVED',
+          reviewerId: req.user!._id,
+          reviewerNotes: 'Superseded by approved verification.',
+        },
+      }
+    );
+  }
 
   const user = await User.findById(submission.userId);
   if (user) {

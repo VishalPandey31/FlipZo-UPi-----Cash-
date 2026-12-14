@@ -12,8 +12,22 @@ export async function createAndDispatchNotification(params: {
   data?: Record<string, unknown>;
 }): Promise<INotification> {
   const userIdStr = params.userId.toString();
+  const userObjectId = new Types.ObjectId(userIdStr);
+
+  // Guard against accidental double-clicks or concurrent retries creating duplicate identical notifications
+  const recentDuplicate = await Notification.findOne({
+    userId: userObjectId,
+    type: params.type,
+    title: params.title,
+    body: params.body,
+    createdAt: { $gte: new Date(Date.now() - 15 * 1000) },
+  });
+  if (recentDuplicate) {
+    return recentDuplicate;
+  }
+
   const notification = await Notification.create({
-    userId: new Types.ObjectId(userIdStr),
+    userId: userObjectId,
     type: params.type,
     title: params.title,
     body: params.body,
