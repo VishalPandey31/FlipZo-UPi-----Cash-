@@ -121,6 +121,33 @@ export function DashboardPage() {
           </span>
         </div>
 
+        {user &&
+          user.role === 'USER' &&
+          (!user.verificationStatus.phoneVerified ||
+            !user.verificationStatus.emailVerified ||
+            !user.verificationStatus.identityVerified) && (
+            <Link
+              to="/app/verification"
+              className="flex items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 shadow-soft transition hover:bg-amber-100/70"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-amber-950">
+                  KYC Verification Required (
+                  {(user.verificationStatus.phoneVerified ? 1 : 0) +
+                    (user.verificationStatus.emailVerified ? 1 : 0) +
+                    (user.verificationStatus.identityVerified ? 1 : 0)}
+                  /3 Done)
+                </p>
+                <p className="mt-0.5 text-[11px] font-medium leading-snug text-amber-800">
+                  Submit Gmail OTP, Aadhaar, PAN &amp; Live Selfie once to activate Cash ↔ UPI matches.
+                </p>
+              </div>
+              <span className="shrink-0 rounded-xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-3 py-2 text-[11px] font-extrabold text-white shadow-sm">
+                Complete KYC
+              </span>
+            </Link>
+          )}
+
         {/* Exact Screen 4 Purple Quick Swap Studio Card */}
         <div className="relative overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-[#6D28D9] via-[#7C3AED] to-[#5B21B6] p-5 text-white shadow-card">
           <div className="flex items-center justify-between gap-2">

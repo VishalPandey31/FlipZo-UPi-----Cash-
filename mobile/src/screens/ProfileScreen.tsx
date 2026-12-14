@@ -63,9 +63,53 @@ export function ProfileScreen({
             <Text style={styles.name}>{user?.verifiedLegalName || user?.name}</Text>
             <Text style={styles.sub}>{user?.phone} · {user?.email || 'Email pending'}</Text>
             <View style={styles.badgeRow}>
-              <View style={styles.tierBadge}>
-                <Ionicons name="shield-checkmark" size={12} color={Colors.success} />
-                <Text style={styles.tierText}>{user?.verificationStatus?.level || 'BASIC'}</Text>
+              <View
+                style={[
+                  styles.tierBadge,
+                  !(
+                    user?.verificationStatus?.phoneVerified &&
+                    user?.verificationStatus?.emailVerified &&
+                    user?.verificationStatus?.identityVerified
+                  ) && { backgroundColor: '#FEF3C7' },
+                ]}
+              >
+                <Ionicons
+                  name={
+                    user?.verificationStatus?.phoneVerified &&
+                    user?.verificationStatus?.emailVerified &&
+                    user?.verificationStatus?.identityVerified
+                      ? 'shield-checkmark'
+                      : 'alert-circle'
+                  }
+                  size={12}
+                  color={
+                    user?.verificationStatus?.phoneVerified &&
+                    user?.verificationStatus?.emailVerified &&
+                    user?.verificationStatus?.identityVerified
+                      ? Colors.success
+                      : '#B45309'
+                  }
+                />
+                <Text
+                  style={[
+                    styles.tierText,
+                    !(
+                      user?.verificationStatus?.phoneVerified &&
+                      user?.verificationStatus?.emailVerified &&
+                      user?.verificationStatus?.identityVerified
+                    ) && { color: '#92400E' },
+                  ]}
+                >
+                  {user?.verificationStatus?.phoneVerified &&
+                  user?.verificationStatus?.emailVerified &&
+                  user?.verificationStatus?.identityVerified
+                    ? '3/3 VERIFIED'
+                    : `${
+                        (user?.verificationStatus?.phoneVerified ? 1 : 0) +
+                        (user?.verificationStatus?.emailVerified ? 1 : 0) +
+                        (user?.verificationStatus?.identityVerified ? 1 : 0)
+                      }/3 KYC PENDING`}
+                </Text>
               </View>
               <Text style={styles.repText}>
                 ★ {user?.reputation?.score?.toFixed(1) || '5.0'} · {user?.reputation?.completedExchanges || 0} completed

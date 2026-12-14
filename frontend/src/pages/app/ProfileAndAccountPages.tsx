@@ -121,39 +121,75 @@ export function ProfilePage() {
         </div>
 
         {/* Clean Screen 13 Chevron Navigation Rows */}
-        <div className="mt-6 divide-y divide-electric-100/70 rounded-2xl border border-electric-100 bg-[#FAF8FF]/60 text-left">
-          <Link
-            to="/app/verification"
-            className="flex items-center justify-between px-4 py-3.5 text-sm font-bold text-navy-900 transition hover:bg-electric-50/70"
-          >
-            <span className="flex items-center gap-3">
-              <ShieldCheck className="h-4 w-4 text-electric-600" />
-              Verification
-            </span>
-            <span className="flex items-center gap-1.5 text-xs font-extrabold text-fresh-600">
-              {user.verificationStatus.level === 'UNVERIFIED' ? 'Verify Now' : '✓ Verified'}
-              <ChevronRight className="h-4 w-4 text-slate-400" />
-            </span>
-          </Link>
-          {[
-            { to: '/app/settings', label: 'Settings', icon: Settings },
-            { to: '/app/notifications', label: 'Notifications', icon: Bell },
-            { to: '/app/ai-concierge', label: 'Support', icon: HelpCircle },
-            { to: '/about', label: 'About FlipZo', icon: UserIcon },
-          ].map((row) => (
-            <Link
-              key={row.to}
-              to={row.to}
-              className="flex items-center justify-between px-4 py-3.5 text-sm font-bold text-navy-900 transition hover:bg-electric-50/70"
-            >
-              <span className="flex items-center gap-3">
-                <row.icon className="h-4 w-4 text-electric-600" />
-                {row.label}
-              </span>
-              <ChevronRight className="h-4 w-4 text-slate-400" />
-            </Link>
-          ))}
-        </div>
+        {(() => {
+          const vs = user.verificationStatus;
+          const doneCount =
+            (vs.phoneVerified ? 1 : 0) +
+            (vs.emailVerified ? 1 : 0) +
+            (vs.identityVerified ? 1 : 0);
+          const fullyVerified = Boolean(
+            vs.phoneVerified && vs.emailVerified && vs.identityVerified
+          );
+          return (
+            <>
+              {!fullyVerified && (
+                <Link
+                  to="/app/verification"
+                  className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-left transition hover:bg-amber-100/70"
+                >
+                  <div>
+                    <p className="text-xs font-extrabold text-amber-900">
+                      KYC Incomplete ({doneCount}/3 Steps Done)
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-medium text-amber-800">
+                      Submit Gmail OTP, Aadhaar, PAN &amp; Live Selfie to unlock matches.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-xl bg-amber-600 px-3 py-1.5 text-[11px] font-extrabold text-white">
+                    Verify Now
+                  </span>
+                </Link>
+              )}
+              <div className="mt-5 divide-y divide-electric-100/70 rounded-2xl border border-electric-100 bg-[#FAF8FF]/60 text-left">
+                <Link
+                  to="/app/verification"
+                  className="flex items-center justify-between px-4 py-3.5 text-sm font-bold text-navy-900 transition hover:bg-electric-50/70"
+                >
+                  <span className="flex items-center gap-3">
+                    <ShieldCheck className="h-4 w-4 text-electric-600" />
+                    Verification
+                  </span>
+                  <span
+                    className={`flex items-center gap-1.5 text-xs font-extrabold ${
+                      fullyVerified ? 'text-fresh-600' : 'text-amber-600'
+                    }`}
+                  >
+                    {fullyVerified ? '✓ 3/3 Verified' : `${doneCount}/3 · KYC Pending`}
+                    <ChevronRight className="h-4 w-4 text-slate-400" />
+                  </span>
+                </Link>
+                {[
+                  { to: '/app/settings', label: 'Settings', icon: Settings },
+                  { to: '/app/notifications', label: 'Notifications', icon: Bell },
+                  { to: '/app/ai-concierge', label: 'Support', icon: HelpCircle },
+                  { to: '/about', label: 'About FlipZo', icon: UserIcon },
+                ].map((row) => (
+                  <Link
+                    key={row.to}
+                    to={row.to}
+                    className="flex items-center justify-between px-4 py-3.5 text-sm font-bold text-navy-900 transition hover:bg-electric-50/70"
+                  >
+                    <span className="flex items-center gap-3">
+                      <row.icon className="h-4 w-4 text-electric-600" />
+                      {row.label}
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-slate-400" />
+                  </Link>
+                ))}
+              </div>
+            </>
+          );
+        })()}
       </div>
 
       <form
