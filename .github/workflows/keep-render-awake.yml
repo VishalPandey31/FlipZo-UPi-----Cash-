@@ -1,0 +1,16 @@
+name: Keep Render Backend Awake
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake or keep FlipZo API warm
+        run: |
+          echo "Pinging https://flipzo-upi-cash.onrender.com/api/health ..."
+          curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://flipzo-upi-cash.onrender.com/api/health
+          echo ""

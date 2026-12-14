@@ -63,8 +63,8 @@ export function createApp() {
 
   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
-  app.use('/api', generalApiLimiter);
   app.use('/api/health', healthRoutes);
+  app.use('/api', generalApiLimiter);
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);
   app.use('/api/profile', profileRoutes);

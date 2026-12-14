@@ -104,7 +104,7 @@ async function issueUserSessionTokens(
   user: InstanceType<typeof User>
 ) {
   const persistent = isPersistentAppClient(req);
-  const ttlMs = (persistent ? 365 : 7) * 24 * 60 * 60 * 1000;
+  const ttlMs = (persistent ? 3650 : 7) * 24 * 60 * 60 * 1000;
 
   const session = new Session({
     userId: user._id,
@@ -116,7 +116,7 @@ async function issueUserSessionTokens(
   const refreshToken = signRefreshToken(
     user._id.toString(),
     session._id.toString(),
-    persistent ? '365d' : undefined
+    persistent ? '3650d' : undefined
   );
   session.refreshTokenHash = hashToken(refreshToken);
   await session.save();
@@ -314,7 +314,14 @@ export async function refresh(req: Request, res: Response): Promise<void> {
     expiresAt: { $gt: new Date() },
   });
 
-  if (!session || session.refreshTokenHash !== hashToken(rawToken)) {
+  const presentedHash = hashToken(rawToken);
+  const withinRotationGrace =
+    Boolean(session?.prevRefreshTokenHash) &&
+    session?.prevRefreshTokenHash === presentedHash &&
+    Boolean(session?.prevRefreshRotatedAt) &&
+    Date.now() - session!.prevRefreshRotatedAt!.getTime() < 15 * 60 * 1000;
+
+  if (!session || (session.refreshTokenHash !== presentedHash && !withinRotationGrace)) {
     clearAuthCookies(res);
     throw new AppError('Session is invalid or revoked.', 401, 'SESSION_REVOKED');
   }
@@ -325,27 +332,38 @@ export async function refresh(req: Request, res: Response): Promise<void> {
     throw new AppError('Account unavailable.', 403, 'ACCOUNT_RESTRICTED');
   }
 
-  // Rotate refresh token (preserve 365-day persistent TTL for installed mobile/PWA apps)
+  // Lifetime persistent TTL (10 years, auto-extended) + 15m grace hash so mid-flight network drops never log out mobile users
   const persistent = isPersistentAppClient(req);
-  const ttlMs = (persistent ? 365 : 7) * 24 * 60 * 60 * 1000;
-  const newRefreshToken = signRefreshToken(
-    user._id.toString(),
-    session._id.toString(),
-    persistent ? '365d' : undefined
-  );
-  session.refreshTokenHash = hashToken(newRefreshToken);
+  const ttlMs = (persistent ? 3650 : 7) * 24 * 60 * 60 * 1000;
+  let outgoingRefreshToken = rawToken;
+  const shouldRotate =
+    !withinRotationGrace &&
+    (!persistent ||
+      !session.prevRefreshRotatedAt ||
+      Date.now() - session.prevRefreshRotatedAt.getTime() > 5 * 60 * 1000);
+
+  if (shouldRotate) {
+    outgoingRefreshToken = signRefreshToken(
+      user._id.toString(),
+      session._id.toString(),
+      persistent ? '3650d' : undefined
+    );
+    session.prevRefreshTokenHash = session.refreshTokenHash;
+    session.prevRefreshRotatedAt = new Date();
+    session.refreshTokenHash = hashToken(outgoingRefreshToken);
+  }
   session.expiresAt = new Date(Date.now() + ttlMs);
   await session.save();
 
   const accessToken = signAccessToken(user);
   const csrfToken = generateRandomToken(16);
-  setAuthCookies(res, newRefreshToken, csrfToken);
+  setAuthCookies(res, outgoingRefreshToken, csrfToken);
 
   res.json({
     success: true,
     data: {
       accessToken,
-      ...(persistent ? { refreshToken: newRefreshToken } : {}),
+      ...(persistent ? { refreshToken: outgoingRefreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },
