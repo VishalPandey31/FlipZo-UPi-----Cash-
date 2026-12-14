@@ -5,15 +5,34 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+const LAUNCHED_AS_APP_SESSION_KEY = 'flipzo_launched_as_app';
+
 export function isStandaloneAppMode(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = navigator as Navigator & { standalone?: boolean };
-  const mqStandalone = Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches);
+  const mqStandalone = Boolean(
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.matchMedia?.('(display-mode: minimal-ui)')?.matches
+  );
   const iosStandalone = Boolean(nav.standalone);
   const queryAppLaunch =
     typeof window.location?.search === 'string' &&
     new URLSearchParams(window.location.search).get('app') === '1';
-  return mqStandalone || iosStandalone || queryAppLaunch;
+
+  if (mqStandalone || iosStandalone || queryAppLaunch) {
+    try {
+      window.sessionStorage.setItem(LAUNCHED_AS_APP_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage error
+    }
+    return true;
+  }
+
+  try {
+    return window.sessionStorage.getItem(LAUNCHED_AS_APP_SESSION_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;

@@ -98,8 +98,11 @@ async function refreshMobileAccessToken(): Promise<string | null> {
       if (!nextAccess) return null;
       await saveAuthTokens(nextAccess, nextRefresh || refreshToken);
       return nextAccess;
-    } catch {
-      await saveAuthTokens(null, null);
+    } catch (err) {
+      const status = (err as AxiosError)?.response?.status;
+      if (status === 401 || status === 403) {
+        await saveAuthTokens(null, null);
+      }
       return null;
     } finally {
       refreshPromise = null;

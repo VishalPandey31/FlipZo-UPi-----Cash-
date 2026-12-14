@@ -1,5 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, setAccessToken, setOnUnauthorized } from '../lib/api';
+import axios from 'axios';
+import {
+  api,
+  clearPersistentAppSession,
+  getAccessToken,
+  getRefreshToken,
+  getStoredAppUser,
+  setAccessToken,
+  setOnUnauthorized,
+  setRefreshToken,
+  setStoredAppUser,
+} from '../lib/api';
+import { isStandaloneAppMode } from '../hooks/usePwaInstall';
 import {
   clearSavedLocation,
   detectBrowserPosition,
@@ -30,15 +42,15 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-let inFlightBootstrap: Promise<{ accessToken?: string; user?: OwnUser } | null> | null = null;
+let inFlightBootstrap: Promise<{ accessToken?: string; refreshToken?: string; user?: OwnUser } | null> | null = null;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<OwnUser | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [user, setUser] = useState<OwnUser | null>(() => getStoredAppUser());
+  const [token, setToken] = useState<string | null>(() => getAccessToken());
+  const [isLoading, setIsLoading] = useState(() => !(getStoredAppUser() && getAccessToken()));
 
   const clearAuth = useCallback(() => {
-    setAccessToken(null);
+    clearPersistentAppSession();
     setToken(null);
     setUser(null);
     clearSavedLocation();
@@ -146,44 +158,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const bootstrapSession = useCallback(async () => {
     try {
+      const storedRefresh = getRefreshToken();
       if (!inFlightBootstrap) {
         inFlightBootstrap = api
-          .post('/auth/refresh')
-          .then((res) => (res.data?.data as { accessToken?: string; user?: OwnUser }) || null)
-          .catch(() => null)
+          .post(
+            '/auth/refresh',
+            storedRefresh ? { refreshToken: storedRefresh } : undefined,
+            storedRefresh ? { headers: { 'x-refresh-token': storedRefresh } } : undefined
+          )
+          .then(
+            (res) =>
+              (res.data?.data as {
+                accessToken?: string;
+                refreshToken?: string;
+                user?: OwnUser;
+              }) || null
+          )
+          .catch((err) => {
+            const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+            if (status === 401 || status === 403) {
+              return { __authRejected: true } as unknown as null;
+            }
+            return null;
+          })
           .finally(() => {
             inFlightBootstrap = null;
           });
       }
-      const data = await inFlightBootstrap;
+      const data = (await inFlightBootstrap) as
+        | { accessToken?: string; refreshToken?: string; user?: OwnUser; __authRejected?: boolean }
+        | null;
       if (data?.accessToken && data?.user) {
         setAccessToken(data.accessToken);
+        if (data.refreshToken) setRefreshToken(data.refreshToken);
+        setStoredAppUser(data.user);
         setToken(data.accessToken);
         setUser(data.user);
         void syncLiveLocationForUser(data.user, false);
-      } else {
+      } else if (data?.__authRejected || !isStandaloneAppMode() || !getAccessToken()) {
         clearAuth();
       }
     } catch {
-      clearAuth();
+      if (!isStandaloneAppMode() || !getAccessToken()) {
+        clearAuth();
+      }
     } finally {
       setIsLoading(false);
     }
-  }, [clearAuth]);
+  }, [clearAuth, syncLiveLocationForUser]);
 
   useEffect(() => {
     bootstrapSession();
   }, [bootstrapSession]);
 
+  const applySessionPayload = (payload: {
+    accessToken: string;
+    refreshToken?: string;
+    user: OwnUser;
+  }) => {
+    setAccessToken(payload.accessToken);
+    if (payload.refreshToken) setRefreshToken(payload.refreshToken);
+    setStoredAppUser(payload.user);
+    setToken(payload.accessToken);
+    setUser(payload.user);
+    void syncLiveLocationForUser(payload.user, true);
+    return payload.user;
+  };
+
   const login = async (identifier: string, password: string): Promise<OwnUser> => {
     const res = await api.post('/auth/login', { identifier, password });
-    const newToken = res.data.data.accessToken as string;
-    const ownUser = res.data.data.user as OwnUser;
-    setAccessToken(newToken);
-    setToken(newToken);
-    setUser(ownUser);
-    void syncLiveLocationForUser(ownUser, true);
-    return ownUser;
+    return applySessionPayload(res.data.data);
   };
 
   const loginWithOtp = async (payload: {
@@ -192,13 +236,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     name?: string;
   }): Promise<OwnUser> => {
     const res = await api.post('/auth/otp/verify', payload);
-    const newToken = res.data.data.accessToken as string;
-    const ownUser = res.data.data.user as OwnUser;
-    setAccessToken(newToken);
-    setToken(newToken);
-    setUser(ownUser);
-    void syncLiveLocationForUser(ownUser, true);
-    return ownUser;
+    return applySessionPayload(res.data.data);
   };
 
   const signup = async (payload: {
@@ -209,18 +247,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     preferredMeetupArea?: string;
   }): Promise<OwnUser> => {
     const res = await api.post('/auth/signup', payload);
-    const newToken = res.data.data.accessToken as string;
-    const ownUser = res.data.data.user as OwnUser;
-    setAccessToken(newToken);
-    setToken(newToken);
-    setUser(ownUser);
-    void syncLiveLocationForUser(ownUser, true);
-    return ownUser;
+    return applySessionPayload(res.data.data);
   };
 
   const logout = async () => {
+    const storedRefresh = getRefreshToken();
     try {
-      await api.post('/auth/logout');
+      await api.post(
+        '/auth/logout',
+        storedRefresh ? { refreshToken: storedRefresh } : undefined
+      );
     } finally {
       clearAuth();
     }
@@ -229,6 +265,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = async () => {
     const res = await api.get('/profile');
     setUser(res.data.data.user);
+    setStoredAppUser(res.data.data.user);
   };
 
   return (

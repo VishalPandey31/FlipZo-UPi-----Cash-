@@ -1,16 +1,104 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { isStandaloneAppMode } from '../hooks/usePwaInstall';
+import { OwnUser } from '../types';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
+
+const PWA_ACCESS_KEY = 'flipzo_app_access_token';
+const PWA_REFRESH_KEY = 'flipzo_app_refresh_token';
+const PWA_USER_KEY = 'flipzo_app_user';
 
 let accessToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
 
+function canPersistAppSession(): boolean {
+  return typeof window !== 'undefined' && isStandaloneAppMode();
+}
+
 export function setAccessToken(token: string | null): void {
   accessToken = token;
+  if (!canPersistAppSession()) return;
+  try {
+    if (token) {
+      localStorage.setItem(PWA_ACCESS_KEY, token);
+    } else {
+      localStorage.removeItem(PWA_ACCESS_KEY);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
 }
 
 export function getAccessToken(): string | null {
-  return accessToken;
+  if (accessToken) return accessToken;
+  if (!canPersistAppSession()) return null;
+  try {
+    const stored = localStorage.getItem(PWA_ACCESS_KEY);
+    if (stored) {
+      accessToken = stored;
+      return stored;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export function setRefreshToken(token: string | null): void {
+  if (!canPersistAppSession()) return;
+  try {
+    if (token) {
+      localStorage.setItem(PWA_REFRESH_KEY, token);
+    } else {
+      localStorage.removeItem(PWA_REFRESH_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function getRefreshToken(): string | null {
+  if (!canPersistAppSession()) return null;
+  try {
+    return localStorage.getItem(PWA_REFRESH_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAppUser(user: OwnUser | null): void {
+  if (!canPersistAppSession()) return;
+  try {
+    if (user) {
+      localStorage.setItem(PWA_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(PWA_USER_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function getStoredAppUser(): OwnUser | null {
+  if (!canPersistAppSession()) return null;
+  try {
+    const raw = localStorage.getItem(PWA_USER_KEY);
+    return raw ? (JSON.parse(raw) as OwnUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistentAppSession(): void {
+  accessToken = null;
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(PWA_ACCESS_KEY);
+    localStorage.removeItem(PWA_REFRESH_KEY);
+    localStorage.removeItem(PWA_USER_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 export function setOnUnauthorized(cb: () => void): void {
@@ -49,8 +137,12 @@ function getDeviceFingerprint(): string {
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (config.headers) {
-    if (accessToken) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
+    const token = getAccessToken();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (canPersistAppSession()) {
+      config.headers['x-client-platform'] = 'pwa-standalone';
     }
     config.headers['x-device-fingerprint'] = getDeviceFingerprint();
   }
@@ -70,21 +162,34 @@ api.interceptors.response.use(
       !originalRequest._retry &&
       !originalRequest.url?.includes('/auth/login') &&
       !originalRequest.url?.includes('/auth/signup') &&
-      !originalRequest.url?.includes('/auth/refresh')
+      !originalRequest.url?.includes('/auth/refresh') &&
+      !originalRequest.url?.includes('/auth/otp')
     ) {
       originalRequest._retry = true;
       try {
         if (!refreshPromise) {
+          const storedRefresh = getRefreshToken();
           refreshPromise = api
-            .post('/auth/refresh')
+            .post(
+              '/auth/refresh',
+              storedRefresh ? { refreshToken: storedRefresh } : undefined,
+              storedRefresh ? { headers: { 'x-refresh-token': storedRefresh } } : undefined
+            )
             .then((res) => {
               const newToken = res.data?.data?.accessToken as string | undefined;
+              const nextRefresh = res.data?.data?.refreshToken as string | undefined;
+              const nextUser = res.data?.data?.user as OwnUser | undefined;
               setAccessToken(newToken || null);
+              if (nextRefresh) setRefreshToken(nextRefresh);
+              if (nextUser) setStoredAppUser(nextUser);
               return newToken || null;
             })
-            .catch(() => {
-              setAccessToken(null);
-              onUnauthorizedCallback?.();
+            .catch((refreshErr: AxiosError) => {
+              const status = refreshErr?.response?.status;
+              if (status === 401 || status === 403) {
+                clearPersistentAppSession();
+                onUnauthorizedCallback?.();
+              }
               return null;
             })
             .finally(() => {
@@ -97,7 +202,7 @@ api.interceptors.response.use(
           return api(originalRequest);
         }
       } catch {
-        // Fall through to error rejection
+        // Fall through
       }
     }
 

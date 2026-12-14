@@ -93,6 +93,45 @@ function normalizeIndianPhone(raw: string): string {
   return `+${digits}`;
 }
 
+function isPersistentAppClient(req: Request): boolean {
+  const platform = String(req.headers['x-client-platform'] || '').toLowerCase();
+  return platform === 'mobile' || platform === 'pwa-standalone';
+}
+
+async function issueUserSessionTokens(
+  req: Request,
+  res: Response,
+  user: InstanceType<typeof User>
+) {
+  const persistent = isPersistentAppClient(req);
+  const ttlMs = (persistent ? 365 : 7) * 24 * 60 * 60 * 1000;
+
+  const session = new Session({
+    userId: user._id,
+    refreshTokenHash: 'pending',
+    userAgent: req.headers['user-agent'] || 'unknown',
+    ipAddress: req.ip || 'unknown',
+    expiresAt: new Date(Date.now() + ttlMs),
+  });
+  const refreshToken = signRefreshToken(
+    user._id.toString(),
+    session._id.toString(),
+    persistent ? '365d' : undefined
+  );
+  session.refreshTokenHash = hashToken(refreshToken);
+  await session.save();
+
+  const accessToken = signAccessToken(user);
+  const csrfToken = generateRandomToken(16);
+  setAuthCookies(res, refreshToken, csrfToken);
+
+  return {
+    accessToken,
+    refreshToken: persistent ? refreshToken : undefined,
+    csrfToken,
+  };
+}
+
 function setAuthCookies(res: Response, refreshToken: string, csrfToken: string): void {
   const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
   res.cookie('cc_refresh', refreshToken, {
@@ -155,20 +194,7 @@ export async function signup(req: Request, res: Response): Promise<void> {
     emailVerificationExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
   });
 
-  const session = new Session({
-    userId: user._id,
-    refreshTokenHash: 'pending',
-    userAgent: req.headers['user-agent'] || 'unknown',
-    ipAddress: req.ip || 'unknown',
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-  });
-  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
-  session.refreshTokenHash = hashToken(refreshToken);
-  await session.save();
-
-  const accessToken = signAccessToken(user);
-  const csrfToken = generateRandomToken(16);
-  setAuthCookies(res, refreshToken, csrfToken);
+  const tokens = await issueUserSessionTokens(req, res, user);
 
   if (user.email) {
     await sendEmail({
@@ -187,13 +213,12 @@ export async function signup(req: Request, res: Response): Promise<void> {
     ipAddress: req.ip,
   });
 
-  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.status(201).json({
     success: true,
     data: {
-      accessToken,
-      ...(isMobileClient ? { refreshToken } : {}),
-      csrfToken,
+      accessToken: tokens.accessToken,
+      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      csrfToken: tokens.csrfToken,
       user: user.toOwnProfile(),
     },
   });
@@ -244,20 +269,7 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
   await user.save();
 
-  const session = new Session({
-    userId: user._id,
-    refreshTokenHash: 'pending',
-    userAgent: req.headers['user-agent'] || 'unknown',
-    ipAddress: req.ip || 'unknown',
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-  });
-  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
-  session.refreshTokenHash = hashToken(refreshToken);
-  await session.save();
-
-  const accessToken = signAccessToken(user);
-  const csrfToken = generateRandomToken(16);
-  setAuthCookies(res, refreshToken, csrfToken);
+  const tokens = await issueUserSessionTokens(req, res, user);
 
   await recordAuditLog({
     actorId: user._id,
@@ -267,13 +279,12 @@ export async function login(req: Request, res: Response): Promise<void> {
     ipAddress: req.ip,
   });
 
-  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
-      accessToken,
-      ...(isMobileClient ? { refreshToken } : {}),
-      csrfToken,
+      accessToken: tokens.accessToken,
+      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      csrfToken: tokens.csrfToken,
       user: user.toOwnProfile(),
     },
   });
@@ -314,22 +325,27 @@ export async function refresh(req: Request, res: Response): Promise<void> {
     throw new AppError('Account unavailable.', 403, 'ACCOUNT_RESTRICTED');
   }
 
-  // Rotate refresh token
-  const newRefreshToken = signRefreshToken(user._id.toString(), session._id.toString());
+  // Rotate refresh token (preserve 365-day persistent TTL for installed mobile/PWA apps)
+  const persistent = isPersistentAppClient(req);
+  const ttlMs = (persistent ? 365 : 7) * 24 * 60 * 60 * 1000;
+  const newRefreshToken = signRefreshToken(
+    user._id.toString(),
+    session._id.toString(),
+    persistent ? '365d' : undefined
+  );
   session.refreshTokenHash = hashToken(newRefreshToken);
-  session.expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  session.expiresAt = new Date(Date.now() + ttlMs);
   await session.save();
 
   const accessToken = signAccessToken(user);
   const csrfToken = generateRandomToken(16);
   setAuthCookies(res, newRefreshToken, csrfToken);
 
-  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
       accessToken,
-      ...(isMobileClient ? { refreshToken: newRefreshToken } : {}),
+      ...(persistent ? { refreshToken: newRefreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },
@@ -611,20 +627,7 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
 
   await cache.del(cacheKey);
 
-  const session = new Session({
-    userId: user._id,
-    refreshTokenHash: 'pending',
-    userAgent: req.headers['user-agent'] || 'unknown',
-    ipAddress: req.ip || 'unknown',
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-  });
-  const refreshToken = signRefreshToken(user._id.toString(), session._id.toString());
-  session.refreshTokenHash = hashToken(refreshToken);
-  await session.save();
-
-  const accessToken = signAccessToken(user);
-  const csrfToken = generateRandomToken(16);
-  setAuthCookies(res, refreshToken, csrfToken);
+  const tokens = await issueUserSessionTokens(req, res, user);
 
   await recordAuditLog({
     actorId: user._id,
@@ -634,13 +637,12 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
     ipAddress: req.ip,
   });
 
-  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
-      accessToken,
-      ...(isMobileClient ? { refreshToken } : {}),
-      csrfToken,
+      accessToken: tokens.accessToken,
+      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      csrfToken: tokens.csrfToken,
       user: user.toOwnProfile(),
     },
   });

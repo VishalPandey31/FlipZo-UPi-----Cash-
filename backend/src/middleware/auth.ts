@@ -32,11 +32,17 @@ export function signAccessToken(user: IUser): string {
   );
 }
 
-export function signRefreshToken(userId: string, sessionId: string): string {
+export function signRefreshToken(
+  userId: string,
+  sessionId: string,
+  expiresInOverride?: string
+): string {
   return jwt.sign(
     { sub: userId, sid: sessionId, type: 'refresh' } satisfies RefreshTokenPayload,
     env.JWT_REFRESH_SECRET,
-    { expiresIn: env.JWT_REFRESH_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
+    {
+      expiresIn: (expiresInOverride || env.JWT_REFRESH_EXPIRES_IN) as jwt.SignOptions['expiresIn'],
+    }
   );
 }
 
