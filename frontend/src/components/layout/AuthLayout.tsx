@@ -1,6 +1,5 @@
 import React from 'react';
 import { Link, Outlet } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
 import { FlipZoLogo } from '../ui/FlipZoLogo';
 
 export function AuthLayout() {
@@ -38,9 +37,7 @@ export function AuthLayout() {
 
       {/* Mobile App Top Bar */}
       <div className="sticky top-0 z-20 flex items-center justify-between border-b border-electric-100/70 bg-white/85 px-4 py-3 backdrop-blur-md sm:hidden">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-sm font-bold text-navy-900">
-          <ArrowLeft className="h-4 w-4 text-electric-600" /> Back
-        </Link>
+        <FlipZoLogo size="sm" />
         <span className="rounded-full bg-electric-50 px-3 py-1 text-[11px] font-extrabold text-electric-700">
           Secure Sign In
         </span>
