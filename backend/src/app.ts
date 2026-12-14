@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import path from 'path';
 import swaggerUi from 'swagger-ui-express';
-import { env } from './config/env.js';
+import { env, isAllowedOrigin } from './config/env.js';
 import { swaggerSpec } from './config/swagger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { generalApiLimiter } from './middleware/rateLimit.js';
@@ -37,15 +37,10 @@ export function createApp() {
     })
   );
 
-  const allowedOrigins = env.CLIENT_URL.split(',').map((o) => o.trim());
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin) || env.NODE_ENV !== 'production') {
-          return callback(null, true);
-        }
-        return callback(new Error('Not allowed by CORS'));
+        callback(null, isAllowedOrigin(origin));
       },
       credentials: true,
     })

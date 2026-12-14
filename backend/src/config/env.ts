@@ -91,3 +91,23 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+const BUILTIN_FLIPZO_ORIGINS = [
+  'https://flipzo.surge.sh',
+  'https://flipzo-upicash.surge.sh',
+];
+
+export function isAllowedOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  if (env.NODE_ENV !== 'production') return true;
+  const configured = env.CLIENT_URL.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (configured.includes(origin) || BUILTIN_FLIPZO_ORIGINS.includes(origin)) {
+    return true;
+  }
+  if (/^https:\/\/[a-z0-9-]+--flipzo\.surge\.sh$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}

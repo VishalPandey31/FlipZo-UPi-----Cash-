@@ -1,7 +1,7 @@
 import { Server as HttpServer } from 'http';
 import jwt from 'jsonwebtoken';
 import { Server, Socket } from 'socket.io';
-import { env } from '../config/env.js';
+import { env, isAllowedOrigin } from '../config/env.js';
 import { AccessTokenPayload } from '../middleware/auth.js';
 import { Match } from '../models/Match.js';
 import { User } from '../models/User.js';
@@ -25,10 +25,11 @@ export function emitToMatchRoom(matchId: string, event: string, payload: unknown
 }
 
 export function initSocketServer(httpServer: HttpServer): Server {
-  const allowedOrigins = env.CLIENT_URL.split(',').map((o) => o.trim());
   const io = new Server(httpServer, {
     cors: {
-      origin: env.NODE_ENV !== 'production' ? true : allowedOrigins,
+      origin: (origin, callback) => {
+        callback(null, isAllowedOrigin(origin));
+      },
       credentials: true,
     },
     pingTimeout: 20000,
