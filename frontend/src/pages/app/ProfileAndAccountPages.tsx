@@ -250,7 +250,7 @@ export function ProfilePage() {
             { to: '/app/ai-concierge', label: 'AI Call Back & Support Chat', icon: Bot },
             { to: '/app/history', label: 'Exchange History', icon: History },
             { to: '/app/notifications', label: 'Notifications', icon: Bell },
-            { to: '/app/settings', label: 'Settings & Active Sessions', icon: Settings },
+            { to: '/app/settings', label: 'Settings & Security', icon: Settings },
             { to: '/app/support', label: 'Help & Safety Guidelines', icon: HelpCircle },
           ].map((item) => (
             <Link
@@ -1377,8 +1377,11 @@ export function SettingsPage() {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  const isStaff = user?.role === 'ADMIN' || user?.role === 'SUPPORT';
+
   const { data: sessionsData, refetch: refetchSessions } = useQuery({
     queryKey: ['sessions'],
+    enabled: isStaff,
     queryFn: async () => {
       const res = await api.get('/auth/sessions');
       return res.data.data.sessions as Array<{
@@ -1510,69 +1513,81 @@ export function SettingsPage() {
         </button>
       </form>
 
-      {/* Active Sessions */}
+      {/* Account Security (detailed IP & multi-session table is visible only to Admin/Support) */}
       <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-soft sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-navy-900">Active Sessions</h2>
+          <div>
+            <h2 className="text-base font-bold text-navy-900">
+              {isStaff ? 'Active Sessions (Admin)' : 'Device & Account Security'}
+            </h2>
+            {!isStaff && (
+              <p className="mt-0.5 text-xs text-slate-500">
+                Stay signed in on this device, or remotely log out everywhere if you lose your phone.
+              </p>
+            )}
+          </div>
           <button
             type="button"
             onClick={async () => {
               await api.post('/auth/logout-all');
               logout();
             }}
-            className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100"
+            className="rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-100"
           >
             Sign out all devices
           </button>
         </div>
-        <div className="mt-3 space-y-2.5">
-          {(sessionsData || []).map((s) => {
-            const ua = s.userAgent || '';
-            const isMobile = /Android|iPhone|iPad|iPod|Expo|okhttp/i.test(ua);
-            const deviceLabel = /Android/i.test(ua)
-              ? `Android Phone · ${/EdgA/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome / FlipZo App' : 'Mobile'}`
-              : /iPhone|iPad|iPod/i.test(ua)
-                ? 'iPhone / iPad · Safari App'
-                : /Expo|okhttp|CFNetwork/i.test(ua)
-                  ? 'FlipZo Mobile App'
-                  : /Windows/i.test(ua)
-                    ? `Windows PC · ${/Edg/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome' : /Firefox/i.test(ua) ? 'Firefox' : 'Browser'}`
-                    : /Mac OS X|Macintosh/i.test(ua)
-                      ? 'Mac · Browser'
-                      : 'FlipZo Web Session';
-            const cleanIp = s.ipAddress === '::1' || s.ipAddress === '127.0.0.1' ? 'Localhost' : s.ipAddress;
-            const DeviceIcon = isMobile ? Smartphone : Monitor;
 
-            return (
-              <div
-                key={s._id}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/90 p-3 text-xs"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-electric-600 shadow-sm">
-                    <DeviceIcon className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-bold text-navy-900">{deviceLabel}</p>
-                    <p className="truncate text-[11px] text-slate-500">
-                      {cleanIp} · {formatRelativeTime(s.createdAt)}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.delete(`/auth/sessions/${s._id}`);
-                    refetchSessions();
-                  }}
-                  className="shrink-0 rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-600 transition hover:bg-rose-50"
+        {isStaff && (
+          <div className="mt-3 space-y-2.5">
+            {(sessionsData || []).map((s) => {
+              const ua = s.userAgent || '';
+              const isMobile = /Android|iPhone|iPad|iPod|Expo|okhttp/i.test(ua);
+              const deviceLabel = /Android/i.test(ua)
+                ? `Android Phone · ${/EdgA/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome / FlipZo App' : 'Mobile'}`
+                : /iPhone|iPad|iPod/i.test(ua)
+                  ? 'iPhone / iPad · Safari App'
+                  : /Expo|okhttp|CFNetwork/i.test(ua)
+                    ? 'FlipZo Mobile App'
+                    : /Windows/i.test(ua)
+                      ? `Windows PC · ${/Edg/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome' : /Firefox/i.test(ua) ? 'Firefox' : 'Browser'}`
+                      : /Mac OS X|Macintosh/i.test(ua)
+                        ? 'Mac · Browser'
+                        : 'FlipZo Web Session';
+              const cleanIp = s.ipAddress === '::1' || s.ipAddress === '127.0.0.1' ? 'Localhost' : s.ipAddress;
+              const DeviceIcon = isMobile ? Smartphone : Monitor;
+
+              return (
+                <div
+                  key={s._id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/90 p-3 text-xs"
                 >
-                  Revoke
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-electric-600 shadow-sm">
+                      <DeviceIcon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-bold text-navy-900">{deviceLabel}</p>
+                      <p className="truncate text-[11px] text-slate-500">
+                        {cleanIp} · {formatRelativeTime(s.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.delete(`/auth/sessions/${s._id}`);
+                      refetchSessions();
+                    }}
+                    className="shrink-0 rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-600 transition hover:bg-rose-50"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Blocked Users */}
