@@ -83,7 +83,7 @@ export function DownloadAppModal({
               type="button"
               onClick={() => {
                 onClose();
-                navigate('/login');
+                navigate('/welcome?app=1');
               }}
               className="mt-3 w-full rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] py-3 text-sm font-bold text-white shadow-md"
             >

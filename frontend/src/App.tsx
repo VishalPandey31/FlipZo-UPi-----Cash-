@@ -8,6 +8,7 @@ import { PublicLayout } from './components/layout/PublicLayout';
 import { LoadingSkeleton } from './components/ui/StateViews';
 import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
+import { isStandaloneAppMode } from './hooks/usePwaInstall';
 
 const AdminDashboardPage = lazy(() =>
   import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
@@ -77,6 +78,11 @@ const SignupPage = lazy(() =>
 const LandingPage = lazy(() =>
   import('./pages/public/LandingPage').then((m) => ({ default: m.LandingPage }))
 );
+const AppWelcomeOnboardingPage = lazy(() =>
+  import('./pages/public/AppWelcomeOnboardingPage').then((m) => ({
+    default: m.AppWelcomeOnboardingPage,
+  }))
+);
 const AboutPage = lazy(() =>
   import('./pages/public/PublicInfoPages').then((m) => ({ default: m.AboutPage }))
 );
@@ -111,6 +117,13 @@ const queryClient = new QueryClient({
   },
 });
 
+function WebsiteOrInstalledAppHome() {
+  if (isStandaloneAppMode()) {
+    return <Navigate to="/welcome" replace />;
+  }
+  return <LandingPage />;
+}
+
 export function AppRoutes() {
   return (
     <Suspense
@@ -121,9 +134,12 @@ export function AppRoutes() {
       }
     >
       <Routes>
-      {/* Public Routes */}
+      {/* Installed App First-Launch Onboarding Walkthrough (Next -> Next -> Login) */}
+      <Route path="/welcome" element={<AppWelcomeOnboardingPage />} />
+
+      {/* Public Website Routes */}
       <Route element={<PublicLayout />}>
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={<WebsiteOrInstalledAppHome />} />
         <Route path="/how-it-works" element={<HowItWorksPage />} />
         <Route path="/about" element={<AboutPage />} />
         <Route path="/safety" element={<SafetyPage />} />

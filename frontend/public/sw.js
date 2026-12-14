@@ -1,5 +1,5 @@
-const CACHE_NAME = 'flipzo-app-v3';
-const APP_SHELL = ['/', '/manifest.json', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/flipzo-logo.jpg'];
+const CACHE_NAME = 'flipzo-app-v4';
+const APP_SHELL = ['/', '/welcome', '/manifest.json', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/flipzo-logo.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

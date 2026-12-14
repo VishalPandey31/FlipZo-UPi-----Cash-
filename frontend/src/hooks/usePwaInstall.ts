@@ -5,10 +5,19 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+export function isStandaloneAppMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const mqStandalone = Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches);
+  const iosStandalone = Boolean(nav.standalone);
+  const queryAppLaunch =
+    typeof window.location?.search === 'string' &&
+    new URLSearchParams(window.location.search).get('app') === '1';
+  return mqStandalone || iosStandalone || queryAppLaunch;
+}
+
 let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;
-let globalInstalled =
-  typeof window !== 'undefined' &&
-  Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches);
+let globalInstalled = isStandaloneAppMode();
 
 const listeners = new Set<() => void>();
 
