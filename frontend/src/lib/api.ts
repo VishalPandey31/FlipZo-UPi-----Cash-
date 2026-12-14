@@ -8,11 +8,31 @@ const PWA_ACCESS_KEY = 'flipzo_app_access_token';
 const PWA_REFRESH_KEY = 'flipzo_app_refresh_token';
 const PWA_USER_KEY = 'flipzo_app_user';
 
+export interface RefreshedSessionPayload {
+  accessToken: string;
+  refreshToken?: string;
+  user: OwnUser;
+}
+
+export interface RefreshSessionResult {
+  ok: boolean;
+  payload: RefreshedSessionPayload | null;
+  authRejected: boolean;
+}
+
 let accessToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
 
-function canPersistAppSession(): boolean {
-  return typeof window !== 'undefined' && isStandaloneAppMode();
+export function canPersistAppSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isStandaloneAppMode()) return true;
+  try {
+    return Boolean(
+      localStorage.getItem(PWA_ACCESS_KEY) || localStorage.getItem(PWA_REFRESH_KEY)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function setAccessToken(token: string | null): void {
@@ -149,7 +169,44 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config;
 });
 
-let refreshPromise: Promise<string | null> | null = null;
+let inFlightRefreshPromise: Promise<RefreshSessionResult> | null = null;
+
+export function refreshSessionSingleFlight(): Promise<RefreshSessionResult> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  const storedRefresh = getRefreshToken();
+  inFlightRefreshPromise = api
+    .post(
+      '/auth/refresh',
+      storedRefresh ? { refreshToken: storedRefresh } : undefined,
+      storedRefresh ? { headers: { 'x-refresh-token': storedRefresh } } : undefined
+    )
+    .then((res) => {
+      const data = res.data?.data as RefreshedSessionPayload | undefined;
+      if (data?.accessToken && data?.user) {
+        setAccessToken(data.accessToken);
+        if (data.refreshToken) setRefreshToken(data.refreshToken);
+        setStoredAppUser(data.user);
+        return { ok: true, payload: data, authRejected: false };
+      }
+      return { ok: false, payload: null, authRejected: false };
+    })
+    .catch((refreshErr: AxiosError) => {
+      const status = refreshErr?.response?.status;
+      return {
+        ok: false,
+        payload: null,
+        authRejected: status === 401 || status === 403,
+      };
+    })
+    .finally(() => {
+      inFlightRefreshPromise = null;
+    });
+
+  return inFlightRefreshPromise;
+}
 
 api.interceptors.response.use(
   (response) => response,
@@ -167,39 +224,14 @@ api.interceptors.response.use(
     ) {
       originalRequest._retry = true;
       try {
-        if (!refreshPromise) {
-          const storedRefresh = getRefreshToken();
-          refreshPromise = api
-            .post(
-              '/auth/refresh',
-              storedRefresh ? { refreshToken: storedRefresh } : undefined,
-              storedRefresh ? { headers: { 'x-refresh-token': storedRefresh } } : undefined
-            )
-            .then((res) => {
-              const newToken = res.data?.data?.accessToken as string | undefined;
-              const nextRefresh = res.data?.data?.refreshToken as string | undefined;
-              const nextUser = res.data?.data?.user as OwnUser | undefined;
-              setAccessToken(newToken || null);
-              if (nextRefresh) setRefreshToken(nextRefresh);
-              if (nextUser) setStoredAppUser(nextUser);
-              return newToken || null;
-            })
-            .catch((refreshErr: AxiosError) => {
-              const status = refreshErr?.response?.status;
-              if (status === 401 || status === 403) {
-                clearPersistentAppSession();
-                onUnauthorizedCallback?.();
-              }
-              return null;
-            })
-            .finally(() => {
-              refreshPromise = null;
-            });
-        }
-        const newToken = await refreshPromise;
-        if (newToken && originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+        const result = await refreshSessionSingleFlight();
+        if (result.ok && result.payload?.accessToken && originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${result.payload.accessToken}`;
           return api(originalRequest);
+        }
+        if (result.authRejected) {
+          clearPersistentAppSession();
+          onUnauthorizedCallback?.();
         }
       } catch {
         // Fall through

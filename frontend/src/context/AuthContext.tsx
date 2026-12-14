@@ -2,16 +2,17 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import axios from 'axios';
 import {
   api,
+  canPersistAppSession,
   clearPersistentAppSession,
   getAccessToken,
   getRefreshToken,
   getStoredAppUser,
+  refreshSessionSingleFlight,
   setAccessToken,
   setOnUnauthorized,
   setRefreshToken,
   setStoredAppUser,
 } from '../lib/api';
-import { isStandaloneAppMode } from '../hooks/usePwaInstall';
 import {
   clearSavedLocation,
   detectBrowserPosition,
@@ -41,8 +42,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-let inFlightBootstrap: Promise<{ accessToken?: string; refreshToken?: string; user?: OwnUser } | null> | null = null;
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<OwnUser | null>(() => getStoredAppUser());
@@ -158,48 +157,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const bootstrapSession = useCallback(async () => {
     try {
+      const existingAccess = getAccessToken();
       const storedRefresh = getRefreshToken();
-      if (!inFlightBootstrap) {
-        inFlightBootstrap = api
-          .post(
-            '/auth/refresh',
-            storedRefresh ? { refreshToken: storedRefresh } : undefined,
-            storedRefresh ? { headers: { 'x-refresh-token': storedRefresh } } : undefined
-          )
-          .then(
-            (res) =>
-              (res.data?.data as {
-                accessToken?: string;
-                refreshToken?: string;
-                user?: OwnUser;
-              }) || null
-          )
-          .catch((err) => {
-            const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-            if (status === 401 || status === 403) {
-              return { __authRejected: true } as unknown as null;
-            }
-            return null;
-          })
-          .finally(() => {
-            inFlightBootstrap = null;
-          });
+
+      if (!storedRefresh && existingAccess && canPersistAppSession()) {
+        try {
+          const profileRes = await api.get('/profile');
+          const profileUser = profileRes.data?.data?.user as OwnUser | undefined;
+          if (profileUser) {
+            setStoredAppUser(profileUser);
+            setUser(profileUser);
+            setToken(existingAccess);
+            void syncLiveLocationForUser(profileUser, false);
+            return;
+          }
+        } catch (profileErr) {
+          const status = axios.isAxiosError(profileErr) ? profileErr.response?.status : undefined;
+          if (status !== 401 && status !== 403) {
+            return;
+          }
+        }
       }
-      const data = (await inFlightBootstrap) as
-        | { accessToken?: string; refreshToken?: string; user?: OwnUser; __authRejected?: boolean }
-        | null;
-      if (data?.accessToken && data?.user) {
-        setAccessToken(data.accessToken);
-        if (data.refreshToken) setRefreshToken(data.refreshToken);
-        setStoredAppUser(data.user);
-        setToken(data.accessToken);
-        setUser(data.user);
-        void syncLiveLocationForUser(data.user, false);
-      } else if (data?.__authRejected || !isStandaloneAppMode() || !getAccessToken()) {
+
+      const result = await refreshSessionSingleFlight();
+      if (result.ok && result.payload) {
+        setAccessToken(result.payload.accessToken);
+        if (result.payload.refreshToken) setRefreshToken(result.payload.refreshToken);
+        setStoredAppUser(result.payload.user);
+        setToken(result.payload.accessToken);
+        setUser(result.payload.user);
+        void syncLiveLocationForUser(result.payload.user, false);
+      } else if (result.authRejected || !canPersistAppSession() || !getAccessToken()) {
         clearAuth();
       }
     } catch {
-      if (!isStandaloneAppMode() || !getAccessToken()) {
+      if (!canPersistAppSession() || !getAccessToken()) {
         clearAuth();
       }
     } finally {
