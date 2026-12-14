@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
 
+export const ANDROID_APK_URL =
+  (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() ||
+  'https://expo.dev/artifacts/eas/UfLPPqb3trNKKTL5hoO-iERHQMrwJysyeUs0zrujDdQ.apk';
+
+export function isIosDevice(): boolean {
+  return typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;

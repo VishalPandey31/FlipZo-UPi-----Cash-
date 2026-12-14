@@ -25,7 +25,7 @@ import { ProgressiveKycModal } from '../ProgressiveKycModal';
 import { RapidoBroadcastModal } from '../rapido/RapidoBroadcastModal';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
-import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { ANDROID_APK_URL, isIosDevice, usePwaInstall } from '../../hooks/usePwaInstall';
 import { api } from '../../lib/api';
 import {
   detectBrowserPosition,
@@ -353,7 +353,7 @@ export function AppShell() {
               <button
                 type="button"
                 onClick={async () => {
-                  if (canPromptInstall) {
+                  if ((!ANDROID_APK_URL || isIosDevice()) && canPromptInstall) {
                     const out = await triggerInstall();
                     if (out === 'accepted') return;
                   }

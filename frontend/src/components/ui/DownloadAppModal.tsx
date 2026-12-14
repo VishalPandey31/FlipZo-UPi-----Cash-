@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
-import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { ANDROID_APK_URL, isIosDevice, usePwaInstall } from '../../hooks/usePwaInstall';
 
 export function DownloadAppModal({
   open,
@@ -16,9 +16,8 @@ export function DownloadAppModal({
   const [installedNow, setInstalledNow] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
 
-  const apkUrl = (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() || '';
-  const isIOS =
-    typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const apkUrl = ANDROID_APK_URL;
+  const isIOS = isIosDevice();
 
   if (!open) return null;
 
@@ -92,27 +91,39 @@ export function DownloadAppModal({
           </div>
         ) : (
           <div className="mt-6 space-y-2.5">
-            <button
-              type="button"
-              onClick={handleInstall}
-              disabled={installing}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:opacity-60"
-            >
-              <Download className="h-4 w-4" />
-              {installing ? 'Installing...' : canPromptInstall ? 'Install App Now' : 'Install FlipZo on Phone'}
-            </button>
-
-            {apkUrl ? (
-              <a
-                href={apkUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-electric-200 bg-electric-50 px-5 py-3 text-sm font-bold text-electric-700 transition hover:bg-electric-100"
+            {apkUrl && !isIOS ? (
+              <>
+                <a
+                  href={apkUrl}
+                  download="FlipZo.apk"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9]"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  Download Android APK
+                </a>
+                <button
+                  type="button"
+                  onClick={handleInstall}
+                  disabled={installing}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-electric-200 bg-electric-50 px-5 py-3 text-sm font-bold text-electric-700 transition hover:bg-electric-100 disabled:opacity-60"
+                >
+                  <Download className="h-4 w-4" />
+                  {installing ? 'Installing...' : canPromptInstall ? 'Install Instant Web App' : 'Install via Browser'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={handleInstall}
+                disabled={installing}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:opacity-60"
               >
-                <Smartphone className="h-4 w-4" />
-                Download Android APK
-              </a>
-            ) : null}
+                <Download className="h-4 w-4" />
+                {installing ? 'Installing...' : canPromptInstall ? 'Install App Now' : 'Install FlipZo on Phone'}
+              </button>
+            )}
 
             <button
               type="button"

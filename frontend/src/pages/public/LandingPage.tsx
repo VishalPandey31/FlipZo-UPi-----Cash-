@@ -20,7 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import { DownloadAppModal } from '../../components/ui/DownloadAppModal';
-import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { ANDROID_APK_URL, isIosDevice, usePwaInstall } from '../../hooks/usePwaInstall';
 
 const faqs = [
   {
@@ -49,7 +49,7 @@ export function LandingPage() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const handleDownloadClick = async () => {
-    if (canPromptInstall) {
+    if ((!ANDROID_APK_URL || isIosDevice()) && canPromptInstall) {
       const outcome = await triggerInstall();
       if (outcome === 'accepted') return;
     }

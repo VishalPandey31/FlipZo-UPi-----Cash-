@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import { Download, Menu, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { ANDROID_APK_URL, isIosDevice, usePwaInstall } from '../../hooks/usePwaInstall';
 import { DownloadAppModal } from '../ui/DownloadAppModal';
 import { FlipZoLogo } from '../ui/FlipZoLogo';
 
@@ -22,7 +22,7 @@ export function PublicLayout() {
   const { canPromptInstall, triggerInstall } = usePwaInstall();
 
   const handleDownloadAction = async () => {
-    if (canPromptInstall) {
+    if ((!ANDROID_APK_URL || isIosDevice()) && canPromptInstall) {
       const outcome = await triggerInstall();
       if (outcome === 'accepted') return;
     }
