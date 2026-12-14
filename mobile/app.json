@@ -2,6 +2,7 @@
   "expo": {
     "name": "FlipZo",
     "slug": "flipzo",
+    "owner": "vishalpandey31",
     "scheme": "flipzo",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -35,7 +36,11 @@
         "ACCESS_FINE_LOCATION",
         "VIBRATE",
         "USE_BIOMETRIC",
-        "USE_FINGERPRINT"
+        "USE_FINGERPRINT",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -56,6 +61,11 @@
     ],
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "1a103ba9-719f-434e-9153-b0e6cf33319c"
+      }
     }
   }
 }
