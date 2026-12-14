@@ -20,11 +20,13 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Monitor,
   Phone,
   RefreshCw,
   Settings,
   Shield,
   ShieldCheck,
+  Smartphone,
   Star,
   Upload,
   User as UserIcon,
@@ -1446,20 +1448,20 @@ export function SettingsPage() {
           required
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}
-          placeholder="New password (min 8 chars, 1 uppercase, 1 number)"
-          className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
+          placeholder="New password (8+ chars, A-Z & 0-9)"
+          className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-electric-600"
         />
         <button
           type="submit"
-          className="rounded-xl bg-electric-600 px-4 py-2 text-xs font-bold text-white"
+          className="w-full rounded-xl bg-electric-600 px-4 py-2.5 text-xs font-bold text-white sm:w-auto"
         >
           Update Password
         </button>
       </form>
 
       {/* Active Sessions */}
-      <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
-        <div className="flex items-center justify-between">
+      <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-soft sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-navy-900">Active Sessions</h2>
           <button
             type="button"
@@ -1467,37 +1469,58 @@ export function SettingsPage() {
               await api.post('/auth/logout-all');
               logout();
             }}
-            className="text-xs font-bold text-rose-600 hover:underline"
+            className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100"
           >
             Sign out all devices
           </button>
         </div>
-        <div className="mt-3 space-y-2">
-          {(sessionsData || []).map((s) => (
-            <div
-              key={s._id}
-              className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
-            >
-              <div>
-                <p className="font-semibold text-navy-900 truncate max-w-xs sm:max-w-md">
-                  {s.userAgent}
-                </p>
-                <p className="text-slate-500">
-                  IP: {s.ipAddress} · {formatRelativeTime(s.createdAt)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.delete(`/auth/sessions/${s._id}`);
-                  refetchSessions();
-                }}
-                className="font-bold text-rose-600"
+        <div className="mt-3 space-y-2.5">
+          {(sessionsData || []).map((s) => {
+            const ua = s.userAgent || '';
+            const isMobile = /Android|iPhone|iPad|iPod|Expo|okhttp/i.test(ua);
+            const deviceLabel = /Android/i.test(ua)
+              ? `Android Phone · ${/EdgA/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome / FlipZo App' : 'Mobile'}`
+              : /iPhone|iPad|iPod/i.test(ua)
+                ? 'iPhone / iPad · Safari App'
+                : /Expo|okhttp|CFNetwork/i.test(ua)
+                  ? 'FlipZo Mobile App'
+                  : /Windows/i.test(ua)
+                    ? `Windows PC · ${/Edg/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome' : /Firefox/i.test(ua) ? 'Firefox' : 'Browser'}`
+                    : /Mac OS X|Macintosh/i.test(ua)
+                      ? 'Mac · Browser'
+                      : 'FlipZo Web Session';
+            const cleanIp = s.ipAddress === '::1' || s.ipAddress === '127.0.0.1' ? 'Localhost' : s.ipAddress;
+            const DeviceIcon = isMobile ? Smartphone : Monitor;
+
+            return (
+              <div
+                key={s._id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/90 p-3 text-xs"
               >
-                Revoke
-              </button>
-            </div>
-          ))}
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-electric-600 shadow-sm">
+                    <DeviceIcon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-bold text-navy-900">{deviceLabel}</p>
+                    <p className="truncate text-[11px] text-slate-500">
+                      {cleanIp} · {formatRelativeTime(s.createdAt)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.delete(`/auth/sessions/${s._id}`);
+                    refetchSessions();
+                  }}
+                  className="shrink-0 rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-600 transition hover:bg-rose-50"
+                >
+                  Revoke
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 
