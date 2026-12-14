@@ -624,11 +624,11 @@ export function VerificationCenterPage() {
       return;
     }
     if (!docFile) {
-      setKycErr('Please capture a live photo of your Aadhaar card using the camera.');
+      setKycErr('Please capture or upload a clear photo of your Aadhaar card.');
       return;
     }
     if (!panFile) {
-      setKycErr('Please capture a live photo of your PAN card using the camera.');
+      setKycErr('Please capture or upload a clear photo of your PAN card.');
       return;
     }
     if (!selfieFile || !livenessFile) {
@@ -1127,21 +1127,36 @@ export function VerificationCenterPage() {
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-3">
                 <p className="text-xs font-bold text-navy-900">
-                  Aadhaar Card <span className="text-[11px] font-semibold text-electric-700">(Live Only · No Gallery)</span>
+                  Aadhaar Card <span className="text-[11px] font-semibold text-electric-700">(Live Camera or Upload)</span>
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => openLiveCamera('aadhaar')}
-                    className="inline-flex items-center gap-1 rounded-xl bg-navy-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm"
+                    className="inline-flex items-center gap-1 rounded-xl bg-navy-900 px-3 py-2 text-xs font-bold text-white shadow-sm"
                   >
-                    <Camera className="h-3.5 w-3.5" /> Capture Aadhaar Live
+                    <Camera className="h-3.5 w-3.5" /> Capture Live
                   </button>
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-navy-900 shadow-sm hover:bg-slate-100">
+                    <Upload className="h-3.5 w-3.5 text-electric-600" /> Upload Aadhaar
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setDocFile(file);
+                        setDocPreview(URL.createObjectURL(file));
+                        setKycErr('');
+                      }}
+                    />
+                  </label>
                 </div>
                 {docPreview && (
                   <img
                     src={docPreview}
-                    alt="Live Aadhaar Preview"
+                    alt="Aadhaar Card Preview"
                     className="mt-2 h-20 w-32 rounded-xl object-cover ring-2 ring-fresh-500"
                   />
                 )}
@@ -1186,7 +1201,7 @@ export function VerificationCenterPage() {
 
               <div className="rounded-2xl border border-dashed border-electric-300 bg-electric-50/40 p-3">
                 <p className="text-xs font-bold text-navy-900">
-                  2-Step Active Liveness <span className="text-[11px] font-semibold text-electric-700">(No Screen Spoof)</span>
+                  2-Step Active Liveness <span className="text-[11px] font-semibold text-electric-700">(Live Selfie Only · No Gallery)</span>
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
@@ -1307,7 +1322,7 @@ export function VerificationCenterPage() {
             <p className="font-bold text-navy-900">Quick Verification Help</p>
             <ul className="mt-1.5 list-disc space-y-1 pl-4">
               <li>Enter your full name exactly as printed on your Aadhaar card.</li>
-              <li>Use your device camera to capture clear Aadhaar, PAN &amp; Live Selfie photos.</li>
+              <li>Capture Aadhaar &amp; PAN via live camera or gallery upload, and complete your live 2-step Selfie.</li>
               <li>Once under review, FlipZo unlocks automatically as soon as Admin / KYC approval finishes.</li>
             </ul>
           </div>

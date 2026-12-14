@@ -72,7 +72,7 @@ export function NativeCameraModal({
             <Ionicons name="camera-outline" size={48} color="#CBD5E1" />
             <Text style={styles.permTitle}>Camera Permission Needed</Text>
             <Text style={styles.permSub}>
-              FlipZo uses live camera only (no gallery uploads) for Aadhaar, PAN, and live selfie security.
+              FlipZo requires your live camera for selfie liveness and real-time security verification.
             </Text>
             <Pressable onPress={requestPermission} style={styles.permBtn}>
               <Text style={styles.permBtnText}>Allow Camera</Text>

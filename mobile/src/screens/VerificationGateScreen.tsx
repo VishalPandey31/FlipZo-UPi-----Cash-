@@ -180,6 +180,23 @@ export function VerificationGateScreen({
     }
   };
 
+  const pickAadhaarPhotoFromLibrary = async () => {
+    setErr('');
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      setErr('Gallery permission needed to upload Aadhaar card photo (or use Aadhaar Live camera).');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.85,
+    });
+    if (!result.canceled && result.assets[0]?.uri) {
+      setAadhaarPhoto({ uri: result.assets[0].uri });
+      await Haptics.selectionAsync();
+    }
+  };
+
   const pickPanPhotoFromLibrary = async () => {
     setErr('');
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -228,7 +245,7 @@ export function VerificationGateScreen({
       return;
     }
     if (!aadhaarPhoto || !panPhoto || !selfie1 || !selfie2) {
-      setErr('Capture live Aadhaar, PAN, and both 2-step Liveness Selfie photos.');
+      setErr('Upload/capture Aadhaar & PAN photos and complete the 2-step Live Selfie.');
       return;
     }
     setBusy(true);
@@ -552,11 +569,19 @@ export function VerificationGateScreen({
               />
 
               <View style={styles.camGrid}>
-                <Pressable onPress={() => setCameraTask('aadhaar')} style={styles.camBox}>
-                  <Ionicons name="camera" size={20} color={Colors.navy} />
-                  <Text style={styles.camLabel}>Aadhaar Live</Text>
+                <View style={styles.camBox}>
+                  <Ionicons name="id-card" size={20} color={Colors.navy} />
+                  <Text style={styles.camLabel}>Aadhaar Card</Text>
+                  <View style={{ flexDirection: 'row', gap: 4, marginTop: 2 }}>
+                    <Pressable onPress={() => setCameraTask('aadhaar')} style={styles.miniActionBtn}>
+                      <Text style={styles.miniActionText}>Live</Text>
+                    </Pressable>
+                    <Pressable onPress={pickAadhaarPhotoFromLibrary} style={styles.miniUploadBtn}>
+                      <Text style={styles.miniUploadText}>Upload</Text>
+                    </Pressable>
+                  </View>
                   {aadhaarPhoto && <Image source={{ uri: aadhaarPhoto.uri }} style={styles.thumb} />}
-                </Pressable>
+                </View>
                 <View style={styles.camBox}>
                   <Ionicons name="card" size={20} color={Colors.navy} />
                   <Text style={styles.camLabel}>PAN Card</Text>
