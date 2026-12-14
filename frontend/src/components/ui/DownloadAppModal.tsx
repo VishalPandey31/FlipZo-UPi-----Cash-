@@ -1,11 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Share, Smartphone, X } from 'lucide-react';
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
+import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 
 export function DownloadAppModal({
   open,
@@ -15,34 +11,26 @@ export function DownloadAppModal({
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const { canPromptInstall, isInstalled, triggerInstall } = usePwaInstall();
   const [installing, setInstalling] = useState(false);
-  const [installed, setInstalled] = useState(false);
+  const [installedNow, setInstalledNow] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
 
+  const apkUrl = (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() || '';
   const isIOS =
     typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-  useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
-
   if (!open) return null;
 
+  const installed = isInstalled || installedNow;
+
   const handleInstall = async () => {
-    if (deferredPrompt) {
+    if (canPromptInstall) {
       setInstalling(true);
       try {
-        await deferredPrompt.prompt();
-        const choice = await deferredPrompt.userChoice;
-        if (choice.outcome === 'accepted') {
-          setInstalled(true);
-          setDeferredPrompt(null);
+        const outcome = await triggerInstall();
+        if (outcome === 'accepted') {
+          setInstalledNow(true);
           return;
         }
       } finally {
@@ -59,7 +47,7 @@ export function DownloadAppModal({
       aria-modal="true"
       aria-labelledby="download-app-title"
     >
-      <div className="relative w-full max-w-[330px] overflow-hidden rounded-[2rem] bg-white px-6 pb-7 pt-8 text-center shadow-2xl">
+      <div className="relative w-full max-w-[340px] overflow-hidden rounded-[2rem] bg-white px-6 pb-7 pt-8 text-center shadow-2xl">
         <button
           type="button"
           onClick={onClose}
@@ -69,7 +57,6 @@ export function DownloadAppModal({
           <X className="h-5 w-5" />
         </button>
 
-        {/* Glossy Dark Indigo-to-Violet Fz Icon matching Screen 2 */}
         <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-[1.4rem] bg-gradient-to-br from-[#6D28D9] via-[#4C1D95] to-[#1E1B4B] shadow-xl shadow-electric-600/30">
           <span className="select-none text-4xl font-black italic tracking-tighter text-white drop-shadow">
             Fz
@@ -80,17 +67,17 @@ export function DownloadAppModal({
           Install FlipZo App
         </h2>
         <p className="mt-1.5 text-sm font-medium leading-snug text-slate-500">
-          Get the app for a better experience!
+          Install FlipZo directly on your phone — full screen, fast GPS, biometric & live camera.
         </p>
 
         {installed ? (
           <div className="mt-6 rounded-2xl border border-fresh-100 bg-fresh-50 p-4 text-left">
             <div className="flex items-center gap-2 text-sm font-bold text-fresh-600">
               <CheckCircle2 className="h-5 w-5 shrink-0" />
-              Added to Home Screen!
+              FlipZo Installed on Device!
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              Launch FlipZo anytime right from your home screen.
+              Open FlipZo directly from your phone&apos;s Home Screen or App Drawer.
             </p>
             <button
               type="button"
@@ -109,10 +96,23 @@ export function DownloadAppModal({
               type="button"
               onClick={handleInstall}
               disabled={installing}
-              className="w-full rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:opacity-60"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:opacity-60"
             >
-              {installing ? 'Installing...' : 'Install'}
+              <Download className="h-4 w-4" />
+              {installing ? 'Installing...' : canPromptInstall ? 'Install App Now' : 'Install FlipZo on Phone'}
             </button>
+
+            {apkUrl ? (
+              <a
+                href={apkUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-electric-200 bg-electric-50 px-5 py-3 text-sm font-bold text-electric-700 transition hover:bg-electric-100"
+              >
+                <Smartphone className="h-4 w-4" />
+                Download Android APK
+              </a>
+            ) : null}
 
             <button
               type="button"
@@ -142,15 +142,17 @@ export function DownloadAppModal({
               {isIOS ? 'Install on iPhone / Safari' : 'Install on Android / Chrome'}
             </div>
             {isIOS ? (
-              <p className="mt-1 leading-relaxed">
-                Tap <Share className="inline h-3.5 w-3.5 text-electric-600" /> Share →{' '}
-                <strong className="text-navy-900">Add to Home Screen</strong>.
+              <p className="mt-1.5 leading-relaxed">
+                1. Bottom me <Share className="inline h-3.5 w-3.5 text-electric-600" /> <strong>Share</strong> icon dabao.
+                <br />
+                2. <strong className="text-navy-900">&quot;Add to Home Screen&quot;</strong> select karke <strong>Add</strong> dabao.
               </p>
             ) : (
-              <p className="mt-1 leading-relaxed">
-                Open Chrome menu (<strong className="text-navy-900">⋮</strong>) →{' '}
-                <strong className="text-navy-900">Install app</strong> or{' '}
-                <strong className="text-navy-900">Add to Home screen</strong>.
+              <p className="mt-1.5 leading-relaxed">
+                1. Chrome me top-right (<strong className="text-navy-900">⋮</strong>) menu kholo.
+                <br />
+                2. <strong className="text-navy-900">&quot;Install app&quot;</strong> ya{' '}
+                <strong className="text-navy-900">&quot;Add to Home screen&quot;</strong> → <strong>Install</strong> dabao (real app icon phone me aa jayega!).
               </p>
             )}
           </div>

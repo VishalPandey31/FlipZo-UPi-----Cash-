@@ -1,5 +1,5 @@
-const CACHE_NAME = 'flipzo-app-v2';
-const APP_SHELL = ['/', '/app', '/manifest.json', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/flipzo-logo.jpg'];
+const CACHE_NAME = 'flipzo-app-v3';
+const APP_SHELL = ['/', '/manifest.json', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/flipzo-logo.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,14 +26,18 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io/')) {
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/socket.io/')
+  ) {
     return;
   }
 
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response && response.status === 200 && url.origin === self.location.origin) {
+        if (response && response.status === 200) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }

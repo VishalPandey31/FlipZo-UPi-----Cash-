@@ -19,11 +19,13 @@ import {
   User,
   Zap,
 } from 'lucide-react';
+import { DownloadAppModal } from '../ui/DownloadAppModal';
 import { FlipZoLogo } from '../ui/FlipZoLogo';
 import { ProgressiveKycModal } from '../ProgressiveKycModal';
 import { RapidoBroadcastModal } from '../rapido/RapidoBroadcastModal';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { api } from '../../lib/api';
 import {
   detectBrowserPosition,
@@ -48,16 +50,8 @@ export function AppShell() {
   const navigate = useNavigate();
   const [banner, setBanner] = useState<LiveBanner | null>(null);
   const [togglingAvail, setTogglingAvail] = useState(false);
-  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null);
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setInstallPrompt(e as unknown as { prompt: () => Promise<void> });
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const { canPromptInstall, isInstalled, triggerInstall } = usePwaInstall();
 
   const { data: notifData } = useQuery({
     queryKey: ['notifications-unread'],
@@ -355,12 +349,15 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2">
-            {installPrompt && (
+            {!isInstalled && (
               <button
                 type="button"
                 onClick={async () => {
-                  await installPrompt.prompt();
-                  setInstallPrompt(null);
+                  if (canPromptInstall) {
+                    const out = await triggerInstall();
+                    if (out === 'accepted') return;
+                  }
+                  setInstallModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1 rounded-full bg-navy-900 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-slate-800"
               >
@@ -464,6 +461,7 @@ export function AppShell() {
       {/* Mobile Bottom Navigation */}
       <RapidoBroadcastModal />
       <ProgressiveKycModal />
+      <DownloadAppModal open={installModalOpen} onClose={() => setInstallModalOpen(false)} />
       <nav
         aria-label="Mobile navigation"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-electric-100/90 bg-white/95 shadow-[0_-8px_30px_-6px_rgba(109,40,217,0.1)] backdrop-blur-xl lg:hidden"
