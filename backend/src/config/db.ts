@@ -10,7 +10,12 @@ export async function connectDatabase(): Promise<void> {
 
   if (env.USE_IN_MEMORY_DB) {
     const fs = await import('fs');
-    const { MongoMemoryServer } = await import('mongodb-memory-server');
+    const memoryPkg = 'mongodb-memory-server';
+    const { MongoMemoryServer } = (await import(memoryPkg)) as {
+      MongoMemoryServer: {
+        create: (opts?: unknown) => Promise<{ stop: () => Promise<unknown>; getUri: () => string }>;
+      };
+    };
     const localMongod = 'C:\\Program Files\\MongoDB\\Server\\8.2\\bin\\mongod.exe';
     const instance = await MongoMemoryServer.create(
       fs.existsSync(localMongod) ? { binary: { systemBinary: localMongod } } : undefined
