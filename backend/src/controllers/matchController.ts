@@ -15,6 +15,7 @@ import {
   rejectMatchInvitation,
   verifyMeetupOtp,
 } from '../services/matchingService.js';
+import { resolveParticipantExchangeRole } from '../services/exchangeProofService.js';
 import { emitToMatchRoom } from '../socket/index.js';
 import { findMapboxSafeSpotsAroundMidpoint } from '../services/mapsService.js';
 import { AppError } from '../utils/AppError.js';
@@ -36,6 +37,8 @@ export const setMeetupPointSchema = z.object({
 
 export const verifyMeetupOtpSchema = z.object({
   otp: z.string().trim().regex(/^\d{4}$/, 'Meetup OTP must be a 4-digit code'),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
 });
 
 export async function searchMatchesForRequest(req: Request, res: Response): Promise<void> {
@@ -151,6 +154,7 @@ export async function getMyActiveMatches(req: Request, res: Response): Promise<v
     return {
       id: m._id.toString(),
       myRole: isRequester ? 'REQUESTER' : 'RECEIVER',
+      myExchangeRole: resolveParticipantExchangeRole({ match: m, userId }),
       counterparty,
       direction: m.direction,
       agreedAmount: m.agreedAmount,
@@ -209,6 +213,7 @@ export async function getMatchDetail(req: Request, res: Response): Promise<void>
       match: {
         id: match._id.toString(),
         myRole: isRequester ? 'REQUESTER' : 'RECEIVER',
+        myExchangeRole: resolveParticipantExchangeRole({ match, userId }),
         counterparty,
         direction: match.direction,
         agreedAmount: match.agreedAmount,
@@ -337,12 +342,15 @@ export async function verifyMeetupOtpHandler(req: Request, res: Response): Promi
   if (!Types.ObjectId.isValid(matchId)) {
     throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
   }
-  const { otp } = req.body as z.infer<typeof verifyMeetupOtpSchema>;
+  const { otp, latitude, longitude } = req.body as z.infer<typeof verifyMeetupOtpSchema>;
 
   const result = await verifyMeetupOtp({
     userId: req.user!._id.toString(),
     matchId,
     otp,
+    latitude,
+    longitude,
+    ipAddress: req.ip,
   });
 
   res.json({

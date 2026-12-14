@@ -36,6 +36,9 @@ export function AdminDashboardPage() {
   const [settingKey, setSettingKey] = useState('exchange_limits');
   const [settingVal, setSettingVal] = useState('{"minAmountInr":100,"maxAmountInr":50000,"maxRadiusKm":25}');
   const [feedback, setFeedback] = useState('');
+  const [rejectingSubmissionId, setRejectingSubmissionId] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState('');
+  const [rejectReasonErr, setRejectReasonErr] = useState('');
   const queryClient = useQueryClient();
 
   const overviewQ = useQuery({
@@ -126,17 +129,41 @@ export function AdminDashboardPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
   };
 
-  const handleReviewKyc = async (submissionId: string, status: 'APPROVED' | 'REJECTED') => {
-    await api.patch(`/admin/verifications/${submissionId}`, {
-      status,
-      reviewerNotes: `Reviewed by admin (${status})`,
-    });
-    setFeedback(`Verification ${status.toLowerCase()}.`);
+  const handleReviewKyc = async (
+    submissionId: string,
+    status: 'APPROVED' | 'REJECTED',
+    customNotes?: string
+  ) => {
+    if (status === 'REJECTED') {
+      const cleaned = (customNotes || '').trim();
+      if (cleaned.length < 5) {
+        setRejectReasonErr('Please enter a specific rejection reason (at least 5 characters) for the user.');
+        return;
+      }
+      setRejectReasonErr('');
+      await api.patch(`/admin/verifications/${submissionId}`, {
+        status,
+        reviewerNotes: cleaned,
+      });
+      setRejectingSubmissionId(null);
+      setRejectReasonText('');
+      setFeedback(`Verification rejected with reason: "${cleaned}".`);
+    } else {
+      await api.patch(`/admin/verifications/${submissionId}`, {
+        status,
+        reviewerNotes: 'Approved by admin after reviewing Aadhaar, PAN & live selfie.',
+      });
+      if (rejectingSubmissionId === submissionId) {
+        setRejectingSubmissionId(null);
+        setRejectReasonText('');
+      }
+      setFeedback('Verification approved.');
+    }
     queryClient.invalidateQueries({ queryKey: ['admin-verifications'] });
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
   };
 
-  const handleOpenEncryptedAsset = async (submissionId: string, kind: 'document' | 'selfie') => {
+  const handleOpenEncryptedAsset = async (submissionId: string, kind: 'document' | 'pan' | 'selfie') => {
     const res = await api.get(`/verification/kyc-asset/${submissionId}/${kind}`, {
       responseType: 'blob',
     });
@@ -447,60 +474,173 @@ export function AdminDashboardPage() {
                 No identity verification submissions found.
               </p>
             ) : (
-              verifQ.data.submissions.map((s: { _id: string; type?: string; documentType: string; documentLast4: string; status: string; reviewerNotes?: string; userId?: { name: string; email: string } }) => (
+              verifQ.data.submissions.map((s: {
+                _id: string;
+                type?: string;
+                documentType: string;
+                documentLast4: string;
+                status: string;
+                reviewerNotes?: string;
+                userId?: {
+                  name: string;
+                  email: string;
+                  phone?: string;
+                  boundUpiId?: string;
+                  verifiedLegalName?: string;
+                  verificationStatus?: { phoneVerified?: boolean; emailVerified?: boolean };
+                };
+                kycSummary?: {
+                  legalName?: string;
+                  maskedAadhaar?: string;
+                  maskedPan?: string;
+                  kycProvider?: string;
+                  hasDocumentAsset?: boolean;
+                  hasPanAsset?: boolean;
+                  hasSelfieAsset?: boolean;
+                };
+              }) => (
                 <div
                   key={s._id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-soft"
+                  className="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft"
                 >
-                  <div>
-                    <p className="text-sm font-bold text-navy-900">
-                      {s.userId?.name || 'User'} · {s.documentType} (****{s.documentLast4})
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {s.userId?.email} · Status: <strong>{s.status}</strong>
-                    </p>
-                    {s.reviewerNotes && (
-                      <p className="mt-0.5 text-[11px] text-slate-500">{s.reviewerNotes}</p>
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-navy-900">
+                        {s.kycSummary?.legalName || s.userId?.name || 'User'} · {s.documentType} (****{s.documentLast4})
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Phone: <strong>{s.userId?.phone || 'N/A'}</strong>{' '}
+                        ({s.userId?.verificationStatus?.phoneVerified ? 'Verified' : 'Unverified'}) · Email:{' '}
+                        <strong>{s.userId?.email || 'N/A'}</strong>{' '}
+                        ({s.userId?.verificationStatus?.emailVerified ? 'Verified' : 'Unverified'})
+                      </p>
+                      {s.kycSummary && (
+                        <p className="text-xs font-semibold text-electric-700">
+                          Legal Name: {s.kycSummary.legalName || s.userId?.verifiedLegalName || 'N/A'} · Aadhaar: {s.kycSummary.maskedAadhaar || 'N/A'} · PAN: {s.kycSummary.maskedPan || 'N/A'}
+                          {s.userId?.boundUpiId ? ` · Bound UPI: ${s.userId.boundUpiId}` : ''} · Engine: {s.kycSummary.kycProvider || 'N/A'}
+                        </p>
+                      )}
+                      <p className="text-xs text-slate-500">
+                        Status: <strong>{s.status}</strong>
+                      </p>
+                      {s.reviewerNotes && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">{s.reviewerNotes}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {s.type === 'FULL_KYC' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEncryptedAsset(s._id, 'document')}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                          >
+                            View Aadhaar
+                          </button>
+                          {(s.kycSummary?.hasPanAsset ?? true) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEncryptedAsset(s._id, 'pan')}
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                            >
+                              View PAN Doc
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEncryptedAsset(s._id, 'selfie')}
+                            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                          >
+                            View Selfie
+                          </button>
+                        </>
+                      )}
+                      {s.status === 'PENDING' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewKyc(s._id, 'APPROVED')}
+                            className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectingSubmissionId(s._id);
+                              setRejectReasonText('');
+                              setRejectReasonErr('');
+                            }}
+                            className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {s.type === 'FULL_KYC' && (
-                      <>
+
+                  {rejectingSubmissionId === s._id && s.status === 'PENDING' && (
+                    <div className="mt-3.5 space-y-2.5 rounded-2xl border border-rose-200 bg-rose-50/70 p-3.5">
+                      <p className="text-xs font-bold text-rose-900">
+                        Specify Exact Rejection Reason (shown directly to user):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          'Aadhaar photo blurry or unreadable',
+                          'PAN card photo blurry or number mismatch',
+                          'Live selfie does not match ID photo',
+                          'Name does not match Aadhaar card',
+                          'Phone screen / printed / edited photo detected',
+                        ].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setRejectReasonText(preset);
+                              setRejectReasonErr('');
+                            }}
+                            className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={rejectReasonText}
+                        onChange={(e) => {
+                          setRejectReasonText(e.target.value);
+                          if (rejectReasonErr) setRejectReasonErr('');
+                        }}
+                        placeholder="Type specific rejection reason (e.g. Aadhaar back/front glare hai, PAN clear capture karo)..."
+                        className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs text-navy-900 outline-none focus:border-rose-500"
+                      />
+                      {rejectReasonErr && (
+                        <p className="text-[11px] font-semibold text-rose-700">{rejectReasonErr}</p>
+                      )}
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => handleOpenEncryptedAsset(s._id, 'document')}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                          onClick={() => handleReviewKyc(s._id, 'REJECTED', rejectReasonText)}
+                          className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
                         >
-                          View ID Doc
+                          Confirm Reject &amp; Notify User
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleOpenEncryptedAsset(s._id, 'selfie')}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-navy-900"
+                          onClick={() => {
+                            setRejectingSubmissionId(null);
+                            setRejectReasonText('');
+                            setRejectReasonErr('');
+                          }}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600"
                         >
-                          View Selfie
+                          Cancel
                         </button>
-                      </>
-                    )}
-                    {s.status === 'PENDING' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewKyc(s._id, 'APPROVED')}
-                          className="rounded-xl bg-fresh-500 px-3 py-1.5 text-xs font-bold text-white"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewKyc(s._id, 'REJECTED')}
-                          className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white"
-                        >
-                          Reject
-                        </button>
-                      </>
-                    )}
-                  </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))
             )}

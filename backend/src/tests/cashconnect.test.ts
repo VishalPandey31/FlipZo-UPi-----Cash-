@@ -57,6 +57,80 @@ async function signupUser(overrides: {
   };
 }
 
+let imgSeq = 0;
+function makeTestImageDataUrl(label: string): string {
+  imgSeq += 1;
+  const payload = Buffer.from(`FLIPZO-LIVE-IMAGE-PAYLOAD-${imgSeq}-${label}-${Date.now()}`).toString('base64');
+  return `data:image/jpeg;base64,${payload}`;
+}
+
+async function satisfyPreConfirmGates(
+  matchId: string,
+  cashGiverToken: string,
+  upiSenderToken: string
+): Promise<{ cashGiverChallenge: string; upiSenderChallenge: string }> {
+  await request(app)
+    .post(`/api/exchanges/${matchId}/face-check`)
+    .set('Authorization', `Bearer ${cashGiverToken}`)
+    .send({ imageDataUrl: makeTestImageDataUrl('face-cg') });
+  await request(app)
+    .post(`/api/exchanges/${matchId}/face-check`)
+    .set('Authorization', `Bearer ${upiSenderToken}`)
+    .send({ imageDataUrl: makeTestImageDataUrl('face-us') });
+
+  await request(app)
+    .post(`/api/exchanges/${matchId}/proofs`)
+    .set('Authorization', `Bearer ${cashGiverToken}`)
+    .send({
+      proofType: 'UPI_SCREEN_PHOTO',
+      captureMode: 'LIVE_CAMERA',
+      imageDataUrl: makeTestImageDataUrl('upi-screen'),
+    });
+  await request(app)
+    .post(`/api/exchanges/${matchId}/proofs`)
+    .set('Authorization', `Bearer ${cashGiverToken}`)
+    .send({
+      proofType: 'CASH_HANDOVER_CROSS_PHOTO',
+      captureMode: 'LIVE_CAMERA',
+      imageDataUrl: makeTestImageDataUrl('cash-handover'),
+    });
+  await request(app)
+    .post(`/api/exchanges/${matchId}/proofs`)
+    .set('Authorization', `Bearer ${upiSenderToken}`)
+    .send({
+      proofType: 'UPI_RECEIPT_SCREENSHOT',
+      captureMode: 'SCREENSHOT_UPLOAD',
+      imageDataUrl: makeTestImageDataUrl('upi-receipt'),
+    });
+  await request(app)
+    .post(`/api/exchanges/${matchId}/proofs`)
+    .set('Authorization', `Bearer ${upiSenderToken}`)
+    .send({
+      proofType: 'CASH_RECEIVED_LIVE_PHOTO',
+      captureMode: 'LIVE_CAMERA',
+      imageDataUrl: makeTestImageDataUrl('cash-received'),
+    });
+
+  await request(app)
+    .post(`/api/exchanges/${matchId}/accept-risk`)
+    .set('Authorization', `Bearer ${cashGiverToken}`);
+  await request(app)
+    .post(`/api/exchanges/${matchId}/accept-risk`)
+    .set('Authorization', `Bearer ${upiSenderToken}`);
+
+  const chCg = await request(app)
+    .post(`/api/exchanges/${matchId}/biometric-challenge`)
+    .set('Authorization', `Bearer ${cashGiverToken}`);
+  const chUs = await request(app)
+    .post(`/api/exchanges/${matchId}/biometric-challenge`)
+    .set('Authorization', `Bearer ${upiSenderToken}`);
+
+  return {
+    cashGiverChallenge: chCg.body.data.challenge as string,
+    upiSenderChallenge: chUs.body.data.challenge as string,
+  };
+}
+
 describe('CashConnect Backend Integration Tests', () => {
   it('1. Authentication & Role Escalation Protection: signup always forces role=USER and enforces password/auth', async () => {
     const signupRes = await request(app).post('/api/auth/signup').send({
@@ -456,6 +530,9 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(spotsRes.body.data.spots.length).toBeGreaterThanOrEqual(1);
     expect(spotsRes.body.data.spots[0].mapsUrl).toContain('google.com/maps');
 
+    // Complete mutual face check, 4 cross-capture proofs, and single-use biometric challenges
+    const bio6 = await satisfyPreConfirmGates(matchId, a.token, b.token);
+
     // Single confirmation with UPI UTR reference keeps status COMPLETION_PENDING
     const confA = await request(app)
       .post(`/api/exchanges/${matchId}/confirm`)
@@ -464,6 +541,10 @@ describe('CashConnect Backend Integration Tests', () => {
         statement: 'I have handed over ₹1,000 cash.',
         rating: 5,
         upiReference: '412398765432',
+        riskDisclaimerAccepted: true,
+        biometricChallenge: bio6.cashGiverChallenge,
+        biometricMethod: 'MOBILE_BIOMETRIC',
+        biometricAttestationToken: 'bio-att-alice-test-6',
       });
     expect(confA.status).toBe(200);
     expect(confA.body.data.exchangeRecord.completionStatus).toBe('COMPLETION_PENDING');
@@ -472,7 +553,14 @@ describe('CashConnect Backend Integration Tests', () => {
     const confB = await request(app)
       .post(`/api/exchanges/${matchId}/confirm`)
       .set('Authorization', `Bearer ${b.token}`)
-      .send({ statement: 'I confirm receiving ₹1,000 cash and sending UPI.', rating: 5 });
+      .send({
+        statement: 'I confirm receiving ₹1,000 cash and sending UPI.',
+        rating: 5,
+        riskDisclaimerAccepted: true,
+        biometricChallenge: bio6.upiSenderChallenge,
+        biometricMethod: 'WEBAUTHN_PLATFORM',
+        biometricAttestationToken: 'webauthn-bob-test-6',
+      });
     expect(confB.status).toBe(200);
     expect(confB.body.data.exchangeRecord.completionStatus).toBe('COMPLETED');
 
@@ -925,10 +1013,19 @@ describe('CashConnect Backend Integration Tests', () => {
       .send({ otp: otp1 });
     expect(verifyOtp1.status).toBe(200);
 
+    const bio12 = await satisfyPreConfirmGates(match1Id, alice.token, bob.token);
+
     await request(app)
       .post(`/api/exchanges/${match1Id}/confirm`)
       .set('Authorization', `Bearer ${alice.token}`)
-      .send({ statement: 'Received ₹1,500 UPI safely.', rating: 5 });
+      .send({
+        statement: 'Received ₹1,500 UPI safely.',
+        rating: 5,
+        riskDisclaimerAccepted: true,
+        biometricChallenge: bio12.cashGiverChallenge,
+        biometricMethod: 'MOBILE_BIOMETRIC',
+        biometricAttestationToken: 'bio-att-alice-12',
+      });
 
     const bobConfirm1 = await request(app)
       .post(`/api/exchanges/${match1Id}/confirm`)
@@ -937,6 +1034,10 @@ describe('CashConnect Backend Integration Tests', () => {
         statement: 'Paid ₹1,500 UPI and collected cash.',
         rating: 5,
         upiReference: 'UTR999888777666',
+        riskDisclaimerAccepted: true,
+        biometricChallenge: bio12.upiSenderChallenge,
+        biometricMethod: 'MOBILE_BIOMETRIC',
+        biometricAttestationToken: 'bio-att-bob-12',
       });
     expect(bobConfirm1.status).toBe(200);
 
@@ -1410,6 +1511,8 @@ describe('CashConnect Backend Integration Tests', () => {
       .set('Authorization', `Bearer ${honestPeer.token}`)
       .send({ otp });
 
+    const bio16 = await satisfyPreConfirmGates(matchId, dishonestReporter.token, honestPeer.token);
+
     await request(app)
       .post(`/api/exchanges/${matchId}/confirm`)
       .set('Authorization', `Bearer ${honestPeer.token}`)
@@ -1417,6 +1520,10 @@ describe('CashConnect Backend Integration Tests', () => {
         statement: 'Paid ₹2,000 via UPI and handed over.',
         rating: 5,
         upiReference: 'UTR_HONEST_998877',
+        riskDisclaimerAccepted: true,
+        biometricChallenge: bio16.upiSenderChallenge,
+        biometricMethod: 'MOBILE_BIOMETRIC',
+        biometricAttestationToken: 'bio-att-honest-16',
       });
 
     // Dishonest complainant raises a fake fraud claim trying to frame Honest Peer B
@@ -1492,9 +1599,25 @@ describe('CashConnect Backend Integration Tests', () => {
         email: 'alice17@test.local',
         phone: '+919876541701',
       });
+      const verifiedPeer = await signupUser({
+        name: 'Verified Peer 17',
+        email: 'vpeer17@test.local',
+        phone: '+919876541709',
+      });
+      await User.updateOne(
+        { email: 'vpeer17@test.local' },
+        {
+          $set: {
+            'verificationStatus.emailVerified': true,
+            'verificationStatus.phoneVerified': true,
+            'verificationStatus.identityVerified': true,
+            'verificationStatus.level': 'VERIFIED',
+          },
+        }
+      );
 
-      // Strict gate blocks unverified users from creating exchange requests
-      const blockedReq = await request(app)
+      // Progressive Verification Steps 1–3: Unverified Alice CAN enter ₹1,000 & search nearby peers
+      const searchReqRes = await request(app)
         .post('/api/requests')
         .set('Authorization', `Bearer ${alice.token}`)
         .send({
@@ -1505,8 +1628,28 @@ describe('CashConnect Backend Integration Tests', () => {
           areaLabel: 'Andheri West',
           searchRadiusKm: 3,
         });
-      expect(blockedReq.status).toBe(403);
-      expect(blockedReq.body.error.code).toBe('KYC_GATE_INCOMPLETE');
+      expect(searchReqRes.status).toBe(201);
+
+      const peerReqRes = await request(app)
+        .post('/api/requests')
+        .set('Authorization', `Bearer ${verifiedPeer.token}`)
+        .send({
+          direction: 'UPI_TO_CASH',
+          amount: 1000,
+          longitude: 72.8702,
+          latitude: 19.0702,
+          areaLabel: 'Andheri West',
+          searchRadiusKm: 3,
+        });
+      expect(peerReqRes.status).toBe(201);
+
+      // Step 4: Accepting/activating match while KYC is pending is blocked with KYC_GATE_INCOMPLETE
+      const blockedAccept = await request(app)
+        .post(`/api/requests/${peerReqRes.body.data.request.id}/accept-broadcast`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ latitude: 19.07, longitude: 72.87 });
+      expect(blockedAccept.status).toBe(403);
+      expect(blockedAccept.body.error.code).toBe('KYC_GATE_INCOMPLETE');
 
       // 1. Mobile 6-digit OTP
       const phoneSend = await request(app)
@@ -1554,20 +1697,27 @@ describe('CashConnect Backend Integration Tests', () => {
       expect(badAadhaarRes.status).toBe(400);
       expect(badAadhaarRes.body.error.code).toBe('INVALID_AADHAAR_NUMBER');
 
-      // 4. Valid Verhoeff Aadhaar + PAN + Live Selfie
+      // 4. Valid Verhoeff Aadhaar + PAN + Bound UPI + 2-Step Live Selfie + Live PAN Photo
       const fullKycRes = await request(app)
         .post('/api/verification/full-kyc')
         .set('Authorization', `Bearer ${alice.token}`)
         .field('fullName', 'Alice Sharma')
         .field('aadhaarNumber', validAadhaar)
         .field('panNumber', 'ABCDE1234F')
+        .field('primaryUpiId', 'alicesharma17@oksbi')
+        .field('livenessChallenge', 'SMILE')
         .field('consentAccepted', 'true')
         .attach('document', fakePng, { filename: 'doc.png', contentType: 'image/png' })
-        .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' });
+        .attach('panDocument', fakePng, { filename: 'pan.png', contentType: 'image/png' })
+        .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' })
+        .attach('selfieLiveness', fakePng, { filename: 'selfie-smile.png', contentType: 'image/png' });
       expect(fullKycRes.status).toBe(201);
       expect(fullKycRes.body.data.verificationStatus.identityVerified).toBe(true);
       expect(fullKycRes.body.data.maskedSummary.maskedAadhaar).toMatch(/^XXXX-XXXX-\d{4}$/);
       expect(fullKycRes.body.data.maskedSummary.maskedPan).toBe('ABXXXXX34F');
+      expect(fullKycRes.body.data.maskedSummary.boundUpiId).toBe('alicesharma17@oksbi');
+      expect(fullKycRes.body.data.user.verifiedLegalName).toBe('Alice Sharma');
+      expect(fullKycRes.body.data.user.boundUpiId).toBe('alicesharma17@oksbi');
       const submissionId = fullKycRes.body.data.submission._id as string;
 
       // DB contains encrypted PII & blind HMAC hashes, never raw 12-digit Aadhaar
@@ -1576,16 +1726,23 @@ describe('CashConnect Backend Integration Tests', () => {
       );
       expect(savedUser?.encryptedKycProfile?.legalNameEnc?.startsWith('enc:v1:')).toBe(true);
       expect(savedUser?.encryptedKycProfile?.maskedAadhaarEnc?.startsWith('enc:v1:')).toBe(true);
+      expect(savedUser?.encryptedKycProfile?.panAssetKeyEnc).toBeTruthy();
       expect(decryptSensitiveText(savedUser?.encryptedKycProfile?.legalNameEnc)).toBe('Alice Sharma');
       expect(JSON.stringify(savedUser?.toObject())).not.toContain(validAadhaar);
       expect(JSON.stringify(savedUser?.toObject())).not.toContain('ABCDE1234F');
 
-      // Private KYC asset allowed for owner, forbidden for stranger
+      // Private KYC assets (selfie & pan) allowed for owner, forbidden for stranger
       const ownerAsset = await request(app)
         .get(`/api/verification/kyc-asset/${submissionId}/selfie`)
         .set('Authorization', `Bearer ${alice.token}`);
       expect(ownerAsset.status).toBe(200);
       expect(ownerAsset.headers['content-type']).toBe('image/png');
+
+      const ownerPanAsset = await request(app)
+        .get(`/api/verification/kyc-asset/${submissionId}/pan`)
+        .set('Authorization', `Bearer ${alice.token}`);
+      expect(ownerPanAsset.status).toBe(200);
+      expect(ownerPanAsset.headers['content-type']).toBe('image/png');
 
       const stranger = await signupUser({
         name: 'Stranger 17',
@@ -1596,6 +1753,11 @@ describe('CashConnect Backend Integration Tests', () => {
         .get(`/api/verification/kyc-asset/${submissionId}/selfie`)
         .set('Authorization', `Bearer ${stranger.token}`);
       expect(strangerAsset.status).toBe(403);
+
+      const strangerPanAsset = await request(app)
+        .get(`/api/verification/kyc-asset/${submissionId}/pan`)
+        .set('Authorization', `Bearer ${stranger.token}`);
+      expect(strangerPanAsset.status).toBe(403);
 
       // Duplicate PAN/Aadhaar blocked on another account
       const dupKyc = await request(app)
@@ -1609,21 +1771,394 @@ describe('CashConnect Backend Integration Tests', () => {
         .attach('selfie', fakePng, { filename: 'selfie.png', contentType: 'image/png' });
       expect(dupKyc.status).toBe(409);
 
-      // Now Alice has unlocked the strict KYC gate and can create requests
-      const allowedReq = await request(app)
+      // Probation cap: newly KYC-verified account capped at ₹3,000 for first 3 exchanges
+      const overProbationReq = await request(app)
         .post('/api/requests')
         .set('Authorization', `Bearer ${alice.token}`)
         .send({
           direction: 'CASH_TO_UPI',
-          amount: 1000,
+          amount: 4000,
           longitude: 72.87,
           latitude: 19.07,
           areaLabel: 'Andheri West',
           searchRadiusKm: 3,
         });
-      expect(allowedReq.status).toBe(201);
+      expect(overProbationReq.status).toBe(403);
+      expect(overProbationReq.body.error.code).toBe('PROBATION_LIMIT_EXCEEDED');
+
+      // Now Alice has unlocked KYC -> Step 4 match accept succeeds cleanly (reusable verified profile)
+      const unlockedAccept = await request(app)
+        .post(`/api/requests/${peerReqRes.body.data.request.id}/accept-broadcast`)
+        .set('Authorization', `Bearer ${alice.token}`)
+        .send({ latitude: 19.07, longitude: 72.87 });
+      expect(unlockedAccept.status).toBe(200);
+      expect(unlockedAccept.body.data.match.agreedAmount).toBe(1000);
     } finally {
       delete process.env.FORCE_TEST_STRICT_KYC;
     }
+  });
+
+  it('18. Anti-spoof GPS impossible travel, 200m meetup geofence, 1-active-meetup lock & 12h repeat-cancel cooldown', async () => {
+    const peerA = await signupUser({
+      name: 'Geo Peer A',
+      email: 'geopeera18@test.local',
+      phone: '+919876591801',
+    });
+    const peerB = await signupUser({
+      name: 'Geo Peer B',
+      email: 'geopeerb18@test.local',
+      phone: '+919876591802',
+    });
+
+    // 1. GPS impossible-travel spoof check: Mumbai -> Delhi within seconds blocked & flagged
+    const loc1 = await request(app)
+      .post('/api/users/location')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({ latitude: 19.076, longitude: 72.8777, areaLabel: 'Mumbai' });
+    expect(loc1.status).toBe(200);
+
+    const spoofJump = await request(app)
+      .post('/api/users/location')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({ latitude: 28.6139, longitude: 77.209, areaLabel: 'Delhi Fake GPS' });
+    expect(spoofJump.status).toBe(403);
+    expect(spoofJump.body.error.code).toBe('GPS_SPOOF_DETECTED');
+
+    // 2. 200m Meetup Geofence: peers 600m apart cannot verify Meetup OTP until moving within 200m
+    const req1 = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1200,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 5,
+      });
+    expect(req1.status).toBe(201);
+
+    const acc1 = await request(app)
+      .post(`/api/requests/${req1.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${peerB.token}`)
+      .send({ latitude: 19.0815, longitude: 72.8777, areaLabel: 'Jogeshwari (~610m away)' });
+    expect(acc1.status).toBe(200);
+    const match1Id = acc1.body.data.match.id as string;
+
+    const detail = await request(app)
+      .get(`/api/matches/${match1Id}`)
+      .set('Authorization', `Bearer ${peerA.token}`);
+    const otp1 = detail.body.data.match.meetupOtpCode as string;
+
+    const farOtpRes = await request(app)
+      .post(`/api/matches/${match1Id}/verify-meetup-otp`)
+      .set('Authorization', `Bearer ${peerB.token}`)
+      .send({ otp: otp1 });
+    expect(farOtpRes.status).toBe(403);
+    expect(farOtpRes.body.error.code).toBe('MEETUP_GEOFENCE_OUT_OF_RANGE');
+
+    // Peer B walks within 15m of Peer A -> OTP succeeds
+    const closeOtpRes = await request(app)
+      .post(`/api/matches/${match1Id}/verify-meetup-otp`)
+      .set('Authorization', `Bearer ${peerB.token}`)
+      .send({ otp: otp1, latitude: 19.0761, longitude: 72.8777 });
+    expect(closeOtpRes.status).toBe(200);
+
+    // 3. Single-Active-Meetup Lock: Peer A cannot create a 2nd request while Match 1 is unsettled
+    const secondReqBlocked = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 3,
+      });
+    expect(secondReqBlocked.status).toBe(409);
+    expect(secondReqBlocked.body.error.code).toBe('ACTIVE_MEETUP_EXISTS');
+
+    // 4. Cancel Match 1 -> Repeat-Cancel 12h Cooldown triggers on 2nd accepted match cancellation
+    const cancel1 = await request(app)
+      .post(`/api/matches/${match1Id}/cancel`)
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({ reason: 'Changed plan' });
+    expect(cancel1.status).toBe(200);
+
+    const req2 = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 3,
+      });
+    expect(req2.status).toBe(201);
+
+    const acc2 = await request(app)
+      .post(`/api/requests/${req2.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${peerB.token}`)
+      .send({ latitude: 19.0761, longitude: 72.8778 });
+    expect(acc2.status).toBe(200);
+
+    const cancel2 = await request(app)
+      .post(`/api/matches/${acc2.body.data.match.id}/cancel`)
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({ reason: 'Cancelled again' });
+    expect(cancel2.status).toBe(200);
+
+    const cooldownBlocked = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${peerA.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 3,
+      });
+    expect(cooldownBlocked.status).toBe(429);
+    expect(cooldownBlocked.body.error.code).toBe('REPEAT_CANCEL_COOLDOWN');
+  });
+
+  it('19. Zero-loophole Cross-Capture AI Proof Guardian, ₹800 partial UPI block, Mule name block, Duplicate screenshot block, Biometric gate & In-Room Partial-Cash Fraud Freeze', async () => {
+    const cashGiver = await signupUser({
+      name: 'Raju CashGiver',
+      email: 'raju19@test.local',
+      phone: '+919876511901',
+    });
+    const upiSender = await signupUser({
+      name: 'Mohan UpiSender',
+      email: 'mohan19@test.local',
+      phone: '+919876511902',
+    });
+
+    const reqCg = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${cashGiver.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 3,
+      });
+    expect(reqCg.status).toBe(201);
+
+    const acc = await request(app)
+      .post(`/api/requests/${reqCg.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({ latitude: 19.0761, longitude: 72.8778, areaLabel: 'Andheri' });
+    expect(acc.status).toBe(200);
+    const matchId = acc.body.data.match.id as string;
+
+    const matchDet = await request(app)
+      .get(`/api/matches/${matchId}`)
+      .set('Authorization', `Bearer ${cashGiver.token}`);
+    expect(matchDet.body.data.match.myExchangeRole).toBe('CASH_GIVER_UPI_RECEIVER');
+    const otp = matchDet.body.data.match.meetupOtpCode as string;
+
+    await request(app)
+      .post(`/api/matches/${matchId}/verify-meetup-otp`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({ otp });
+
+    // Mutual face check first
+    await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${cashGiver.token}`)
+      .send({ imageDataUrl: makeTestImageDataUrl('19-face-1') });
+    await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({ imageDataUrl: makeTestImageDataUrl('19-face-2') });
+
+    // 1. Self-upload cash handover loophole blocked: UPI sender CANNOT upload CASH_HANDOVER_CROSS_PHOTO
+    const wrongRoleRes = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'CASH_HANDOVER_CROSS_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('19-self-cash'),
+      });
+    expect(wrongRoleRes.status).toBe(403);
+    expect(wrongRoleRes.body.error.code).toBe('INVALID_PROOF_ROLE');
+
+    // 2. Gallery upload blocked on live cash photo
+    const galleryBlocked = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'CASH_RECEIVED_LIVE_PHOTO',
+        captureMode: 'SCREENSHOT_UPLOAD',
+        imageDataUrl: makeTestImageDataUrl('19-gallery-cash'),
+      });
+    expect(galleryBlocked.status).toBe(400);
+    expect(galleryBlocked.body.error.code).toBe('LIVE_CAMERA_ONLY');
+
+    // 3. Partial ₹800 UPI screenshot on ₹1,000 exchange -> rejected + suspicious flag added
+    const partialUpiRes = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'UPI_RECEIPT_SCREENSHOT',
+        captureMode: 'SCREENSHOT_UPLOAD',
+        imageDataUrl: makeTestImageDataUrl('19-partial-800'),
+        aiTestSimulation: {
+          detectedAmount: 800,
+          paymentStatus: 'SUCCESS',
+        },
+      });
+    expect(partialUpiRes.status).toBe(400);
+    expect(partialUpiRes.body.error.code).toBe('PARTIAL_OR_MISMATCHED_AMOUNT');
+
+    // 4. Mule 3rd-party banking name mismatch -> rejected
+    const muleNameRes = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'UPI_RECEIPT_SCREENSHOT',
+        captureMode: 'SCREENSHOT_UPLOAD',
+        imageDataUrl: makeTestImageDataUrl('19-mule-name'),
+        aiTestSimulation: {
+          detectedAmount: 1000,
+          paymentStatus: 'SUCCESS',
+          detectedCounterpartyName: 'Unknown Gangster Trader',
+        },
+      });
+    expect(muleNameRes.status).toBe(400);
+    expect(muleNameRes.body.error.code).toBe('MULE_NAME_MISMATCH');
+
+    // 5. Biometric challenge blocked before all 4 mutual proofs pass
+    const bioPremature = await request(app)
+      .post(`/api/exchanges/${matchId}/biometric-challenge`)
+      .set('Authorization', `Bearer ${upiSender.token}`);
+    expect(bioPremature.status).toBe(400);
+    expect(bioPremature.body.error.code).toBe('MY_PROOFS_REQUIRED');
+
+    // 6. Both upload valid ₹1,000 proofs -> save one hash for replay check later
+    const reusableUpiReceiptImg = makeTestImageDataUrl('19-valid-upi-receipt');
+    await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${cashGiver.token}`)
+      .send({
+        proofType: 'UPI_SCREEN_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('19-valid-upi-screen'),
+        aiTestSimulation: { detectedAmount: 1000, paymentStatus: 'SUCCESS' },
+      });
+    await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${cashGiver.token}`)
+      .send({
+        proofType: 'CASH_HANDOVER_CROSS_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('19-valid-cross-cash'),
+        aiTestSimulation: { isLivePhysicalPhoto: true, indianCurrencyNotesVisible: true, personHoldingCashVisible: true },
+      });
+    await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'UPI_RECEIPT_SCREENSHOT',
+        captureMode: 'SCREENSHOT_UPLOAD',
+        imageDataUrl: reusableUpiReceiptImg,
+        claimedUtr: 'UTR1900001000',
+        aiTestSimulation: { detectedAmount: 1000, paymentStatus: 'SUCCESS', detectedCounterpartyName: 'Raju CashGiver' },
+      });
+    await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        proofType: 'CASH_RECEIVED_LIVE_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('19-valid-cash-rec'),
+        aiTestSimulation: { isLivePhysicalPhoto: true, indianCurrencyNotesVisible: true },
+      });
+
+    // 7. Partial-Cash Fraud Freeze Scenario: Peer gave ₹500 instead of ₹1,000 & asked for udhar!
+    const freezeRes = await request(app)
+      .post(`/api/exchanges/${matchId}/fraud-freeze`)
+      .set('Authorization', `Bearer ${upiSender.token}`)
+      .send({
+        reasonCode: 'PARTIAL_CASH',
+        receivedAmount: 500,
+        description: 'Gave ₹1000 UPI first, peer only handed ₹500 cash and refused remaining ₹500.',
+        evidencePhotoDataUrl: makeTestImageDataUrl('19-500-cash-evidence'),
+      });
+    expect(freezeRes.status).toBe(201);
+    expect(freezeRes.body.data.blockedPeer).toBe(true);
+    expect(freezeRes.body.data.complaint.complaintCode).toMatch(/^FZ-CYBER-/);
+    expect(freezeRes.body.data.exchangeRecord.completionStatus).toBe('DISPUTED');
+
+    // Download generated Cyber-Cell Evidence PDF from freeze complaint
+    const pdfRes = await request(app)
+      .get(freezeRes.body.data.complaint.pdfUrl)
+      .set('Authorization', `Bearer ${upiSender.token}`);
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+
+    // 8. Scammer cannot confirm a frozen exchange & victim blocked them
+    const bioAfterFreeze = await request(app)
+      .post(`/api/exchanges/${matchId}/biometric-challenge`)
+      .set('Authorization', `Bearer ${cashGiver.token}`);
+    expect(bioAfterFreeze.status).toBe(403); // Blocked by victim!
+
+    // 9. Proof image replay across another user/exchange is permanently blocked (409 DUPLICATE_PROOF_IMAGE)
+    const charlie = await signupUser({
+      name: 'Charlie Victim',
+      email: 'charlie19@test.local',
+      phone: '+919876511903',
+    });
+    const dave = await signupUser({
+      name: 'Dave Attacker',
+      email: 'dave19@test.local',
+      phone: '+919876511904',
+    });
+    const reqC = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${charlie.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Andheri',
+        searchRadiusKm: 3,
+      });
+    expect(reqC.status).toBe(201);
+
+    const accC = await request(app)
+      .post(`/api/requests/${reqC.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${dave.token}`)
+      .send({ latitude: 19.0761, longitude: 72.8778, areaLabel: 'Andheri' });
+    expect(accC.status).toBe(200);
+    const match2Id = accC.body.data.match.id as string;
+
+    const match2Det = await request(app)
+      .get(`/api/matches/${match2Id}`)
+      .set('Authorization', `Bearer ${charlie.token}`);
+    await request(app)
+      .post(`/api/matches/${match2Id}/verify-meetup-otp`)
+      .set('Authorization', `Bearer ${dave.token}`)
+      .send({ otp: match2Det.body.data.match.meetupOtpCode });
+
+    const replayProofRes = await request(app)
+      .post(`/api/exchanges/${match2Id}/proofs`)
+      .set('Authorization', `Bearer ${dave.token}`)
+      .send({
+        proofType: 'UPI_RECEIPT_SCREENSHOT',
+        captureMode: 'SCREENSHOT_UPLOAD',
+        imageDataUrl: reusableUpiReceiptImg,
+      });
+    expect(replayProofRes.status).toBe(409);
+    expect(replayProofRes.body.error.code).toBe('DUPLICATE_PROOF_IMAGE');
   });
 });

@@ -6,7 +6,6 @@ import {
   Loader2,
   ScanFace,
   ShieldCheck,
-  Upload,
 } from 'lucide-react';
 import { api, getApiErrorMessage } from '../lib/api';
 import { ActiveMatchDetail } from '../types';
@@ -20,33 +19,6 @@ interface MutualFaceVerificationCardProps {
   riskAccepted: boolean;
   onRiskAcceptedChange: (accepted: boolean) => void;
   onRefresh: () => void;
-}
-
-async function compressImageFileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read camera photo.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported image format.'));
-      img.onload = () => {
-        const maxWidth = 640;
-        const scale = Math.min(1, maxWidth / Math.max(img.width, 1));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Camera canvas unavailable.'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 export function MutualFaceVerificationCard({
@@ -133,7 +105,7 @@ export function MutualFaceVerificationCard({
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setErrorMsg(
-          'Live browser camera requires HTTPS or desktop localhost. Use "Take Camera Photo" below.'
+          'Live camera requires HTTPS on mobile (gallery/album uploads are blocked for security).'
         );
         return;
       }
@@ -150,7 +122,7 @@ export function MutualFaceVerificationCard({
       }, 60);
     } catch {
       setErrorMsg(
-        'Camera permission blocked on this URL — tap "Take Camera Photo" to use your phone camera directly.'
+        'Camera permission blocked or HTTP mode on mobile — gallery uploads are blocked. Open FlipZo on HTTPS.'
       );
     }
   };
@@ -169,20 +141,6 @@ export function MutualFaceVerificationCard({
     const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
     stopCamera();
     await submitCapturedDataUrl(dataUrl);
-  };
-
-  const handleFileCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErrorMsg('');
-    try {
-      const dataUrl = await compressImageFileToDataUrl(file);
-      await submitCapturedDataUrl(dataUrl);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to process photo.');
-    } finally {
-      e.target.value = '';
-    }
   };
 
   return (
@@ -316,21 +274,8 @@ export function MutualFaceVerificationCard({
             className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-indigo-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
           >
             {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
-            Live Camera Capture
+            Live Camera Capture (No Gallery)
           </button>
-
-          <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-extrabold text-indigo-800 hover:bg-indigo-100">
-            <Upload className="h-3.5 w-3.5" />
-            Take Camera Photo
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={handleFileCapture}
-              className="hidden"
-              disabled={submitting}
-            />
-          </label>
         </div>
       )}
 

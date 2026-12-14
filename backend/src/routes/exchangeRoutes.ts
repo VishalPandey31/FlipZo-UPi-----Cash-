@@ -5,10 +5,15 @@ import {
   confirmExchangeCompletion,
   disputeExchange,
   disputeExchangeSchema,
+  freezeExchangeForFraudHandler,
+  freezeFraudSchema,
   getExchangeDetail,
   getExchangeHistory,
+  issueBiometricChallengeHandler,
   saveUpiReference,
   saveUpiReferenceSchema,
+  submitExchangeProofHandler,
+  submitExchangeProofSchema,
   updateExchangeStage,
   updateStageSchema,
   verifyPeerFaceHandler,
@@ -25,6 +30,17 @@ router.get('/history', asyncHandler(getExchangeHistory));
 router.get('/:exchangeId', asyncHandler(getExchangeDetail));
 router.patch('/:matchId/stage', validateBody(updateStageSchema), asyncHandler(updateExchangeStage));
 router.patch('/:matchId/utr', validateBody(saveUpiReferenceSchema), asyncHandler(saveUpiReference));
+router.post(
+  '/:matchId/proofs',
+  validateBody(submitExchangeProofSchema),
+  asyncHandler(submitExchangeProofHandler)
+);
+router.post('/:matchId/biometric-challenge', asyncHandler(issueBiometricChallengeHandler));
+router.post(
+  '/:matchId/fraud-freeze',
+  validateBody(freezeFraudSchema),
+  asyncHandler(freezeExchangeForFraudHandler)
+);
 router.post(
   '/:matchId/confirm',
   validateBody(confirmCompletionSchema),

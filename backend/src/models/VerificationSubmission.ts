@@ -15,6 +15,7 @@ export interface IVerificationSubmission extends Document {
     maskedAadhaarEnc?: string;
     maskedPanEnc?: string;
     documentAssetKeyEnc?: string;
+    panAssetKeyEnc?: string;
     selfieAssetKeyEnc?: string;
     kycProvider?: string;
     aadhaarHmacHash?: string;
@@ -45,6 +46,7 @@ const verificationSubmissionSchema = new Schema<IVerificationSubmission>(
         maskedAadhaarEnc: { type: String },
         maskedPanEnc: { type: String },
         documentAssetKeyEnc: { type: String },
+        panAssetKeyEnc: { type: String },
         selfieAssetKeyEnc: { type: String },
         kycProvider: { type: String },
         aadhaarHmacHash: { type: String },

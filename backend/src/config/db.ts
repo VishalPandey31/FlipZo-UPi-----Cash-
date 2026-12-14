@@ -23,7 +23,8 @@ export async function connectDatabase(): Promise<void> {
   mongoose.set('strictQuery', true);
   await mongoose.connect(uri, {
     autoIndex: true,
-    serverSelectionTimeoutMS: 8000,
+    serverSelectionTimeoutMS: 20000,
+    family: 4,
   });
 
   console.info(`[DB] Connected to MongoDB (${env.USE_IN_MEMORY_DB ? 'in-memory' : 'external'})`);

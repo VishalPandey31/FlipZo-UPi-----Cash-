@@ -6,6 +6,7 @@ import { User } from '../models/User.js';
 import { storeUploadedFile } from '../services/adapters.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { cancelMatchByParticipant } from '../services/matchingService.js';
+import { validateAndUpdateUserLocation } from '../services/fraudGuard.js';
 import { broadcastLiveUserLocation } from '../services/realtimeLocation.js';
 import { emitToMatchRoom } from '../socket/index.js';
 import { AppError } from '../utils/AppError.js';
@@ -195,14 +196,13 @@ export async function registerFcmToken(req: Request, res: Response): Promise<voi
 
 export async function updateLiveLocation(req: Request, res: Response): Promise<void> {
   const { latitude, longitude, areaLabel } = req.body as z.infer<typeof updateLocationSchema>;
-  req.user!.currentLocation = {
-    type: 'Point',
-    coordinates: [longitude, latitude],
-  };
-  if (areaLabel) req.user!.currentAreaLabel = areaLabel;
-  req.user!.lastLocationAt = new Date();
-  req.user!.lastActiveAt = new Date();
-  await req.user!.save();
+  await validateAndUpdateUserLocation({
+    user: req.user!,
+    latitude,
+    longitude,
+    areaLabel,
+    ipAddress: req.ip,
+  });
 
   void broadcastLiveUserLocation({
     userId: req.user!._id.toString(),

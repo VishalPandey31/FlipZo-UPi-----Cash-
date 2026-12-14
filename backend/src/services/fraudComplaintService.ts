@@ -50,7 +50,24 @@ export function buildCyberComplaintPdfBuffer(complaint: IFraudComplaint): Buffer
     { text: 'FLIPZO CYBER-CRIME & POLICE EVIDENCE DOSSIER', bold: true, size: 15 },
     { text: `Case Reference ID: ${complaint.complaintCode}`, bold: true, size: 11 },
     { text: `Generated At (UTC): ${new Date(complaint.createdAt || Date.now()).toISOString()}`, size: 10 },
-    { text: `Disputed Amount: INR ${(complaint.disputedAmount || 0).toLocaleString('en-IN')}`, bold: true, size: 11 },
+    {
+      text: `Disputed Amount: INR ${(complaint.disputedAmount || 0).toLocaleString('en-IN')}${
+        complaint.reasonCode ? ` | Fraud Category: ${complaint.reasonCode}` : ''
+      }`,
+      bold: true,
+      size: 11,
+    },
+    ...(complaint.receivedAmount !== undefined
+      ? [
+          {
+            text: `Received: INR ${complaint.receivedAmount.toLocaleString('en-IN')} | Shortfall Claimed: INR ${(
+              complaint.shortfallAmount ??
+              Math.max(0, (complaint.disputedAmount || 0) - complaint.receivedAmount)
+            ).toLocaleString('en-IN')}`,
+            size: 10,
+          },
+        ]
+      : []),
     { text: '------------------------------------------------------------------------------------', size: 10 },
     { text: '1. COMPLAINANT (VICTIM) DETAILS', bold: true, size: 11 },
     { text: `   Name: ${e.reporterName || 'FlipZo User'}`, size: 10 },
@@ -73,7 +90,9 @@ export function buildCyberComplaintPdfBuffer(complaint: IFraudComplaint): Buffer
         e.meetupCoordinates && e.meetupCoordinates.length === 2
           ? `${e.meetupCoordinates[1]}, ${e.meetupCoordinates[0]}`
           : 'Preserved on server'
-      } | Live Face Capture: ${e.faceCheckCaptured ? 'YES (Stored in DB)' : 'Not captured'}`,
+      } | Live Face Capture: ${e.faceCheckCaptured ? 'YES (Stored in DB)' : 'Not captured'} | Proof Photos: ${
+        e.proofPhotosCapturedCount ?? 0
+      }`,
       size: 10,
     },
     { text: ' ', size: 8 },
@@ -345,7 +364,7 @@ export async function escalateFraudComplaintFromAi(params: {
     },
   });
 
-  return {
+    return {
     complaint: {
       id: complaint._id.toString(),
       complaintCode: complaint.complaintCode,
@@ -360,6 +379,137 @@ export async function escalateFraudComplaintFromAi(params: {
       ownerNotifiedPhone: Boolean(ownerAlertPhone),
       accusedFlaggedForReview: Boolean(accusedUser),
     },
+  };
+}
+
+export async function createFraudComplaintFromRoomFreeze(params: {
+  reporter: IUser;
+  accusedUser: IUser | null;
+  matchId: Types.ObjectId;
+  exchangeRecordId: Types.ObjectId;
+  exchangeCode: string;
+  agreedAmount: number;
+  meetupArea?: string;
+  meetupCoords?: [number, number];
+  reasonCode: string;
+  receivedAmount?: number;
+  shortfallAmount?: number;
+  description: string;
+  utrCounterProof?: string;
+  faceCheckCaptured: boolean;
+  proofPhotosCapturedCount: number;
+  fraudEvidenceCaptured: boolean;
+}) {
+  const complaintCode = `FZ-CYBER-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const adminUsers = await User.find({ role: 'ADMIN' }).select('email phone _id').limit(5);
+  const ownerAlertEmail =
+    env.OWNER_ALERT_EMAIL?.trim() || adminUsers.find((a) => a.email)?.email || '';
+  const ownerAlertPhone =
+    env.OWNER_ALERT_PHONE?.trim() || adminUsers.find((a) => a.phone)?.phone || '';
+
+  const complaint = await FraudComplaint.create({
+    complaintCode,
+    reporterId: params.reporter._id,
+    accusedUserId: params.accusedUser?._id,
+    exchangeRecordId: params.exchangeRecordId,
+    matchId: params.matchId,
+    disputedAmount: params.agreedAmount,
+    receivedAmount: params.receivedAmount,
+    shortfallAmount: params.shortfallAmount,
+    reasonCode: params.reasonCode,
+    utrCounterProof: params.utrCounterProof,
+    resolutionDecision: 'PENDING_REVIEW',
+    summary: `[${params.reasonCode}] ${params.description}`,
+    evidenceSnapshot: {
+      reporterName: params.reporter.name,
+      reporterPhone: params.reporter.phone,
+      reporterEmail: params.reporter.email,
+      accusedName: params.accusedUser?.name,
+      accusedPhone: params.accusedUser?.phone,
+      accusedEmail: params.accusedUser?.email,
+      accusedVerificationLevel: params.accusedUser?.verificationStatus?.level,
+      accusedDeviceCount: params.accusedUser?.knownDeviceHashes?.length || 0,
+      exchangeCode: params.exchangeCode,
+      meetupArea: params.meetupArea || params.reporter.currentAreaLabel,
+      meetupCoordinates: params.meetupCoords,
+      faceCheckCaptured: params.faceCheckCaptured,
+      proofPhotosCapturedCount: params.proofPhotosCapturedCount,
+      fraudEvidenceCaptured: params.fraudEvidenceCaptured,
+    },
+    ownerAlertEmail: ownerAlertEmail || undefined,
+    ownerAlertPhone: ownerAlertPhone || undefined,
+    status: 'ESCALATED',
+  });
+
+  const pdfBuffer = buildCyberComplaintPdfBuffer(complaint);
+  let ownerEmailDelivered = false;
+  let ownerSmsDelivered = false;
+
+  if (ownerAlertEmail) {
+    try {
+      const emailRes = await sendEmail({
+        to: ownerAlertEmail,
+        subject: `[FLIPZO MATCH FREEZE - ${params.reasonCode}] ${complaintCode} (INR ${params.agreedAmount})`,
+        text: `In-Room Fraud Freeze by ${params.reporter.name} (${params.reporter.phone}). Reason: ${params.reasonCode}. Accused: ${
+          params.accusedUser?.name || 'Peer'
+        } (${params.accusedUser?.phone || 'N/A'}). Agreed: INR ${params.agreedAmount}, Received: INR ${
+          params.receivedAmount ?? 'N/A'
+        }. Statement: ${params.description}`,
+        html: `<p><strong>FlipZo In-Room Fraud Freeze (${complaintCode})</strong></p>
+          <p><strong>Reason:</strong> ${params.reasonCode}</p>
+          <p><strong>Victim:</strong> ${params.reporter.name} (${params.reporter.phone})</p>
+          <p><strong>Accused:</strong> ${params.accusedUser?.name || 'Peer'} (${params.accusedUser?.phone || 'N/A'})</p>
+          <p><strong>Agreed:</strong> INR ${params.agreedAmount} | <strong>Received:</strong> INR ${
+            params.receivedAmount ?? 'N/A'
+          }</p>
+          <p><strong>Statement:</strong> ${params.description}</p>`,
+        attachments: [
+          {
+            filename: `${complaintCode}-cybercell-evidence.pdf`,
+            content: pdfBuffer,
+            contentType: 'application/pdf',
+          },
+        ],
+      });
+      ownerEmailDelivered = emailRes.delivered || emailRes.mode === 'dev-log';
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (ownerAlertPhone) {
+    try {
+      const smsRes = await sendAlertSms(
+        ownerAlertPhone,
+        `FLIPZO FREEZE ${complaintCode}: ${params.reporter.name} reported ${params.reasonCode} (INR ${params.agreedAmount}) vs ${
+          params.accusedUser?.name || 'peer'
+        }. Check Admin Panel.`
+      );
+      ownerSmsDelivered = smsRes.delivered || smsRes.mode === 'dev-log';
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  complaint.ownerEmailDelivered = ownerEmailDelivered;
+  complaint.ownerSmsDelivered = ownerSmsDelivered;
+  await complaint.save();
+
+  for (const admin of adminUsers) {
+    await createAndDispatchNotification({
+      userId: admin._id,
+      type: 'SAFETY_UPDATE',
+      title: `Match Fraud Freeze ${complaintCode}`,
+      body: `${params.reporter.name} froze ${params.exchangeCode} (${params.reasonCode}). Cyber-Cell PDF ready.`,
+      data: { complaintId: complaint._id.toString(), complaintCode },
+    });
+  }
+
+  return {
+    complaint,
+    pdfUrl: `/api/ai/complaints/${complaint._id.toString()}/pdf`,
+    cyberPortalUrl: 'https://cybercrime.gov.in',
+    helpline: '1930',
   };
 }
 

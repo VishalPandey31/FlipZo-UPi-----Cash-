@@ -17,8 +17,12 @@ import {
 import { recordAuditLog } from './auditService.js';
 import {
   applySuspiciousFlagAndAutoSuspend,
+  assertMeetupGeofence,
   assertUsersCanMatch,
   assertUsersNotBlocked,
+  REPEAT_CANCEL_COOLDOWN_HOURS,
+  REPEAT_CANCEL_WINDOW_HOURS,
+  validateAndUpdateUserLocation,
 } from './fraudGuard.js';
 import { createAndDispatchNotification } from './notificationService.js';
 import {
@@ -548,7 +552,12 @@ export async function createMatchInvitation(params: {
     );
   }
 
-  await assertUsersCanMatch(params.requester, targetUser, compatibility.agreedAmount);
+  await assertUsersCanMatch(
+    params.requester,
+    targetUser,
+    compatibility.agreedAmount,
+    params.requester._id
+  );
 
   const distanceKm = haversineDistanceKm(
     requesterReq.location.coordinates,
@@ -669,7 +678,12 @@ export async function acceptBroadcastRequest(params: {
     throw new AppError('Cannot accept request from this user.', 403, 'USER_BLOCKED');
   }
 
-  await assertUsersCanMatch(requesterUser, params.acceptor, targetReq.amount);
+  await assertUsersCanMatch(
+    requesterUser,
+    params.acceptor,
+    targetReq.amount,
+    params.acceptor._id
+  );
 
   // Atomically claim the requester's SEARCHING request -> MATCHED
   const claimedRequesterReq = await ExchangeRequest.findOneAndUpdate(
@@ -735,6 +749,14 @@ export async function acceptBroadcastRequest(params: {
   }
 
   const distanceKm = haversineDistanceKm(claimedRequesterReq.location.coordinates, accCoords);
+  if (params.latitude !== undefined && params.longitude !== undefined) {
+    params.acceptor.currentLocation = {
+      type: 'Point',
+      coordinates: accCoords,
+    };
+    params.acceptor.lastLocationAt = now;
+    await params.acceptor.save();
+  }
   const score = computeMatchScore({
     requesterAmount: claimedRequesterReq.amount,
     agreedAmount: claimedRequesterReq.amount,
@@ -853,7 +875,12 @@ export async function acceptMatchInvitation(params: {
   if (!requesterUser || !receiverUser) {
     throw new AppError('Match participant not found.', 404, 'USER_NOT_FOUND');
   }
-  await assertUsersCanMatch(requesterUser, receiverUser, pendingMatch.agreedAmount);
+  await assertUsersCanMatch(
+    requesterUser,
+    receiverUser,
+    pendingMatch.agreedAmount,
+    receiverUser._id
+  );
 
   const meetupOtp = generateNumericOtp(4);
 
@@ -1007,6 +1034,9 @@ export async function verifyMeetupOtp(params: {
   userId: string;
   matchId: string;
   otp: string;
+  latitude?: number;
+  longitude?: number;
+  ipAddress?: string;
 }) {
   const match = await Match.findById(params.matchId).select('+meetupOtpHash +meetupOtpCode');
   if (!match) {
@@ -1033,6 +1063,22 @@ export async function verifyMeetupOtp(params: {
       'RECEIVER_MUST_VERIFY_OTP'
     );
   }
+  if (params.latitude !== undefined && params.longitude !== undefined) {
+    const actor = await User.findById(params.userId);
+    if (actor) {
+      await validateAndUpdateUserLocation({
+        user: actor,
+        latitude: params.latitude,
+        longitude: params.longitude,
+        ipAddress: params.ipAddress,
+      });
+    }
+  }
+  await assertMeetupGeofence({
+    requesterId: match.requesterId,
+    receiverId: match.receiverId,
+    requestIds: match.requestIds,
+  });
   if (match.meetupOtpAttempts >= 5) {
     throw new AppError(
       'Maximum Meetup OTP attempts reached. Please cancel or raise a safety report if needed.',
@@ -1175,10 +1221,29 @@ export async function cancelMatchByParticipant(params: {
       { $set: { status: 'CANCELLED' } }
     );
 
-    await User.updateOne(
-      { _id: userObjId },
-      { $inc: { 'reputation.cancelledExchanges': 1 } }
-    );
+    const actorUser = await User.findById(userObjId);
+    if (actorUser) {
+      actorUser.reputation.cancelledExchanges += 1;
+      const windowCutoff = new Date(Date.now() - REPEAT_CANCEL_WINDOW_HOURS * 60 * 60 * 1000);
+      const recentCancels = [
+        ...(actorUser.recentCancelTimestamps || []).filter((ts) => ts > windowCutoff),
+        new Date(),
+      ];
+      actorUser.recentCancelTimestamps = recentCancels;
+      if (recentCancels.length >= 2) {
+        actorUser.cancelCooldownUntil = new Date(
+          Date.now() + REPEAT_CANCEL_COOLDOWN_HOURS * 60 * 60 * 1000
+        );
+        await createAndDispatchNotification({
+          userId: actorUser._id,
+          type: 'SAFETY_UPDATE',
+          title: `${REPEAT_CANCEL_COOLDOWN_HOURS}h Repeat-Cancel Cooldown Active`,
+          body: `You cancelled ${recentCancels.length} accepted meetups within 24 hours. New requests are paused for ${REPEAT_CANCEL_COOLDOWN_HOURS} hours.`,
+          data: { matchId: match._id.toString() },
+        });
+      }
+      await actorUser.save();
+    }
 
     await Message.create({
       matchId: match._id,

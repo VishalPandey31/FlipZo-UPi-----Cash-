@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "FlipZo",
+    "slug": "flipzo",
+    "scheme": "flipzo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#6D28D9",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "app.flipzo.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "FlipZo uses your camera for live Aadhaar/PAN capture, active selfie liveness, and meetup face verification.",
+        "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence."
+      }
+    },
+    "android": {
+      "package": "app.flipzo.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#6D28D9",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "CAMERA",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "VIBRATE"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow FlipZo to access your camera for live KYC and meetup face verification."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow FlipZo to use your GPS location to find nearby peers and verify safe meetups."
+        }
+      ]
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

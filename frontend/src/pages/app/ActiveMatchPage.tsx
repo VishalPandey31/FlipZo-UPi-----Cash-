@@ -5,12 +5,15 @@ import {
   PreHandoverSafetyChecklist,
 } from '../../components/SafetyShieldChecklist';
 import { MutualFaceVerificationCard } from '../../components/MutualFaceVerificationCard';
+import { ExchangeProofGuardianCard } from '../../components/ExchangeProofGuardianCard';
+import { FraudFreezeModalCard } from '../../components/FraudFreezeModalCard';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
   Compass,
+  Fingerprint,
   Flag,
   Lock,
   MapPin,
@@ -145,6 +148,8 @@ export function MatchRoomPage() {
   const [safetyChecklistReady, setSafetyChecklistReady] = useState(false);
   const [riskAccepted, setRiskAccepted] = useState(false);
   const [isBlockedBanner, setIsBlockedBanner] = useState(false);
+  const [confirmingBiometric, setConfirmingBiometric] = useState(false);
+  const [fraudFreezeOpen, setFraudFreezeOpen] = useState(false);
   const [peerLiveLoc, setPeerLiveLoc] = useState<{
     lat: number;
     lng: number;
@@ -289,6 +294,9 @@ export function MatchRoomPage() {
     (match.myRole === 'REQUESTER' && match.direction === 'CASH_TO_UPI') ||
     (match.myRole === 'RECEIVER' && match.direction === 'UPI_TO_CASH');
 
+  const resolvedExchangeRole =
+    match.myExchangeRole || (isCashProvider ? 'CASH_GIVER_UPI_RECEIVER' : 'UPI_SENDER_CASH_RECEIVER');
+
   const confirmationStatement = isCashProvider
     ? `I have handed over ${formatINR(match.agreedAmount)} cash and verified receiving ${formatINR(match.agreedAmount)} via UPI.`
     : `I have received ${formatINR(match.agreedAmount)} cash and completed the ${formatINR(match.agreedAmount)} UPI transfer.`;
@@ -347,8 +355,20 @@ export function MatchRoomPage() {
     setActionNotice('');
     setVerifyingOtp(true);
     try {
+      const gpsCoords = await new Promise<{ latitude?: number; longitude?: number }>((resolve) => {
+        if (!navigator.geolocation) {
+          resolve({});
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+          () => resolve({}),
+          { enableHighAccuracy: true, timeout: 3500 }
+        );
+      });
       const res = await api.post(`/matches/${matchId}/verify-meetup-otp`, {
         otp: meetupOtpInput.trim(),
+        ...gpsCoords,
       });
       setActionNotice(res.data.data.message);
       setMeetupOtpInput('');
@@ -363,19 +383,74 @@ export function MatchRoomPage() {
 
   const handleConfirmCompletion = async () => {
     setActionError('');
+    setConfirmingBiometric(true);
     try {
+      // 1. Fetch single-use server biometric challenge
+      const challengeRes = await api.post(`/exchanges/${matchId}/biometric-challenge`);
+      const { challenge } = challengeRes.data.data as { challenge: string; expiresAt: string };
+
+      let biometricMethod: 'WEBAUTHN_PLATFORM' | 'LAN_HOLD_ATTESTATION' = 'LAN_HOLD_ATTESTATION';
+      let biometricAttestationToken = '';
+
+      if (window.PublicKeyCredential && window.isSecureContext) {
+        try {
+          const enc = new TextEncoder();
+          const avail = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+          if (avail) {
+            const cred = (await navigator.credentials.create({
+              publicKey: {
+                challenge: enc.encode(challenge),
+                rp: { name: 'FlipZo P2P Settlement' },
+                user: {
+                  id: enc.encode(user?.id || 'flipzo-user'),
+                  name: user?.phone || user?.name || 'flipzo-user',
+                  displayName: user?.verifiedLegalName || user?.name || 'FlipZo User',
+                },
+                pubKeyCredParams: [
+                  { type: 'public-key', alg: -7 },
+                  { type: 'public-key', alg: -257 },
+                ],
+                authenticatorSelection: {
+                  authenticatorAttachment: 'platform',
+                  userVerification: 'required',
+                },
+                timeout: 45000,
+              },
+            })) as PublicKeyCredential | null;
+            if (!cred || !cred.id) {
+              throw new Error('Biometric verification cancelled.');
+            }
+            biometricMethod = 'WEBAUTHN_PLATFORM';
+            biometricAttestationToken = cred.id;
+          }
+        } catch (bioErr) {
+          if (bioErr instanceof DOMException && bioErr.name === 'NotAllowedError') {
+            throw new Error('Biometric thumb/FaceID cancelled. Exchange confirmation aborted.');
+          }
+          // Fall back cleanly if platform passkey isn't configured on this desktop browser
+          biometricMethod = 'LAN_HOLD_ATTESTATION';
+        }
+      }
+
       await api.post(`/exchanges/${matchId}/confirm`, {
         statement: confirmationStatement,
         rating: confirmRating,
         riskDisclaimerAccepted: riskAccepted,
+        biometricChallenge: challenge,
+        biometricMethod,
+        ...(biometricAttestationToken ? { biometricAttestationToken } : {}),
         ...(upiReference.trim() ? { upiReference: upiReference.trim() } : {}),
       });
-      setActionNotice('Your self-reported confirmation has been recorded.');
+      setActionNotice(
+        `Biometric ${biometricMethod === 'WEBAUTHN_PLATFORM' ? 'Fingerprint/Passkey' : 'Security Seal'} confirmation recorded!`
+      );
       refetch();
       refetchMessages();
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     } catch (err) {
-      setActionError(getApiErrorMessage(err));
+      setActionError(err instanceof Error && !(err as { response?: unknown }).response ? err.message : getApiErrorMessage(err));
+    } finally {
+      setConfirmingBiometric(false);
     }
   };
 
@@ -418,10 +493,12 @@ export function MatchRoomPage() {
     }
   };
 
-  const handleCancelMatch = async () => {
+  const handleCancelMatch = async (customReason?: string) => {
     setActionError('');
     try {
-      await api.post(`/matches/${matchId}/cancel`, { reason: 'Cancelled before completion' });
+      await api.post(`/matches/${matchId}/cancel`, {
+        reason: customReason || 'Cancelled before completion',
+      });
       queryClient.invalidateQueries({ queryKey: ['active-matches'] });
       navigate('/app/history');
     } catch (err) {
@@ -582,6 +659,33 @@ export function MatchRoomPage() {
                   ({isCashProvider ? 'Need Cash' : 'Need UPI'})
                 </p>
               </div>
+            </div>
+
+            {/* Verified Counterparty Legal Name & Zero-Wallet Banking Name Rule */}
+            <div className="mt-3 rounded-2xl border border-electric-200 bg-[#F7F3FF] px-3.5 py-3 text-xs text-navy-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-extrabold text-electric-900">
+                  KYC-Verified Legal Name:{' '}
+                  <span className="text-electric-700">
+                    {match.counterparty.verifiedLegalName || match.counterparty.name}
+                  </span>
+                  {match.counterparty.boundUpiId ? ` · UPI: ${match.counterparty.boundUpiId}` : ''}
+                </p>
+                {!isTerminal && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCancelMatch('UPI/Bank holder name did not match KYC verified legal name')
+                    }
+                    className="rounded-xl border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    Name Mismatch? Cancel Exchange
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-slate-700">
+                Payment sirf <strong>{match.counterparty.verifiedLegalName || match.counterparty.name}</strong> ke hi UPI/Bank account se lein ya bhejein — kisi 3rd person/dost ke QR par bilkul nahi. GPay/PhonePe/Paytm par banking name match na ho toh turant cancel karein.
+              </p>
             </div>
 
             {/* Live 4-Step Exchange Progress Stepper (Screen 8 Circles) */}
@@ -823,6 +927,21 @@ export function MatchRoomPage() {
                   refetchMessages();
                 }}
               />
+
+              <ExchangeProofGuardianCard
+                matchId={match.id}
+                currentUserId={user.id}
+                counterpartyName={match.counterparty.verifiedLegalName || match.counterparty.name}
+                agreedAmount={match.agreedAmount}
+                meetupOtpVerified={Boolean(match.meetupOtpVerified)}
+                exchangeRole={resolvedExchangeRole}
+                exchangeRecord={record}
+                upiReference={upiReference}
+                onRefresh={() => {
+                  refetch();
+                  refetchMessages();
+                }}
+              />
             </>
           )}
 
@@ -882,10 +1001,13 @@ export function MatchRoomPage() {
                   <strong>Security Notice:</strong> Confirmations are self-reported. {confirmationStatement}
                 </p>
                 <PreHandoverSafetyChecklist
-                  counterpartyName={match.counterparty.name}
+                  counterpartyName={match.counterparty.verifiedLegalName || match.counterparty.name}
                   agreedAmount={match.agreedAmount}
                   direction={match.direction}
                   onReadyChange={setSafetyChecklistReady}
+                  onNameMismatchCancel={() =>
+                    handleCancelMatch('UPI/Bank holder name did not match KYC verified legal name')
+                  }
                 />
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -913,13 +1035,27 @@ export function MatchRoomPage() {
                 </div>
                 <button
                   type="button"
-                  disabled={!match.meetupOtpVerified || !safetyChecklistReady || !riskAccepted}
+                  disabled={
+                    !match.meetupOtpVerified ||
+                    !record?.mutualFaceVerified ||
+                    !record?.mutualProofsVerified ||
+                    !safetyChecklistReady ||
+                    !riskAccepted ||
+                    confirmingBiometric
+                  }
                   onClick={handleConfirmCompletion}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] py-3 text-sm font-extrabold text-white shadow-md hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Confirm Exchange
+                  <Fingerprint className="h-4 w-4" />
+                  {confirmingBiometric
+                    ? 'Verifying Biometric...'
+                    : 'Biometric Thumb & Confirm Exchange'}
                 </button>
+                {(!record?.mutualFaceVerified || !record?.mutualProofsVerified) && (
+                  <p className="text-center text-[11px] font-semibold text-indigo-700">
+                    Complete Live Face Check + Both Users' AI Proof Photos above to unlock Biometric Thumb confirmation.
+                  </p>
+                )}
               </div>
             ) : myConfirmation?.confirmed && peerConfirmation?.confirmed ? (
               <div className="mt-3 rounded-3xl border border-fresh-200 bg-white p-5 text-center shadow-soft">
@@ -984,6 +1120,14 @@ export function MatchRoomPage() {
                 <>
                   <button
                     type="button"
+                    onClick={() => setFraudFreezeOpen(!fraudFreezeOpen)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    Partial Payment / Fraud Freeze
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setDisputeOpen(!disputeOpen)}
                     className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-800"
                   >
@@ -992,7 +1136,7 @@ export function MatchRoomPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleCancelMatch}
+                    onClick={() => handleCancelMatch()}
                     className="inline-flex items-center gap-1 rounded-xl border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700"
                   >
                     <XCircle className="h-3.5 w-3.5" />
@@ -1009,6 +1153,19 @@ export function MatchRoomPage() {
                 Block User
               </button>
             </div>
+
+            {(fraudFreezeOpen || record?.fraudFreezeReport) && (
+              <FraudFreezeModalCard
+                matchId={match.id}
+                counterpartyName={match.counterparty.verifiedLegalName || match.counterparty.name}
+                agreedAmount={match.agreedAmount}
+                existingFreeze={record?.fraudFreezeReport}
+                onFrozen={() => {
+                  refetch();
+                  refetchMessages();
+                }}
+              />
+            )}
 
             {disputeOpen && (
               <form

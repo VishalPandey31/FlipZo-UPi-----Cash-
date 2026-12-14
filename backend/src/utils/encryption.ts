@@ -84,8 +84,11 @@ export function decryptBuffer(vaultBuffer: Buffer): Buffer {
  * Deterministic keyed HMAC-SHA256 blind index for duplicate/banned fraud checks
  * without storing plaintext Aadhaar or PAN anywhere in the database.
  */
-export function computeBlindHmac(namespace: 'aadhaar' | 'pan' | 'phone', value: string): string {
-  const normalized = value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+export function computeBlindHmac(namespace: 'aadhaar' | 'pan' | 'phone' | 'upi', value: string): string {
+  const normalized =
+    namespace === 'upi'
+      ? value.trim().toLowerCase()
+      : value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   if (!normalized) return '';
   return crypto
     .createHmac('sha256', getBlindHmacKey())

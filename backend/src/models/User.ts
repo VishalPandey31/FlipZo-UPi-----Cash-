@@ -47,15 +47,21 @@ export interface IUser extends Document {
   kycFingerprint?: string;
   aadhaarHmacHash?: string;
   panHmacHash?: string;
+  upiHmacHash?: string;
+  boundUpiId?: string;
+  verifiedLegalName?: string;
   encryptedKycProfile?: {
     legalNameEnc?: string;
     maskedAadhaarEnc?: string;
     maskedPanEnc?: string;
     liveSelfieAssetKeyEnc?: string;
     documentAssetKeyEnc?: string;
+    panAssetKeyEnc?: string;
     consentAcceptedAt?: Date;
     kycProvider?: string;
   };
+  cancelCooldownUntil?: Date;
+  recentCancelTimestamps?: Date[];
   suspiciousFlagsCount: number;
   lastActiveAt: Date;
   passwordResetTokenHash?: string;
@@ -71,6 +77,8 @@ export interface IUser extends Document {
 export interface PublicUserProfile {
   id: string;
   name: string;
+  verifiedLegalName?: string;
+  boundUpiId?: string;
   profileImage?: string;
   verificationStatus: IUser['verificationStatus'];
   isAvailable: boolean;
@@ -92,6 +100,7 @@ export interface OwnUserProfile extends PublicUserProfile {
   role: UserRole;
   notificationPreferences: IUser['notificationPreferences'];
   blockedUsers: string[];
+  cancelCooldownUntil?: Date;
   suspiciousFlagsCount: number;
 }
 
@@ -138,6 +147,9 @@ const userSchema = new Schema<IUser>(
     kycFingerprint: { type: String, select: false, index: true, sparse: true },
     aadhaarHmacHash: { type: String, select: false, index: true, sparse: true },
     panHmacHash: { type: String, select: false, index: true, sparse: true },
+    upiHmacHash: { type: String, select: false, index: true, sparse: true },
+    boundUpiId: { type: String, lowercase: true, trim: true, maxlength: 120 },
+    verifiedLegalName: { type: String, trim: true, maxlength: 120 },
     encryptedKycProfile: {
       type: {
         legalNameEnc: { type: String },
@@ -145,11 +157,14 @@ const userSchema = new Schema<IUser>(
         maskedPanEnc: { type: String },
         liveSelfieAssetKeyEnc: { type: String },
         documentAssetKeyEnc: { type: String },
+        panAssetKeyEnc: { type: String },
         consentAcceptedAt: { type: Date },
         kycProvider: { type: String },
       },
       select: false,
     },
+    cancelCooldownUntil: { type: Date },
+    recentCancelTimestamps: [{ type: Date }],
     suspiciousFlagsCount: { type: Number, default: 0, min: 0 },
     lastActiveAt: { type: Date, default: Date.now },
     passwordResetTokenHash: { type: String, select: false },
@@ -169,6 +184,8 @@ userSchema.methods.toPublicProfile = function (this: IUser): PublicUserProfile {
   return {
     id: this._id.toString(),
     name: this.name,
+    ...(this.verifiedLegalName ? { verifiedLegalName: this.verifiedLegalName } : {}),
+    ...(this.boundUpiId ? { boundUpiId: this.boundUpiId } : {}),
     profileImage: this.profileImage || undefined,
     verificationStatus: this.verificationStatus,
     isAvailable: this.isAvailable,
@@ -194,6 +211,7 @@ userSchema.methods.toOwnProfile = function (this: IUser): OwnUserProfile {
     ...(this.lastLocationAt ? { lastLocationAt: this.lastLocationAt } : {}),
     notificationPreferences: this.notificationPreferences,
     blockedUsers: (this.blockedUsers || []).map((id) => id.toString()),
+    ...(this.cancelCooldownUntil ? { cancelCooldownUntil: this.cancelCooldownUntil } : {}),
     suspiciousFlagsCount: this.suspiciousFlagsCount,
   };
 };

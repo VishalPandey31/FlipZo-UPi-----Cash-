@@ -334,23 +334,25 @@ export function DashboardPage() {
         </div>
       ) : null}
 
-      {/* Verification Prompt if Unverified */}
-      {user?.verificationStatus.level === 'UNVERIFIED' && (
-        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4 sm:flex-row sm:items-center">
+      {/* Trust & Verification Benefit Strip (Progressive Verify-as-You-Go) */}
+      {user?.verificationStatus && !user.verificationStatus.identityVerified && (
+        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-electric-200 bg-gradient-to-r from-[#F4EEFF] to-white p-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3">
-            <ShieldCheck className="h-6 w-6 shrink-0 text-amber-600" />
+            <ShieldCheck className="h-6 w-6 shrink-0 text-electric-600" />
             <div>
-              <p className="text-sm font-bold text-navy-900">Complete your verification</p>
+              <p className="text-sm font-bold text-navy-900">
+                Build your trust profile · Unlock eligible exchanges
+              </p>
               <p className="text-xs text-slate-600">
-                Verify your phone and email to build trust and rank higher in nearby matches.
+                Browse &amp; search nearby users freely now. Verify Aadhaar/PAN once before accepting a match to unlock higher limits and instant future matches.
               </p>
             </div>
           </div>
           <Link
             to="/app/verification"
-            className="rounded-xl bg-navy-900 px-4 py-2 text-center text-xs font-bold text-white hover:bg-navy-800"
+            className="shrink-0 rounded-xl bg-electric-600 px-4 py-2 text-center text-xs font-bold text-white shadow-sm hover:bg-electric-700"
           >
-            Verify Now
+            Quick Verification
           </Link>
         </div>
       )}

@@ -6,12 +6,18 @@ import { Session } from '../models/Session.js';
 import { IUser, User, VerificationLevel } from '../models/User.js';
 import { emitToUser } from '../socket/index.js';
 import { AppError } from '../utils/AppError.js';
+import { haversineDistanceKm } from '../utils/security.js';
 import { isStrictKycGateActive } from './adapters.js';
 import { recordAuditLog } from './auditService.js';
 import { blacklistUserAccount } from './faceVerificationService.js';
 import { createAndDispatchNotification } from './notificationService.js';
 
 export const SUSPICIOUS_AUTO_SUSPEND_THRESHOLD = 3;
+export const PROBATION_EXCHANGE_THRESHOLD = 3;
+export const PROBATION_MAX_AMOUNT = 3000;
+export const MEETUP_GEOFENCE_METERS = 200;
+export const REPEAT_CANCEL_WINDOW_HOURS = 24;
+export const REPEAT_CANCEL_COOLDOWN_HOURS = 12;
 
 const TRUST_TIER_LIMITS: Record<VerificationLevel, number> = {
   UNVERIFIED: 5000,
@@ -33,9 +39,16 @@ export function getVerificationLevel(user: Pick<IUser, 'verificationStatus'>): V
   return user.verificationStatus?.level || 'UNVERIFIED';
 }
 
-export function getTierMaxAmount(user: Pick<IUser, 'verificationStatus'>): number {
+export function getTierMaxAmount(
+  user: Pick<IUser, 'verificationStatus' | 'reputation'>
+): number {
   const level = getVerificationLevel(user);
-  return TRUST_TIER_LIMITS[level] ?? TRUST_TIER_LIMITS.UNVERIFIED;
+  const tierCap = TRUST_TIER_LIMITS[level] ?? TRUST_TIER_LIMITS.UNVERIFIED;
+  const completed = user.reputation?.completedExchanges ?? 0;
+  if (user.verificationStatus?.identityVerified && completed < PROBATION_EXCHANGE_THRESHOLD) {
+    return Math.min(tierCap, PROBATION_MAX_AMOUNT);
+  }
+  return tierCap;
 }
 
 /**
@@ -96,8 +109,16 @@ export async function assertAccountAndDisputeClear(user: IUser): Promise<void> {
  */
 export function assertTierAmountAllowed(user: IUser, amount: number): void {
   const level = getVerificationLevel(user);
+  const completed = user.reputation?.completedExchanges ?? 0;
   const maxAllowed = getTierMaxAmount(user);
   if (amount > maxAllowed) {
+    if (user.verificationStatus?.identityVerified && completed < PROBATION_EXCHANGE_THRESHOLD) {
+      throw new AppError(
+        `New-account safety cap: your first ${PROBATION_EXCHANGE_THRESHOLD} completed exchanges are capped at ₹${PROBATION_MAX_AMOUNT.toLocaleString('en-IN')} (${completed}/${PROBATION_EXCHANGE_THRESHOLD} completed). Complete ${PROBATION_EXCHANGE_THRESHOLD - completed} more to unlock higher limits.`,
+        403,
+        'PROBATION_LIMIT_EXCEEDED'
+      );
+    }
     throw new AppError(
       `Your verification tier (${level}) supports up to ₹${maxAllowed.toLocaleString('en-IN')} per exchange. Complete verification in Profile to unlock higher limits.`,
       403,
@@ -106,31 +127,191 @@ export function assertTierAmountAllowed(user: IUser, amount: number): void {
   }
 }
 
+export async function assertNoCancelCooldownAndSingleActiveMeetup(user: IUser): Promise<void> {
+  if (user.cancelCooldownUntil && user.cancelCooldownUntil > new Date()) {
+    throw new AppError(
+      `Repeat-cancel cooldown active until ${user.cancelCooldownUntil.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}. Complete commitments responsibly before booking a new meetup.`,
+      429,
+      'REPEAT_CANCEL_COOLDOWN'
+    );
+  }
+
+  const activeMeetup = await ExchangeRecord.exists({
+    participants: user._id,
+    completionStatus: {
+      $in: ['ACCEPTED', 'MEETUP_PLANNED', 'EXCHANGE_IN_PROGRESS', 'COMPLETION_PENDING'],
+    },
+  });
+
+  if (activeMeetup) {
+    throw new AppError(
+      'Single-Exchange Lock: Please complete or cancel your current active meetup before starting or accepting another exchange.',
+      409,
+      'ACTIVE_MEETUP_EXISTS'
+    );
+  }
+}
+
+function isRealCoordinatePair(coords?: number[]): coords is [number, number] {
+  return (
+    Array.isArray(coords) &&
+    coords.length === 2 &&
+    Number.isFinite(coords[0]) &&
+    Number.isFinite(coords[1]) &&
+    (coords[0] !== 0 || coords[1] !== 0)
+  );
+}
+
 /**
- * Blocks entry into matchmaking/exchanges until Mobile OTP, Gmail OTP,
- * masked Aadhaar + PAN, and live selfie KYC are completed (when strict gate is enabled).
+ * Updates live GPS location after screening for impossible-travel speed jumps (Fake-GPS spoofing).
  */
-export function assertStrictKycComplete(user: IUser): void {
+export async function validateAndUpdateUserLocation(params: {
+  user: IUser;
+  latitude: number;
+  longitude: number;
+  areaLabel?: string;
+  ipAddress?: string;
+}): Promise<void> {
+  const { user, latitude, longitude, areaLabel, ipAddress } = params;
+  const now = new Date();
+  const prevCoords = user.currentLocation?.coordinates;
+  const prevAt = user.lastLocationAt;
+
+  if (isRealCoordinatePair(prevCoords) && prevAt) {
+    const elapsedMs = now.getTime() - prevAt.getTime();
+    if (elapsedMs >= 0 && elapsedMs <= 10 * 60 * 1000) {
+      const distanceKm = haversineDistanceKm(prevCoords, [longitude, latitude]);
+      const elapsedHours = Math.max(elapsedMs / 3_600_000, 1 / 3_600);
+      const speedKmh = distanceKm / elapsedHours;
+
+      if (distanceKm > 5 && speedKmh > 350) {
+        await applySuspiciousFlagAndAutoSuspend({
+          targetUserId: user._id,
+          actorId: user._id,
+          auditAction: 'GPS_SPOOF_IMPOSSIBLE_TRAVEL',
+          targetType: 'User',
+          targetId: user._id.toString(),
+          metadata: {
+            distanceKm: Math.round(distanceKm * 100) / 100,
+            elapsedSeconds: Math.round(elapsedMs / 1000),
+            speedKmh: Math.round(speedKmh),
+          },
+          ipAddress,
+        });
+        throw new AppError(
+          `GPS Anti-Spoof Block: Impossible location jump (${Math.round(distanceKm)} km) detected. Turn off Fake GPS apps to continue.`,
+          403,
+          'GPS_SPOOF_DETECTED'
+        );
+      }
+    }
+  }
+
+  user.currentLocation = {
+    type: 'Point',
+    coordinates: [longitude, latitude],
+  };
+  if (areaLabel) user.currentAreaLabel = areaLabel;
+  user.lastLocationAt = now;
+  user.lastActiveAt = now;
+  await user.save();
+}
+
+/**
+ * Verifies both peers are physically within 200 meters for Meetup OTP / Face-Check unlock.
+ */
+export async function assertMeetupGeofence(params: {
+  requesterId: Types.ObjectId;
+  receiverId: Types.ObjectId;
+  requestIds?: Types.ObjectId[];
+  maxMeters?: number;
+}): Promise<number | null> {
+  const maxMeters = params.maxMeters ?? MEETUP_GEOFENCE_METERS;
+  const [requester, receiver] = await Promise.all([
+    User.findById(params.requesterId).select('currentLocation'),
+    User.findById(params.receiverId).select('currentLocation'),
+  ]);
+
+  let coordsA = requester?.currentLocation?.coordinates;
+  let coordsB = receiver?.currentLocation?.coordinates;
+
+  if ((!isRealCoordinatePair(coordsA) || !isRealCoordinatePair(coordsB)) && params.requestIds?.length) {
+    const reqs = await ExchangeRequest.find({ _id: { $in: params.requestIds } })
+      .select('userId location')
+      .lean();
+    if (!isRealCoordinatePair(coordsA)) {
+      coordsA = reqs.find((r) => r.userId.toString() === params.requesterId.toString())?.location
+        ?.coordinates;
+    }
+    if (!isRealCoordinatePair(coordsB)) {
+      coordsB = reqs.find((r) => r.userId.toString() === params.receiverId.toString())?.location
+        ?.coordinates;
+    }
+  }
+
+  if (!isRealCoordinatePair(coordsA) || !isRealCoordinatePair(coordsB)) {
+    return null;
+  }
+
+  const distanceMeters = Math.round(haversineDistanceKm(coordsA, coordsB) * 1000);
+  if (distanceMeters > maxMeters) {
+    throw new AppError(
+      `Meetup Geofence: Both peers must be within ${maxMeters}m to unlock face check & meetup OTP (currently ~${distanceMeters}m apart). Move closer to the meetup spot and enable GPS.`,
+      403,
+      'MEETUP_GEOFENCE_OUT_OF_RANGE'
+    );
+  }
+
+  return distanceMeters;
+}
+
+/**
+ * Enforces mandatory Phone, Email & Identity KYC before activating an exchange
+ * (Step 4 in Progressive Verification — never blocks browsing or searching).
+ */
+export function assertStrictKycComplete(
+  user: IUser,
+  options?: { isCounterparty?: boolean }
+): void {
   if (!isStrictKycGateActive()) return;
   if (user.role === 'ADMIN' || user.role === 'SUPPORT') return;
 
   const status = user.verificationStatus;
   if (!status?.phoneVerified || !status?.emailVerified || !status?.identityVerified) {
+    if (options?.isCounterparty) {
+      throw new AppError(
+        `${user.name} is still completing mandatory verification before exchange activation. Choose another verified peer or check back shortly.`,
+        409,
+        'COUNTERPARTY_KYC_PENDING'
+      );
+    }
+
+    const missingSteps: string[] = [];
+    if (!status?.phoneVerified) missingSteps.push('PHONE');
+    if (!status?.emailVerified) missingSteps.push('EMAIL');
+    if (!status?.identityVerified) missingSteps.push('IDENTITY');
+
     throw new AppError(
-      'Complete Mobile OTP, Gmail OTP, Aadhaar/PAN & Live Selfie KYC in Verification Center before using FlipZo.',
+      'Quick verification required before activating this exchange. Verify once to build your trust profile, unlock Cash ↔ UPI access, and skip repeat checks on future exchanges.',
       403,
-      'KYC_GATE_INCOMPLETE'
+      'KYC_GATE_INCOMPLETE',
+      {
+        verificationStatus: status,
+        missingSteps,
+        completedCount: 3 - missingSteps.length,
+      }
     );
   }
 }
 
 /**
- * Full pre-flight guard before creating a new exchange request:
- * account status, safety flags, open-dispute freeze, strict KYC gate, trust-tier cap, and 24h velocity limit.
+ * Full pre-flight guard before creating a new exchange search request (Steps 1–3):
+ * account status, safety flags, open-dispute freeze, probation/tier cap, and 24h velocity limit.
+ * Progressive Verification allows unverified users to explore and search nearby peers before Step 4 accept.
  */
 export async function assertUserCanTransact(user: IUser, amount: number): Promise<void> {
-  assertStrictKycComplete(user);
   await assertAccountAndDisputeClear(user);
+  await assertNoCancelCooldownAndSingleActiveMeetup(user);
   assertTierAmountAllowed(user, amount);
 
   const level = getVerificationLevel(user);
@@ -152,18 +333,29 @@ export async function assertUserCanTransact(user: IUser, amount: number): Promis
 }
 
 /**
- * Pre-flight guard before locking two peers into a match.
+ * Pre-flight guard before locking two peers into an active match (Step 4).
  */
 export async function assertUsersCanMatch(
   requester: IUser,
   receiver: IUser,
-  amount: number
+  amount: number,
+  actorUserId?: Types.ObjectId
 ): Promise<void> {
-  assertStrictKycComplete(requester);
-  assertStrictKycComplete(receiver);
+  if (actorUserId && receiver._id.toString() === actorUserId.toString()) {
+    assertStrictKycComplete(receiver, { isCounterparty: false });
+    assertStrictKycComplete(requester, { isCounterparty: true });
+  } else if (actorUserId && requester._id.toString() === actorUserId.toString()) {
+    assertStrictKycComplete(requester, { isCounterparty: false });
+    assertStrictKycComplete(receiver, { isCounterparty: true });
+  } else {
+    assertStrictKycComplete(requester);
+    assertStrictKycComplete(receiver);
+  }
   await Promise.all([
     assertAccountAndDisputeClear(requester),
     assertAccountAndDisputeClear(receiver),
+    assertNoCancelCooldownAndSingleActiveMeetup(requester),
+    assertNoCancelCooldownAndSingleActiveMeetup(receiver),
   ]);
   assertTierAmountAllowed(requester, amount);
   assertTierAmountAllowed(receiver, amount);

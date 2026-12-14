@@ -101,6 +101,18 @@ api.interceptors.response.use(
       }
     }
 
+    if (
+      error.response?.status === 403 &&
+      error.response?.data?.error?.code === 'KYC_GATE_INCOMPLETE' &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('flipzo:kyc-required', {
+          detail: error.response.data.error,
+        })
+      );
+    }
+
     return Promise.reject(error);
   }
 );

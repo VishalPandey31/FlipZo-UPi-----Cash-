@@ -187,10 +187,12 @@ export async function signup(req: Request, res: Response): Promise<void> {
     ipAddress: req.ip,
   });
 
+  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.status(201).json({
     success: true,
     data: {
       accessToken,
+      ...(isMobileClient ? { refreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },
@@ -265,10 +267,12 @@ export async function login(req: Request, res: Response): Promise<void> {
     ipAddress: req.ip,
   });
 
+  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
       accessToken,
+      ...(isMobileClient ? { refreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },
@@ -276,7 +280,10 @@ export async function login(req: Request, res: Response): Promise<void> {
 }
 
 export async function refresh(req: Request, res: Response): Promise<void> {
-  const rawToken = req.cookies?.cc_refresh as string | undefined;
+  const rawToken =
+    (req.cookies?.cc_refresh as string | undefined) ||
+    (req.headers['x-refresh-token'] as string | undefined) ||
+    (typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : undefined);
   if (!rawToken) {
     throw new AppError('Refresh token missing.', 401, 'NO_REFRESH_TOKEN');
   }
@@ -317,10 +324,12 @@ export async function refresh(req: Request, res: Response): Promise<void> {
   const csrfToken = generateRandomToken(16);
   setAuthCookies(res, newRefreshToken, csrfToken);
 
+  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
       accessToken,
+      ...(isMobileClient ? { refreshToken: newRefreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },
@@ -328,7 +337,10 @@ export async function refresh(req: Request, res: Response): Promise<void> {
 }
 
 export async function logout(req: Request, res: Response): Promise<void> {
-  const rawToken = req.cookies?.cc_refresh as string | undefined;
+  const rawToken =
+    (req.cookies?.cc_refresh as string | undefined) ||
+    (req.headers['x-refresh-token'] as string | undefined) ||
+    (typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : undefined);
   if (rawToken) {
     try {
       const decoded = jwt.verify(rawToken, env.JWT_REFRESH_SECRET) as RefreshTokenPayload;
@@ -622,10 +634,12 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
     ipAddress: req.ip,
   });
 
+  const isMobileClient = req.headers['x-client-platform'] === 'mobile';
   res.json({
     success: true,
     data: {
       accessToken,
+      ...(isMobileClient ? { refreshToken } : {}),
       csrfToken,
       user: user.toOwnProfile(),
     },

@@ -23,6 +23,7 @@ import {
 import {
   runVisionKycSanityCheck,
   validateAndMaskAadhaar,
+  verifyBoundUpiId,
   verifyPanDetails,
 } from '../services/kycProviderService.js';
 import { AppError } from '../utils/AppError.js';
@@ -71,7 +72,17 @@ export const submitFullKycSchema = z.object({
     .trim()
     .toUpperCase()
     .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'Enter a valid 10-character PAN (e.g. ABCDE1234F)'),
+  primaryUpiId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .optional(),
+  livenessChallenge: z.enum(['TURN_LEFT', 'TURN_RIGHT', 'SMILE']).optional(),
   consentAccepted: z.union([z.literal('true'), z.literal(true)]).optional(),
+});
+
+export const bindPrimaryUpiSchema = z.object({
+  primaryUpiId: z.string().trim().min(5, 'Enter a valid UPI ID (e.g. name@oksbi)').toLowerCase(),
 });
 
 function computeVerificationLevel(status: {
@@ -343,11 +354,13 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
   const parsed = req.body as z.infer<typeof submitFullKycSchema>;
   const files = req.files as Record<string, Express.Multer.File[]> | undefined;
   const docFile = files?.document?.[0];
+  const panFile = files?.panDocument?.[0];
   const selfieFile = files?.selfie?.[0];
+  const livenessFile = files?.selfieLiveness?.[0];
 
   if (!docFile) {
     throw new AppError(
-      'Please upload your masked Aadhaar or PAN card photo for KYC verification.',
+      'Please capture a live photo of your Aadhaar card for KYC verification.',
       400,
       'DOCUMENT_REQUIRED'
     );
@@ -361,7 +374,12 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
   }
 
   const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-  if (!allowed.includes(docFile.mimetype) || !allowed.includes(selfieFile.mimetype)) {
+  if (
+    !allowed.includes(docFile.mimetype) ||
+    !allowed.includes(selfieFile.mimetype) ||
+    (panFile && !allowed.includes(panFile.mimetype)) ||
+    (livenessFile && !allowed.includes(livenessFile.mimetype))
+  ) {
     throw new AppError('Only JPEG, PNG, or WebP images are accepted for KYC.', 400, 'INVALID_FILE_TYPE');
   }
 
@@ -370,6 +388,9 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
     panNumber: parsed.panNumber,
     fullName: parsed.fullName,
   });
+  const upiResult = parsed.primaryUpiId
+    ? await verifyBoundUpiId({ upiId: parsed.primaryUpiId, fullName: parsed.fullName })
+    : null;
 
   const kycFingerprint = computeKycFingerprint('AADHAAR_PAN', aadhaarResult.maskedAadhaar.slice(-4));
   const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
@@ -381,12 +402,17 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
     ipAddress: req.ip,
   });
 
+  const duplicateOrConditions: Array<Record<string, unknown>> = [
+    { aadhaarHmacHash: aadhaarResult.aadhaarHmacHash },
+    { panHmacHash: panResult.panHmacHash },
+  ];
+  if (upiResult) {
+    duplicateOrConditions.push({ upiHmacHash: upiResult.upiHmacHash });
+  }
+
   const conflictingUser = await User.findOne({
     _id: { $ne: req.user!._id },
-    $or: [
-      { aadhaarHmacHash: aadhaarResult.aadhaarHmacHash },
-      { panHmacHash: panResult.panHmacHash },
-    ],
+    $or: duplicateOrConditions,
   })
     .select('_id accountStatus')
     .lean();
@@ -394,13 +420,13 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
   if (conflictingUser) {
     if (conflictingUser.accountStatus !== 'ACTIVE') {
       throw new AppError(
-        'Security Block: These Aadhaar/PAN credentials belong to a restricted/banned account.',
+        'Security Block: These Aadhaar/PAN/UPI credentials belong to a restricted/banned account.',
         403,
         'BANNED_KYC_CREDENTIAL'
       );
     }
     throw new AppError(
-      'This Aadhaar or PAN is already linked to another FlipZo account.',
+      'This Aadhaar, PAN, or UPI ID is already linked to another FlipZo account.',
       409,
       'DUPLICATE_KYC_IDENTITY'
     );
@@ -412,8 +438,13 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
     aadhaarLast4: aadhaarResult.maskedAadhaar.slice(-4),
     documentBuffer: docFile.buffer,
     documentMime: docFile.mimetype,
+    panBuffer: panFile?.buffer,
+    panMime: panFile?.mimetype,
     selfieBuffer: selfieFile.buffer,
     selfieMime: selfieFile.mimetype,
+    selfieLivenessBuffer: livenessFile?.buffer,
+    selfieLivenessMime: livenessFile?.mimetype,
+    livenessChallenge: parsed.livenessChallenge,
   });
   if (!visionResult.passed) {
     throw new AppError(
@@ -423,12 +454,19 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
     );
   }
 
-  const [storedDoc, storedSelfie] = await Promise.all([
+  const [storedDoc, storedPan, storedSelfie] = await Promise.all([
     storePrivateKycAsset({
       buffer: docFile.buffer,
       mimetype: docFile.mimetype,
       category: 'id-doc',
     }),
+    panFile
+      ? storePrivateKycAsset({
+          buffer: panFile.buffer,
+          mimetype: panFile.mimetype,
+          category: 'id-doc',
+        })
+      : Promise.resolve(null),
     storePrivateKycAsset({
       buffer: selfieFile.buffer,
       mimetype: selfieFile.mimetype,
@@ -441,6 +479,7 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
     maskedAadhaarEnc: encryptSensitiveText(aadhaarResult.maskedAadhaar),
     maskedPanEnc: encryptSensitiveText(panResult.maskedPan),
     documentAssetKeyEnc: encryptSensitiveText(storedDoc.assetKey),
+    ...(storedPan ? { panAssetKeyEnc: encryptSensitiveText(storedPan.assetKey) } : {}),
     selfieAssetKeyEnc: encryptSensitiveText(storedSelfie.assetKey),
     kycProvider: panResult.verifiedViaProvider ? panResult.provider : visionResult.provider,
     aadhaarHmacHash: aadhaarResult.aadhaarHmacHash,
@@ -470,11 +509,17 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
   updatedUser.kycFingerprint = kycFingerprint;
   updatedUser.aadhaarHmacHash = aadhaarResult.aadhaarHmacHash;
   updatedUser.panHmacHash = panResult.panHmacHash;
+  updatedUser.verifiedLegalName = parsed.fullName;
+  if (upiResult) {
+    updatedUser.boundUpiId = upiResult.normalizedUpiId;
+    updatedUser.upiHmacHash = upiResult.upiHmacHash;
+  }
   updatedUser.encryptedKycProfile = {
     legalNameEnc: encryptedSnapshot.legalNameEnc,
     maskedAadhaarEnc: encryptedSnapshot.maskedAadhaarEnc,
     maskedPanEnc: encryptedSnapshot.maskedPanEnc,
     documentAssetKeyEnc: encryptedSnapshot.documentAssetKeyEnc,
+    ...(encryptedSnapshot.panAssetKeyEnc ? { panAssetKeyEnc: encryptedSnapshot.panAssetKeyEnc } : {}),
     liveSelfieAssetKeyEnc: encryptedSnapshot.selfieAssetKeyEnc,
     consentAcceptedAt: encryptedSnapshot.consentAcceptedAt,
     kycProvider: encryptedSnapshot.kycProvider,
@@ -518,14 +563,67 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
       maskedSummary: {
         maskedAadhaar: aadhaarResult.maskedAadhaar,
         maskedPan: panResult.maskedPan,
+        ...(upiResult ? { boundUpiId: upiResult.normalizedUpiId } : {}),
         storageEncryption: 'AES-256-GCM + HMAC-SHA256',
         vaultProvider: storedDoc.provider,
       },
       verificationStatus: updatedUser.verificationStatus,
       user: updatedUser.toOwnProfile(),
       message: canAutoApprove
-        ? 'All KYC details, masked Aadhaar, PAN & live selfie verified and AES-256 encrypted!'
-        : 'Encrypted KYC & live selfie saved safely. Compliance review pending.',
+        ? 'All KYC details, masked Aadhaar, PAN, UPI ID & active live selfie verified and AES-256 encrypted!'
+        : 'Encrypted KYC, UPI ID & active live selfie saved safely. Compliance review pending.',
+    },
+  });
+}
+
+export async function bindPrimaryUpiHandler(req: Request, res: Response): Promise<void> {
+  const { primaryUpiId } = req.body as z.infer<typeof bindPrimaryUpiSchema>;
+  const user = await User.findById(req.user!._id).select('+encryptedKycProfile');
+  if (!user) throw new AppError('User not found.', 404, 'NOT_FOUND');
+
+  const legalName =
+    user.verifiedLegalName ||
+    decryptSensitiveText(user.encryptedKycProfile?.legalNameEnc) ||
+    user.name;
+
+  const upiResult = await verifyBoundUpiId({ upiId: primaryUpiId, fullName: legalName });
+  const conflict = await User.findOne({
+    _id: { $ne: user._id },
+    upiHmacHash: upiResult.upiHmacHash,
+  })
+    .select('_id accountStatus')
+    .lean();
+
+  if (conflict) {
+    throw new AppError(
+      conflict.accountStatus !== 'ACTIVE'
+        ? 'Security Block: This UPI ID belongs to a restricted/banned account.'
+        : 'This UPI ID is already bound to another FlipZo account.',
+      conflict.accountStatus !== 'ACTIVE' ? 403 : 409,
+      conflict.accountStatus !== 'ACTIVE' ? 'BANNED_UPI_ID' : 'DUPLICATE_UPI_ID'
+    );
+  }
+
+  user.boundUpiId = upiResult.normalizedUpiId;
+  user.upiHmacHash = upiResult.upiHmacHash;
+  await user.save();
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'PRIMARY_UPI_BOUND',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    metadata: { boundUpiId: upiResult.normalizedUpiId, provider: upiResult.provider },
+    ipAddress: req.ip,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      boundUpiId: user.boundUpiId,
+      upiProvider: upiResult.provider,
+      user: user.toOwnProfile(),
+      message: `Primary UPI ID (${user.boundUpiId}) bound to your verified legal name.`,
     },
   });
 }
@@ -536,8 +634,8 @@ export async function getPrivateKycAsset(req: Request, res: Response): Promise<v
   if (!Types.ObjectId.isValid(submissionId)) {
     throw new AppError('Invalid KYC submission ID.', 400, 'INVALID_ID');
   }
-  if (kind !== 'document' && kind !== 'selfie') {
-    throw new AppError('Asset kind must be document or selfie.', 400, 'INVALID_ASSET_KIND');
+  if (kind !== 'document' && kind !== 'pan' && kind !== 'selfie') {
+    throw new AppError('Asset kind must be document, pan, or selfie.', 400, 'INVALID_ASSET_KIND');
   }
 
   const submission = await VerificationSubmission.findById(submissionId).select('+encryptedKycSnapshot');
@@ -554,7 +652,9 @@ export async function getPrivateKycAsset(req: Request, res: Response): Promise<v
   const encKey =
     kind === 'selfie'
       ? submission.encryptedKycSnapshot?.selfieAssetKeyEnc
-      : submission.encryptedKycSnapshot?.documentAssetKeyEnc;
+      : kind === 'pan'
+        ? submission.encryptedKycSnapshot?.panAssetKeyEnc
+        : submission.encryptedKycSnapshot?.documentAssetKeyEnc;
 
   if (!encKey) {
     throw new AppError('No encrypted KYC media found for this submission.', 404, 'ASSET_NOT_FOUND');

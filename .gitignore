@@ -8,6 +8,12 @@ frontend/.env
 uploads/
 private_kyc_vault/
 backend/private_kyc_vault/
+mobile/.expo/
+mobile/android/
+mobile/ios/
+mobile/dist/
+mobile/.env
 coverage/
 *.log
+*.tsbuildinfo
 .DS_Store

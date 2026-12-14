@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { FlipZoLogo } from '../ui/FlipZoLogo';
+import { ProgressiveKycModal } from '../ProgressiveKycModal';
 import { RapidoBroadcastModal } from '../rapido/RapidoBroadcastModal';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
@@ -462,6 +463,7 @@ export function AppShell() {
 
       {/* Mobile Bottom Navigation */}
       <RapidoBroadcastModal />
+      <ProgressiveKycModal />
       <nav
         aria-label="Mobile navigation"
         className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-electric-100/90 bg-white/95 shadow-[0_-8px_30px_-6px_rgba(109,40,217,0.1)] backdrop-blur-xl lg:hidden"

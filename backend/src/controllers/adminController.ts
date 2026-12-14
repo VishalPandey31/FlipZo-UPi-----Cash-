@@ -16,6 +16,7 @@ import { blacklistUserAccount } from '../services/faceVerificationService.js';
 import { adjudicateFraudComplaintByAdmin } from '../services/fraudComplaintService.js';
 import { createAndDispatchNotification } from '../services/notificationService.js';
 import { AppError } from '../utils/AppError.js';
+import { decryptSensitiveText } from '../utils/encryption.js';
 
 export const updateUserStatusSchema = z.object({
   accountStatus: z.enum(['ACTIVE', 'SUSPENDED', 'BANNED']),
@@ -171,10 +172,33 @@ export async function listVerificationSubmissions(req: Request, res: Response): 
   const query: Record<string, unknown> = { type: { $in: ['IDENTITY_KYC', 'FULL_KYC'] } };
   if (status) query.status = status;
 
-  const submissions = await VerificationSubmission.find(query)
+  const docs = await VerificationSubmission.find(query)
+    .select('+encryptedKycSnapshot')
     .sort({ createdAt: -1 })
     .limit(50)
-    .populate('userId', 'name email phone verificationStatus accountStatus');
+    .populate('userId', 'name email phone boundUpiId verifiedLegalName verificationStatus accountStatus');
+
+  const submissions = docs.map((doc) => {
+    const obj = doc.toObject();
+    const snap = obj.encryptedKycSnapshot;
+    const kycSummary = snap
+      ? {
+          legalName: decryptSensitiveText(snap.legalNameEnc) || '',
+          maskedAadhaar: decryptSensitiveText(snap.maskedAadhaarEnc) || '',
+          maskedPan: decryptSensitiveText(snap.maskedPanEnc) || '',
+          kycProvider: snap.kycProvider || '',
+          hasDocumentAsset: Boolean(snap.documentAssetKeyEnc),
+          hasPanAsset: Boolean(snap.panAssetKeyEnc),
+          hasSelfieAsset: Boolean(snap.selfieAssetKeyEnc),
+          consentAcceptedAt: snap.consentAcceptedAt,
+        }
+      : undefined;
+    delete obj.encryptedKycSnapshot;
+    return {
+      ...obj,
+      kycSummary,
+    };
+  });
 
   res.json({ success: true, data: { submissions } });
 }

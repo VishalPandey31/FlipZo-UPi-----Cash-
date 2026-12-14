@@ -22,6 +22,8 @@ export interface Reputation {
 export interface PublicUser {
   id: string;
   name: string;
+  verifiedLegalName?: string;
+  boundUpiId?: string;
   profileImage?: string;
   verificationStatus: VerificationStatus;
   isAvailable: boolean;
@@ -48,6 +50,7 @@ export interface OwnUser extends PublicUser {
     chatAlerts: boolean;
   };
   blockedUsers: string[];
+  cancelCooldownUntil?: string;
   suspiciousFlagsCount: number;
 }
 
@@ -147,6 +150,37 @@ export interface MatchInvitation {
   createdAt: string;
 }
 
+export type ParticipantExchangeRole =
+  | 'CASH_GIVER_UPI_RECEIVER'
+  | 'UPI_SENDER_CASH_RECEIVER';
+
+export type ExchangeProofType =
+  | 'UPI_SCREEN_PHOTO'
+  | 'UPI_RECEIPT_SCREENSHOT'
+  | 'CASH_HANDOVER_CROSS_PHOTO'
+  | 'CASH_RECEIVED_LIVE_PHOTO';
+
+export interface ExchangeProofItem {
+  proofType: ExchangeProofType;
+  uploadedByUserId: string;
+  uploaderExchangeRole: ParticipantExchangeRole;
+  imageUrl?: string;
+  imageHash: string;
+  captureMode: 'LIVE_CAMERA' | 'SCREENSHOT_UPLOAD';
+  aiAudit: {
+    passed: boolean;
+    aiVerified: boolean;
+    provider: string;
+    detectedAmount?: number;
+    paymentStatus?: string;
+    detectedUtr?: string;
+    detectedCounterpartyName?: string;
+    nameMatchesKyc?: boolean;
+    reason: string;
+  };
+  verifiedAt: string;
+}
+
 export interface ParticipantConfirmation {
   userId: string;
   confirmed: boolean;
@@ -154,11 +188,15 @@ export interface ParticipantConfirmation {
   confirmedAt?: string;
   ratingGiven?: number;
   upiReference?: string;
+  biometricVerified?: boolean;
+  biometricMethod?: 'MOBILE_BIOMETRIC' | 'WEBAUTHN_PLATFORM' | 'LAN_HOLD_ATTESTATION';
+  biometricVerifiedAt?: string;
 }
 
 export interface ActiveMatchDetail {
   id: string;
   myRole: 'REQUESTER' | 'RECEIVER';
+  myExchangeRole?: ParticipantExchangeRole;
   counterparty: PublicUser;
   direction: ExchangeDirection;
   agreedAmount: number;
@@ -196,6 +234,17 @@ export interface ActiveMatchDetail {
       verifiedAt: string;
     }>;
     mutualFaceVerified?: boolean;
+    exchangeProofs?: ExchangeProofItem[];
+    mutualProofsVerified?: boolean;
+    fraudFreezeReport?: {
+      reasonCode: string;
+      receivedAmount?: number;
+      shortfallAmount?: number;
+      description: string;
+      complaintCode?: string;
+      complaintId?: string;
+      frozenAt: string;
+    };
     riskDisclaimerAcceptedBy?: string[];
     disputeStatus: string;
     disputeReason?: string;

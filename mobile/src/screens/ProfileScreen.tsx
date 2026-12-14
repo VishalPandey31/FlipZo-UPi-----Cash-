@@ -1,0 +1,194 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '../context/AuthContext';
+import { api } from '../services/api';
+import { Colors, formatINR } from '../theme/colors';
+
+export function ProfileScreen({
+  navigation,
+}: {
+  navigation?: { navigate: (screen: string) => void };
+}) {
+  const { user, refreshUser, logout } = useAuth();
+  const [history, setHistory] = useState<
+    Array<{
+      id: string;
+      exchangeCode: string;
+      agreedAmount: number;
+      completionStatus: string;
+      direction: string;
+    }>
+  >([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await api.get('/exchanges/history?limit=10');
+      setHistory(res.data?.data?.exchanges || []);
+    } catch {
+      // Ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([refreshUser(), loadHistory()]);
+    setRefreshing(false);
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
+      >
+        <View style={styles.profileCard}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.name}>{user?.verifiedLegalName || user?.name}</Text>
+            <Text style={styles.sub}>{user?.phone} · {user?.email || 'Email pending'}</Text>
+            <View style={styles.badgeRow}>
+              <View style={styles.tierBadge}>
+                <Ionicons name="shield-checkmark" size={12} color={Colors.success} />
+                <Text style={styles.tierText}>{user?.verificationStatus?.level || 'BASIC'}</Text>
+              </View>
+              <Text style={styles.repText}>
+                ★ {user?.reputation?.score?.toFixed(1) || '5.0'} · {user?.reputation?.completedExchanges || 0} completed
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {!user?.verificationStatus?.identityVerified && navigation && (
+          <Pressable
+            onPress={() => navigation.navigate('VerificationGate')}
+            style={styles.verifyBanner}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.verifyTitle}>Build Trust &amp; Unlock Matches</Text>
+              <Text style={styles.verifySub}>
+                Complete quick Aadhaar + PAN KYC once to unlock eligible exchanges &amp; higher limits.
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={Colors.primaryDark} />
+          </Pressable>
+        )}
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Recent Exchanges ({history.length})</Text>
+          {history.length === 0 ? (
+            <Text style={styles.muted}>No completed or active exchanges yet.</Text>
+          ) : (
+            history.map((ex) => (
+              <View key={ex.id} style={styles.histRow}>
+                <View>
+                  <Text style={styles.histCode}>{ex.exchangeCode}</Text>
+                  <Text style={styles.muted}>{ex.direction}</Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={styles.histAmt}>{formatINR(ex.agreedAmount)}</Text>
+                  <Text style={styles.histStatus}>{ex.completionStatus}</Text>
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+
+        <Pressable onPress={logout} style={styles.logoutBtn}>
+          <Ionicons name="log-out-outline" size={18} color={Colors.danger} />
+          <Text style={styles.logoutText}>Sign Out</Text>
+        </Pressable>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: Colors.bg },
+  scroll: { padding: 16, gap: 14, paddingBottom: 32 },
+  profileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: '#FFF',
+    borderRadius: 22,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  avatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#FFF', fontSize: 22, fontWeight: '900' },
+  name: { fontSize: 18, fontWeight: '900', color: Colors.navy },
+  sub: { fontSize: 12, color: Colors.textMuted, marginTop: 2 },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
+  tierBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.successBg,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  tierText: { fontSize: 10, fontWeight: '800', color: Colors.success },
+  repText: { fontSize: 11, fontWeight: '700', color: Colors.navy },
+  verifyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: Colors.primaryLight,
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  verifyTitle: { fontSize: 14, fontWeight: '800', color: Colors.primaryDark },
+  verifySub: { fontSize: 11, color: Colors.navy, marginTop: 2 },
+  card: { backgroundColor: '#FFF', borderRadius: 20, padding: 16, gap: 10, borderWidth: 1, borderColor: Colors.border },
+  sectionTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  muted: { fontSize: 12, color: Colors.textMuted },
+  histRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  histCode: { fontSize: 13, fontWeight: '800', color: Colors.navy },
+  histAmt: { fontSize: 14, fontWeight: '900', color: Colors.primaryDark },
+  histStatus: { fontSize: 10, fontWeight: '700', color: Colors.textMuted },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.dangerBg,
+    borderRadius: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
+  },
+  logoutText: { fontSize: 14, fontWeight: '800', color: Colors.danger },
+});

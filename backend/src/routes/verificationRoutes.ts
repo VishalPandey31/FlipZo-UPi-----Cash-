@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import multer from 'multer';
 import {
+  bindPrimaryUpiHandler,
+  bindPrimaryUpiSchema,
   getPrivateKycAsset,
   getVerificationStatus,
   sendEmailSchema,
@@ -43,11 +45,14 @@ router.post(
   '/full-kyc',
   upload.fields([
     { name: 'document', maxCount: 1 },
+    { name: 'panDocument', maxCount: 1 },
     { name: 'selfie', maxCount: 1 },
+    { name: 'selfieLiveness', maxCount: 1 },
   ]),
   validateBody(submitFullKycSchema),
   asyncHandler(submitFullProductionKyc)
 );
+router.patch('/upi', validateBody(bindPrimaryUpiSchema), asyncHandler(bindPrimaryUpiHandler));
 router.get('/kyc-asset/:submissionId/:kind', asyncHandler(getPrivateKycAsset));
 
 export default router;

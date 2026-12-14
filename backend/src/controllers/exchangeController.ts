@@ -10,10 +10,20 @@ import { IUser, User } from '../models/User.js';
 import { recordAuditLog } from '../services/auditService.js';
 import {
   applySuspiciousFlagAndAutoSuspend,
+  assertMeetupGeofence,
   assertUniqueUpiReference,
   assertUsersNotBlocked,
+  validateAndUpdateUserLocation,
 } from '../services/fraudGuard.js';
 import { verifyAndSavePeerFaceCheck } from '../services/faceVerificationService.js';
+import {
+  computeMutualProofStatus,
+  issueBiometricChallenge,
+  parseProofImageDataUrl,
+  verifyAndConsumeBiometricChallenge,
+  verifyAndSaveExchangeProof,
+} from '../services/exchangeProofService.js';
+import { createFraudComplaintFromRoomFreeze } from '../services/fraudComplaintService.js';
 import { createAndDispatchNotification } from '../services/notificationService.js';
 import { emitToMatchRoom, emitToUser } from '../socket/index.js';
 import { AppError } from '../utils/AppError.js';
@@ -27,10 +37,60 @@ export const confirmCompletionSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]{6,40}$/, 'Enter a valid 6-40 char UPI UTR / Ref ID')
     .optional(),
   riskDisclaimerAccepted: z.boolean().optional(),
+  biometricChallenge: z.string().trim().min(10).optional(),
+  biometricMethod: z.enum(['MOBILE_BIOMETRIC', 'WEBAUTHN_PLATFORM', 'LAN_HOLD_ATTESTATION']).optional(),
+  biometricAttestationToken: z.string().trim().max(500).optional(),
+});
+
+export const submitExchangeProofSchema = z.object({
+  proofType: z.enum([
+    'UPI_SCREEN_PHOTO',
+    'UPI_RECEIPT_SCREENSHOT',
+    'CASH_HANDOVER_CROSS_PHOTO',
+    'CASH_RECEIVED_LIVE_PHOTO',
+  ]),
+  captureMode: z.enum(['LIVE_CAMERA', 'SCREENSHOT_UPLOAD']),
+  imageDataUrl: z.string().trim().min(30, 'Live photo or screenshot proof is required.'),
+  claimedUtr: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9._-]{6,40}$/, 'Enter a valid 6-40 char UPI UTR / Ref ID')
+    .optional(),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
+  aiTestSimulation: z
+    .object({
+      detectedAmount: z.number().optional(),
+      paymentStatus: z.enum(['SUCCESS', 'PENDING', 'FAILED']).optional(),
+      detectedUtr: z.string().optional(),
+      detectedCounterpartyName: z.string().optional(),
+      indianCurrencyNotesVisible: z.boolean().optional(),
+      personHoldingCashVisible: z.boolean().optional(),
+      isLivePhysicalPhoto: z.boolean().optional(),
+      tamperingDetected: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+export const freezeFraudSchema = z.object({
+  reasonCode: z.enum([
+    'PARTIAL_CASH',
+    'PARTIAL_UPI',
+    'MULE_ACCOUNT',
+    'NO_SHOW_OR_FLED',
+    'COUNTERFEIT_NOTES',
+    'HARASSMENT_SPAM',
+  ]),
+  receivedAmount: z.coerce.number().min(0).optional(),
+  description: z.string().trim().min(10, 'Describe what happened in at least 10 characters').max(1000),
+  evidencePhotoDataUrl: z.string().trim().min(30).optional(),
+  utrProvided: z.string().trim().max(60).optional(),
 });
 
 export const verifyPeerFaceSchema = z.object({
   imageDataUrl: z.string().trim().min(30, 'Live camera face capture required'),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
 });
 
 export const disputeExchangeSchema = z.object({
@@ -200,9 +260,15 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
     throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
   }
 
-  const { statement, rating, upiReference, riskDisclaimerAccepted } = req.body as z.infer<
-    typeof confirmCompletionSchema
-  >;
+  const {
+    statement,
+    rating,
+    upiReference,
+    riskDisclaimerAccepted,
+    biometricChallenge,
+    biometricMethod,
+    biometricAttestationToken,
+  } = req.body as z.infer<typeof confirmCompletionSchema>;
   const userId = req.user!._id;
 
   const record = await ExchangeRecord.findOne({
@@ -218,7 +284,7 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
     await assertUsersNotBlocked(record.participants[0], record.participants[1]);
   }
 
-  if (['COMPLETED', 'CANCELLED', 'DISPUTED'].includes(record.completionStatus)) {
+  if (['COMPLETED', 'CANCELLED', 'DISPUTED'].includes(record.completionStatus) || record.fraudFreezeReport) {
     throw new AppError(
       `Exchange is already ${record.completionStatus.toLowerCase()}.`,
       409,
@@ -227,13 +293,67 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
   }
 
   const matchDoc = await Match.findById(record.matchId).select('+meetupOtpHash');
-  if (matchDoc?.meetupOtpHash && !matchDoc.meetupOtpVerified) {
+  if (!matchDoc) {
+    throw new AppError('Match record not found.', 404, 'MATCH_NOT_FOUND');
+  }
+  if (!matchDoc.meetupOtpVerified) {
     throw new AppError(
       'Please verify the 4-digit Meetup OTP face-to-face before confirming exchange completion.',
       400,
       'MEETUP_OTP_REQUIRED'
     );
   }
+
+  if (!record.mutualFaceVerified) {
+    throw new AppError(
+      'Both participants must capture a live Peer Face Check photo before confirming exchange completion.',
+      400,
+      'MUTUAL_FACE_CHECK_REQUIRED'
+    );
+  }
+
+  const proofStatus = computeMutualProofStatus(matchDoc, record, userId);
+  if (proofStatus.missingForMe.length > 0) {
+    throw new AppError(
+      `Upload your mandatory AI-audited proofs first (${proofStatus.missingForMe.join(', ')}).`,
+      400,
+      'MY_PROOFS_REQUIRED'
+    );
+  }
+  if (!proofStatus.mutualProofsVerified) {
+    throw new AppError(
+      `Counterparty proof upload still pending (${proofStatus.missingForPeer.join(', ')}). Exchange cannot confirm until both upload live proofs.`,
+      400,
+      'PEER_PROOFS_REQUIRED'
+    );
+  }
+
+  const alreadyAcceptedRisk = record.riskDisclaimerAcceptedBy.some(
+    (id) => id.toString() === userId.toString()
+  );
+  if (!riskDisclaimerAccepted && !alreadyAcceptedRisk) {
+    throw new AppError(
+      'Please accept the zero-escrow peer transfer responsibility notice first.',
+      400,
+      'RISK_DISCLAIMER_REQUIRED'
+    );
+  }
+
+  if (!biometricChallenge || !biometricMethod) {
+    throw new AppError(
+      'Biometric thumb confirmation challenge and method are required.',
+      400,
+      'BIOMETRIC_CONFIRMATION_REQUIRED'
+    );
+  }
+
+  const biometricResult = verifyAndConsumeBiometricChallenge({
+    record,
+    userId,
+    challenge: biometricChallenge,
+    method: biometricMethod,
+    attestationToken: biometricAttestationToken,
+  });
 
   const idx = record.participantConfirmations.findIndex(
     (c) => c.userId.toString() === userId.toString()
@@ -257,7 +377,11 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
 
   record.participantConfirmations[idx].confirmed = true;
   record.participantConfirmations[idx].statement = statement;
-  record.participantConfirmations[idx].confirmedAt = new Date();
+  record.participantConfirmations[idx].confirmedAt = biometricResult.verifiedAt;
+  record.participantConfirmations[idx].biometricVerified = true;
+  record.participantConfirmations[idx].biometricMethod = biometricResult.method;
+  record.participantConfirmations[idx].biometricVerifiedAt = biometricResult.verifiedAt;
+  record.participantConfirmations[idx].biometricChallengeId = biometricResult.challengeId;
   if (rating !== undefined) {
     record.participantConfirmations[idx].ratingGiven = rating;
   }
@@ -557,7 +681,7 @@ export async function verifyPeerFaceHandler(req: Request, res: Response): Promis
     throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
   }
 
-  const { imageDataUrl } = req.body as z.infer<typeof verifyPeerFaceSchema>;
+  const { imageDataUrl, latitude, longitude } = req.body as z.infer<typeof verifyPeerFaceSchema>;
   const userId = req.user!._id;
 
   const record = await ExchangeRecord.findOne({
@@ -579,6 +703,24 @@ export async function verifyPeerFaceHandler(req: Request, res: Response): Promis
 
   if (record.participants.length >= 2) {
     await assertUsersNotBlocked(record.participants[0], record.participants[1]);
+  }
+
+  if (latitude !== undefined && longitude !== undefined) {
+    await validateAndUpdateUserLocation({
+      user: req.user!,
+      latitude,
+      longitude,
+      ipAddress: req.ip,
+    });
+  }
+
+  const matchDoc = await Match.findById(record.matchId).select('requesterId receiverId requestIds');
+  if (matchDoc) {
+    await assertMeetupGeofence({
+      requesterId: matchDoc.requesterId,
+      receiverId: matchDoc.receiverId,
+      requestIds: matchDoc.requestIds,
+    });
   }
 
   const counterpartyId = record.participants.find((p) => p.toString() !== userId.toString());
@@ -650,6 +792,341 @@ export async function acceptRiskDisclaimerHandler(req: Request, res: Response): 
     data: {
       riskAccepted: true,
       message: 'User acknowledged independent transfer responsibility.',
+    },
+  });
+}
+
+export async function submitExchangeProofHandler(req: Request, res: Response): Promise<void> {
+  const matchId = String(req.params.matchId);
+  if (!Types.ObjectId.isValid(matchId)) {
+    throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
+  }
+
+  const payload = req.body as z.infer<typeof submitExchangeProofSchema>;
+  const userId = req.user!._id;
+
+  const [record, matchDoc] = await Promise.all([
+    ExchangeRecord.findOne({
+      matchId: new Types.ObjectId(matchId),
+      participants: userId,
+    }),
+    Match.findById(matchId),
+  ]);
+
+  if (!record || !matchDoc) {
+    throw new AppError('Exchange record not found.', 404, 'NOT_FOUND');
+  }
+
+  if (['COMPLETED', 'CANCELLED', 'DISPUTED'].includes(record.completionStatus) || record.fraudFreezeReport) {
+    throw new AppError(
+      `Cannot upload proofs because exchange is already ${record.completionStatus.toLowerCase()}.`,
+      409,
+      'INVALID_STATE'
+    );
+  }
+
+  if (record.participants.length >= 2) {
+    await assertUsersNotBlocked(record.participants[0], record.participants[1]);
+  }
+
+  if (!matchDoc.meetupOtpVerified) {
+    throw new AppError(
+      'Verify the 4-digit face-to-face Meetup OTP (<200m) before uploading payment/cash proofs.',
+      400,
+      'MEETUP_OTP_REQUIRED'
+    );
+  }
+
+  if (payload.latitude !== undefined && payload.longitude !== undefined) {
+    await validateAndUpdateUserLocation({
+      user: req.user!,
+      latitude: payload.latitude,
+      longitude: payload.longitude,
+      ipAddress: req.ip,
+    });
+  }
+
+  await assertMeetupGeofence({
+    requesterId: matchDoc.requesterId,
+    receiverId: matchDoc.receiverId,
+    requestIds: matchDoc.requestIds,
+  });
+
+  const counterpartyId = record.participants.find((p) => p.toString() !== userId.toString());
+  const counterparty = counterpartyId ? await User.findById(counterpartyId) : null;
+  if (!counterparty) {
+    throw new AppError('Counterparty profile not found.', 404, 'USER_NOT_FOUND');
+  }
+
+  const result = await verifyAndSaveExchangeProof({
+    match: matchDoc,
+    record,
+    uploader: req.user!,
+    counterparty,
+    proofType: payload.proofType,
+    captureMode: payload.captureMode,
+    imageDataUrl: payload.imageDataUrl,
+    claimedUtr: payload.claimedUtr,
+    ipAddress: req.ip,
+    aiTestSimulation: payload.aiTestSimulation,
+  });
+
+  emitToMatchRoom(matchId, 'exchange:completion_updated', {
+    matchId,
+    completionStatus: record.completionStatus,
+    mutualProofsVerified: result.mutualProofsVerified,
+  });
+
+  res.status(200).json({
+    success: true,
+    data: {
+      proof: {
+        proofType: result.proof.proofType,
+        uploaderExchangeRole: result.proof.uploaderExchangeRole,
+        captureMode: result.proof.captureMode,
+        aiAudit: result.proof.aiAudit,
+        verifiedAt: result.proof.verifiedAt,
+      },
+      mutualProofsVerified: result.mutualProofsVerified,
+      missingForMe: result.missingForMe,
+      missingForPeer: result.missingForPeer,
+    },
+  });
+}
+
+export async function issueBiometricChallengeHandler(req: Request, res: Response): Promise<void> {
+  const matchId = String(req.params.matchId);
+  if (!Types.ObjectId.isValid(matchId)) {
+    throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
+  }
+
+  const userId = req.user!._id;
+  const [record, matchDoc] = await Promise.all([
+    ExchangeRecord.findOne({
+      matchId: new Types.ObjectId(matchId),
+      participants: userId,
+    }),
+    Match.findById(matchId),
+  ]);
+
+  if (!record || !matchDoc) {
+    throw new AppError('Exchange record not found.', 404, 'NOT_FOUND');
+  }
+  if (record.participants.length >= 2) {
+    await assertUsersNotBlocked(record.participants[0], record.participants[1]);
+  }
+  if (['COMPLETED', 'CANCELLED', 'DISPUTED'].includes(record.completionStatus) || record.fraudFreezeReport) {
+    throw new AppError(
+      `Exchange is already ${record.completionStatus.toLowerCase()}.`,
+      409,
+      'INVALID_STATE'
+    );
+  }
+
+  const issued = await issueBiometricChallenge({
+    match: matchDoc,
+    record,
+    userId,
+  });
+
+  res.json({
+    success: true,
+    data: issued,
+  });
+}
+
+export async function freezeExchangeForFraudHandler(req: Request, res: Response): Promise<void> {
+  const matchId = String(req.params.matchId);
+  if (!Types.ObjectId.isValid(matchId)) {
+    throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
+  }
+
+  const payload = req.body as z.infer<typeof freezeFraudSchema>;
+  const userId = req.user!._id;
+
+  const [record, matchDoc] = await Promise.all([
+    ExchangeRecord.findOne({
+      matchId: new Types.ObjectId(matchId),
+      participants: userId,
+    }),
+    Match.findById(matchId),
+  ]);
+
+  if (!record || !matchDoc) {
+    throw new AppError('Exchange record not found.', 404, 'NOT_FOUND');
+  }
+
+  if (record.completionStatus === 'DISPUTED' || record.fraudFreezeReport) {
+    throw new AppError('This exchange is already frozen for fraud review.', 409, 'ALREADY_FROZEN');
+  }
+
+  let evidencePhotoHash: string | undefined;
+  if (payload.evidencePhotoDataUrl) {
+    const parsed = parseProofImageDataUrl(payload.evidencePhotoDataUrl);
+    evidencePhotoHash = parsed.imageHash;
+  }
+
+  const shortfallAmount =
+    payload.receivedAmount !== undefined
+      ? Math.max(0, record.agreedAmount - payload.receivedAmount)
+      : undefined;
+
+  const counterpartyId = record.participants.find((p) => p.toString() !== userId.toString());
+  const counterpartyUser = counterpartyId ? await User.findById(counterpartyId) : null;
+
+  const counterpartyUtr =
+    payload.utrProvided ||
+    record.participantConfirmations.find(
+      (c) => counterpartyId && c.userId.toString() === counterpartyId.toString()
+    )?.upiReference;
+
+  const faceCaptured = Boolean(
+    counterpartyId &&
+      record.faceChecks?.some((fc) => fc.subjectUserId.toString() === counterpartyId.toString())
+  );
+
+  // Immediately lock exchange so completion is impossible
+  record.completionStatus = 'DISPUTED';
+  record.disputeStatus = 'OPEN';
+  record.disputeReason = `${payload.reasonCode}: ${payload.description}`;
+  record.disputeReportedBy = userId;
+
+  const escalated = await createFraudComplaintFromRoomFreeze({
+    reporter: req.user!,
+    accusedUser: counterpartyUser,
+    matchId: record.matchId,
+    exchangeRecordId: record._id,
+    exchangeCode: record.exchangeCode,
+    agreedAmount: record.agreedAmount,
+    meetupArea: matchDoc.meetupPoint?.label,
+    meetupCoords: matchDoc.meetupPoint?.coordinates as [number, number] | undefined,
+    reasonCode: payload.reasonCode,
+    receivedAmount: payload.receivedAmount,
+    shortfallAmount,
+    description: payload.description,
+    utrCounterProof: counterpartyUtr,
+    faceCheckCaptured: faceCaptured,
+    proofPhotosCapturedCount: (record.exchangeProofs || []).length,
+    fraudEvidenceCaptured: Boolean(evidencePhotoHash),
+  });
+
+  record.fraudFreezeReport = {
+    reportedByUserId: userId,
+    accusedUserId: counterpartyId,
+    reasonCode: payload.reasonCode,
+    receivedAmount: payload.receivedAmount,
+    shortfallAmount,
+    description: payload.description,
+    evidencePhotoUrl: payload.evidencePhotoDataUrl,
+    evidencePhotoHash,
+    aiEvidenceSummary:
+      shortfallAmount !== undefined
+        ? `Reported shortfall INR ${shortfallAmount.toLocaleString('en-IN')} out of INR ${record.agreedAmount.toLocaleString('en-IN')}.`
+        : `Reported ${payload.reasonCode}.`,
+    complaintId: escalated.complaint._id,
+    complaintCode: escalated.complaint.complaintCode,
+    frozenAt: new Date(),
+  };
+  await record.save();
+
+  await Match.updateOne({ _id: record.matchId }, { $set: { status: 'DISPUTED' } });
+  await ExchangeRequest.updateMany(
+    { _id: { $in: matchDoc.requestIds }, status: 'MATCHED' },
+    { $set: { status: 'CANCELLED' } }
+  );
+
+  if (counterpartyId) {
+    // Permanently block accused peer for the victim so they can never see/match again
+    await User.updateOne({ _id: userId }, { $addToSet: { blockedUsers: counterpartyId } });
+
+    await Report.create({
+      reporterId: userId,
+      reportedUserId: counterpartyId,
+      matchId: record.matchId,
+      reason:
+        payload.reasonCode === 'COUNTERFEIT_NOTES'
+          ? 'COUNTERFEIT_CONCERN'
+          : payload.reasonCode === 'PARTIAL_CASH' || payload.reasonCode === 'PARTIAL_UPI'
+            ? 'AMOUNT_MISMATCH'
+            : payload.reasonCode === 'NO_SHOW_OR_FLED'
+              ? 'NO_SHOW'
+              : 'SUSPICIOUS_BEHAVIOR',
+      description: payload.description,
+      status: 'OPEN',
+    });
+
+    await applySuspiciousFlagAndAutoSuspend({
+      targetUserId: counterpartyId,
+      actorId: userId,
+      auditAction: `IN_ROOM_FRAUD_FREEZE_${payload.reasonCode}`,
+      targetType: 'ExchangeRecord',
+      targetId: record._id.toString(),
+      metadata: {
+        reasonCode: payload.reasonCode,
+        receivedAmount: payload.receivedAmount,
+        shortfallAmount,
+        complaintCode: escalated.complaint.complaintCode,
+      },
+      ipAddress: req.ip,
+      incrementDisputedCount: true,
+    });
+
+    emitToUser(counterpartyId.toString(), 'exchange:disputed', {
+      matchId,
+      exchangeCode: record.exchangeCode,
+      complaintCode: escalated.complaint.complaintCode,
+    });
+
+    await createAndDispatchNotification({
+      userId: counterpartyId,
+      type: 'DISPUTE_OPENED',
+      title: `Exchange Frozen (${escalated.complaint.complaintCode})`,
+      body: `Exchange ${record.exchangeCode} was frozen due to a fraud report (${payload.reasonCode}).`,
+      data: { matchId },
+    });
+  }
+
+  emitToMatchRoom(matchId, 'exchange:completion_updated', {
+    matchId,
+    completionStatus: 'DISPUTED',
+    reason: payload.reasonCode,
+    complaintCode: escalated.complaint.complaintCode,
+  });
+
+  await Message.create({
+    matchId: record.matchId,
+    senderId: userId,
+    messageType: 'SYSTEM',
+    message: `FRAUD FREEZE (${escalated.complaint.complaintCode}): ${payload.reasonCode}. Exchange locked & counterparty blocked.`,
+    readBy: [],
+  });
+
+  await recordAuditLog({
+    actorId: userId,
+    action: 'EXCHANGE_FRAUD_FROZEN',
+    targetType: 'ExchangeRecord',
+    targetId: record._id.toString(),
+    metadata: {
+      reasonCode: payload.reasonCode,
+      complaintCode: escalated.complaint.complaintCode,
+      shortfallAmount,
+    },
+    ipAddress: req.ip,
+  });
+
+  res.status(201).json({
+    success: true,
+    data: {
+      exchangeRecord: record,
+      blockedPeer: Boolean(counterpartyId),
+      complaint: {
+        id: escalated.complaint._id.toString(),
+        complaintCode: escalated.complaint.complaintCode,
+        pdfUrl: escalated.pdfUrl,
+        cyberPortalUrl: escalated.cyberPortalUrl,
+        helpline: escalated.helpline,
+      },
+      message: `Exchange frozen, ${counterpartyUser?.name || 'peer'} blocked, and Cyber-Cell Dossier ${escalated.complaint.complaintCode} generated.`,
     },
   });
 }

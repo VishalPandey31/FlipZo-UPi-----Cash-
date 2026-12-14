@@ -1,0 +1,35 @@
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+
+/**
+ * Resolves FlipZo Backend Base URL automatically:
+ * 1. EXPO_PUBLIC_API_URL when deployed to HTTPS production
+ * 2. Local LAN host IP detected by Expo Go / Metro during dev
+ * 3. Android Emulator loopback fallback (10.0.2.2) or localhost
+ */
+export function resolveServerOrigin(): string {
+  const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
+  if (configured) {
+    return configured.replace(/\/api\/?$/, '').replace(/\/$/, '');
+  }
+
+  const hostUri =
+    Constants.expoConfig?.hostUri ||
+    (Constants as unknown as { manifest2?: { extra?: { expoClient?: { hostUri?: string } } } })
+      .manifest2?.extra?.expoClient?.hostUri;
+
+  if (hostUri) {
+    const host = hostUri.split(':')[0];
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      return `http://${host}:5000`;
+    }
+  }
+
+  if (Platform.OS === 'android') {
+    return 'http://10.0.2.2:5000';
+  }
+  return 'http://localhost:5000';
+}
+
+export const SERVER_ORIGIN = resolveServerOrigin();
+export const API_BASE_URL = `${SERVER_ORIGIN}/api`;

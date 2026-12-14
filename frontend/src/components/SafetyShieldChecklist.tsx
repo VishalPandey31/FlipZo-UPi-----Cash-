@@ -6,6 +6,7 @@ interface PreHandoverSafetyChecklistProps {
   agreedAmount: number;
   direction: string;
   onReadyChange: (ready: boolean) => void;
+  onNameMismatchCancel?: () => void;
 }
 
 export function PreHandoverSafetyChecklist({
@@ -13,15 +14,20 @@ export function PreHandoverSafetyChecklist({
   agreedAmount,
   direction,
   onReadyChange,
+  onNameMismatchCancel,
 }: PreHandoverSafetyChecklistProps) {
   const [checks, setChecks] = useState({
     publicSpot: false,
+    bankNameMatched: false,
     bankCreditConfirmed: false,
     notesVerified: false,
   });
 
   const allChecked =
-    checks.publicSpot && checks.bankCreditConfirmed && checks.notesVerified;
+    checks.publicSpot &&
+    checks.bankNameMatched &&
+    checks.bankCreditConfirmed &&
+    checks.notesVerified;
 
   useEffect(() => {
     onReadyChange(allChecked);
@@ -36,6 +42,11 @@ export function PreHandoverSafetyChecklist({
       key: 'publicSpot',
       title: 'Verified Public Meetup Spot (CCTV)',
       detail: 'Exchanging in a crowded mall, bank ATM lobby, or metro gate — not a secluded spot.',
+    },
+    {
+      key: 'bankNameMatched',
+      title: `UPI / Bank Name Matches "${counterpartyName}"`,
+      detail: `Check GPay / PhonePe / Paytm screen: receiver or sender banking name matches ${counterpartyName}. Never pay a 3rd-party or friend QR.`,
     },
     {
       key: 'bankCreditConfirmed',
@@ -71,7 +82,7 @@ export function PreHandoverSafetyChecklist({
               : 'bg-amber-100 text-amber-800'
           }`}
         >
-          {Object.values(checks).filter(Boolean).length}/3 Checked
+          {Object.values(checks).filter(Boolean).length}/4 Checked
         </span>
       </div>
 
@@ -106,8 +117,17 @@ export function PreHandoverSafetyChecklist({
       {!allChecked && (
         <p className="mt-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          Tick all 3 safety checks above to unlock Final Confirmation.
+          Tick all 4 safety checks above to unlock Final Confirmation.
         </p>
+      )}
+      {onNameMismatchCancel && (
+        <button
+          type="button"
+          onClick={onNameMismatchCancel}
+          className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+        >
+          Banking Name Match Nahi Hua? Cancel Exchange
+        </button>
       )}
     </div>
   );

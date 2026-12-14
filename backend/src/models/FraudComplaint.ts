@@ -9,6 +9,9 @@ export interface IFraudComplaint extends Document {
   exchangeRecordId?: Types.ObjectId;
   matchId?: Types.ObjectId;
   disputedAmount?: number;
+  receivedAmount?: number;
+  shortfallAmount?: number;
+  reasonCode?: string;
   utrCounterProof?: string;
   resolutionDecision: 'PENDING_REVIEW' | 'CONFIRM_SCAM_BAN' | 'FALSE_CLAIM_REJECTED';
   adminNotes?: string;
@@ -28,6 +31,8 @@ export interface IFraudComplaint extends Document {
     meetupArea?: string;
     meetupCoordinates?: [number, number];
     faceCheckCaptured?: boolean;
+    proofPhotosCapturedCount?: number;
+    fraudEvidenceCaptured?: boolean;
   };
   ownerAlertEmail?: string;
   ownerAlertPhone?: string;
@@ -47,6 +52,9 @@ const fraudComplaintSchema = new Schema<IFraudComplaint>(
     exchangeRecordId: { type: Schema.Types.ObjectId, ref: 'ExchangeRecord' },
     matchId: { type: Schema.Types.ObjectId, ref: 'Match' },
     disputedAmount: { type: Number },
+    receivedAmount: { type: Number },
+    shortfallAmount: { type: Number },
+    reasonCode: { type: String, maxlength: 60 },
     utrCounterProof: { type: String },
     resolutionDecision: {
       type: String,
@@ -70,6 +78,8 @@ const fraudComplaintSchema = new Schema<IFraudComplaint>(
       meetupArea: { type: String },
       meetupCoordinates: { type: [Number] },
       faceCheckCaptured: { type: Boolean, default: false },
+      proofPhotosCapturedCount: { type: Number, default: 0 },
+      fraudEvidenceCaptured: { type: Boolean, default: false },
     },
     ownerAlertEmail: { type: String },
     ownerAlertPhone: { type: String },
