@@ -8,6 +8,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppUpdateModal } from './src/components/AppUpdateModal';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { SocketProvider } from './src/context/SocketContext';
@@ -190,6 +191,7 @@ export default function App() {
           <NavigationContainer ref={navigationRef}>
             <StatusBar style="dark" />
             <RootNavigator />
+            <AppUpdateModal />
           </NavigationContainer>
         </SocketProvider>
       </AuthProvider>

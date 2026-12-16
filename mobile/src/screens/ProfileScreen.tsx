@@ -13,6 +13,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { triggerManualUpdateCheck } from '../components/AppUpdateModal';
+import { CURRENT_APP_VERSION } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
@@ -226,6 +228,12 @@ export function ProfileScreen({
           )}
         </View>
 
+        <Pressable onPress={() => triggerManualUpdateCheck()} style={styles.updateRow}>
+          <Ionicons name="cloud-download-outline" size={18} color={Colors.primary} />
+          <Text style={styles.menuLabel}>Check for App Updates (v{CURRENT_APP_VERSION})</Text>
+          <Ionicons name="refresh" size={16} color={Colors.primary} />
+        </Pressable>
+
         <Pressable onPress={logout} style={styles.logoutBtn}>
           <Ionicons name="log-out-outline" size={18} color={Colors.danger} />
           <Text style={styles.logoutText}>Sign Out</Text>
@@ -324,6 +332,17 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderWidth: 1,
     borderColor: Colors.dangerBorder,
+  },
+  updateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFF',
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
   logoutText: { fontSize: 14, fontWeight: '800', color: Colors.danger },
 });

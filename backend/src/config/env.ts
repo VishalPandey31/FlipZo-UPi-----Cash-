@@ -96,6 +96,21 @@ const envSchema = z.object({
   GOOGLE_MAPS_API_KEY: z.string().optional().default(''),
   OWNER_ALERT_EMAIL: z.string().optional().default(''),
   OWNER_ALERT_PHONE: z.string().optional().default(''),
+  APP_LATEST_VERSION: z.string().optional().default('1.3.0'),
+  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(4),
+  APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(4),
+  APP_FORCE_UPDATE: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  APP_APK_URL: z
+    .string()
+    .optional()
+    .default('https://expo.dev/artifacts/eas/OWeASkAajub7ePNt6Q1XITeUHGjtswpr5BlYuXkueFw.apk'),
+  APP_RELEASE_NOTES: z
+    .string()
+    .optional()
+    .default('In-app instant OTA updates, 5-step request flow, Safety First & Legal pages.'),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -64,6 +64,19 @@ export function createApp() {
   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
   app.use('/api/health', healthRoutes);
+  app.get('/api/app-version', (_req, res) => {
+    res.json({
+      success: true,
+      data: {
+        latestVersion: env.APP_LATEST_VERSION,
+        latestBuildCode: env.APP_LATEST_BUILD_CODE,
+        minSupportedBuildCode: env.APP_MIN_SUPPORTED_BUILD_CODE,
+        forceUpdate: Boolean(env.APP_FORCE_UPDATE),
+        apkUrl: env.APP_APK_URL,
+        releaseNotes: env.APP_RELEASE_NOTES,
+      },
+    });
+  });
   app.use('/api', generalApiLimiter);
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);

@@ -34,3 +34,5 @@ export function resolveServerOrigin(): string {
 export const SERVER_ORIGIN = resolveServerOrigin();
 export const API_BASE_URL = `${SERVER_ORIGIN}/api`;
 export const MAPBOX_PUBLIC_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_TOKEN?.trim() || '';
+export const CURRENT_APP_VERSION = Constants.expoConfig?.version || '1.3.0';
+export const CURRENT_BUILD_CODE = Constants.expoConfig?.android?.versionCode ?? 4;
