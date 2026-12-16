@@ -26,9 +26,12 @@ export function isStrictKycGateActive(): boolean {
 
 export function getIntegrationStatus(): IntegrationStatus {
   const isTestEnv = env.NODE_ENV === 'test';
+  const emailWebhookConfigured = !isTestEnv && Boolean(env.EMAIL_WEBHOOK_URL);
+  const brevoConfigured = !isTestEnv && Boolean(env.BREVO_API_KEY);
   const resendConfigured = !isTestEnv && Boolean(env.RESEND_API_KEY);
   const smtpConfigured = !isTestEnv && Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
-  const emailConfigured = resendConfigured || smtpConfigured;
+  const emailConfigured =
+    emailWebhookConfigured || brevoConfigured || resendConfigured || smtpConfigured;
 
   const twilioConfigured =
     !isTestEnv &&
@@ -65,7 +68,15 @@ export function getIntegrationStatus(): IntegrationStatus {
   return {
     email: {
       configured: emailConfigured,
-      provider: resendConfigured ? 'resend' : smtpConfigured ? 'smtp' : 'dev-log',
+      provider: emailWebhookConfigured
+        ? 'email-webhook'
+        : brevoConfigured
+          ? 'brevo'
+          : resendConfigured
+            ? 'resend'
+            : smtpConfigured
+              ? 'smtp'
+              : 'dev-log',
     },
     smsOtp: {
       configured: smsConfigured,
@@ -108,7 +119,7 @@ export async function sendEmail(params: {
   html: string;
   text: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
-}): Promise<{ delivered: boolean; mode: 'resend' | 'smtp' | 'dev-log' }> {
+}): Promise<{ delivered: boolean; mode: 'email-webhook' | 'brevo' | 'resend' | 'smtp' | 'dev-log' }> {
   const status = getIntegrationStatus();
   if (!status.email.configured) {
     logger.info('[EmailAdapter:dev-log]', {
@@ -120,6 +131,95 @@ export async function sendEmail(params: {
     return { delivered: false, mode: 'dev-log' };
   }
 
+  // 1. HTTPS Google Apps Script / Custom Email Webhook (works reliably on Render Free Tier — port 443)
+  if (env.EMAIL_WEBHOOK_URL) {
+    try {
+      const resp = await fetch(env.EMAIL_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'follow',
+        body: JSON.stringify({
+          secret: env.EMAIL_WEBHOOK_SECRET || undefined,
+          from: env.EMAIL_FROM,
+          to: params.to,
+          subject: params.subject,
+          text: params.text,
+          html: params.html,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const raw = await resp.text().catch(() => '');
+      if (!resp.ok) {
+        throw new AppError(
+          `Email webhook failed (${resp.status}). Check EMAIL_WEBHOOK_URL on server.`,
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
+      }
+      try {
+        const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
+        if (parsed.ok === false) {
+          throw new AppError(
+            parsed.error || 'Email webhook rejected the request.',
+            502,
+            'EMAIL_DELIVERY_FAILED'
+          );
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof AppError) throw parseErr;
+      }
+      return { delivered: true, mode: 'email-webhook' };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        'Email webhook timed out or failed. Verify EMAIL_WEBHOOK_URL deployment.',
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+  }
+
+  // 2. Brevo HTTP REST API (300 free emails/day over HTTPS port 443; single Gmail sender supported)
+  if (env.BREVO_API_KEY) {
+    const fromMatch = env.EMAIL_FROM.match(/^(.*?)<([^>]+)>$/);
+    const senderName = fromMatch ? fromMatch[1].trim() || 'FlipZo Security' : 'FlipZo Security';
+    const senderEmail = fromMatch ? fromMatch[2].trim() : env.EMAIL_FROM.trim();
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': env.BREVO_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: params.to }],
+        subject: params.subject,
+        htmlContent: params.html,
+        textContent: params.text,
+        ...(params.attachments?.length
+          ? {
+              attachment: params.attachments.map((att) => ({
+                name: att.filename,
+                content: att.content.toString('base64'),
+              })),
+            }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new AppError(
+        `Brevo email delivery failed (${resp.status}): ${errBody.slice(0, 160)}`,
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+    return { delivered: true, mode: 'brevo' };
+  }
+
+  // 3. Resend HTTPS REST API
   if (env.RESEND_API_KEY) {
     const resp = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -142,32 +242,51 @@ export async function sendEmail(params: {
             }
           : {}),
       }),
+      signal: AbortSignal.timeout(12000),
     });
     if (!resp.ok) {
       const errBody = await resp.text().catch(() => '');
-      throw new Error(`Resend email delivery failed (${resp.status}): ${errBody.slice(0, 180)}`);
+      throw new AppError(
+        `Resend email delivery failed (${resp.status}): ${errBody.slice(0, 160)}`,
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
     }
     return { delivered: true, mode: 'resend' };
   }
 
+  // 4. SMTP fallback (fails fast in 8s if hosting blocks outbound port 587/465)
   const transporter = nodemailer.createTransport({
     host: env.SMTP_HOST,
     port: env.SMTP_PORT,
     secure: env.SMTP_SECURE,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: env.SMTP_USER,
       pass: env.SMTP_PASS,
     },
   });
 
-  await transporter.sendMail({
-    from: env.EMAIL_FROM,
-    to: params.to,
-    subject: params.subject,
-    text: params.text,
-    html: params.html,
-    ...(params.attachments ? { attachments: params.attachments } : {}),
-  });
+  try {
+    await transporter.sendMail({
+      from: env.EMAIL_FROM,
+      to: params.to,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+      ...(params.attachments ? { attachments: params.attachments } : {}),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'SMTP error';
+    logger.error('[EmailAdapter:smtp-failed]', { to: params.to, msg });
+    throw new AppError(
+      'Gmail SMTP timed out (outbound port 587 is blocked on free hosting). Set EMAIL_WEBHOOK_URL or BREVO_API_KEY in server env.',
+      502,
+      'EMAIL_DELIVERY_FAILED'
+    );
+  }
 
   return { delivered: true, mode: 'smtp' };
 }

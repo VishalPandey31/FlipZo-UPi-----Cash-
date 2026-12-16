@@ -62,6 +62,13 @@ const envSchema = z.object({
   MSG91_TEMPLATE_ID: z.string().optional().default(''),
   MSG91_SENDER_ID: z.string().optional().default('FLIPZO'),
   RESEND_API_KEY: z.string().optional().default(''),
+  BREVO_API_KEY: z.string().optional().default(''),
+  EMAIL_WEBHOOK_URL: z.string().optional().default(''),
+  EMAIL_WEBHOOK_SECRET: z.string().optional().default(''),
+  OTP_ONLY_USER_LOGIN: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   DATA_ENCRYPTION_KEY: z.string().optional().default(''),
   CASHFREE_CLIENT_ID: z.string().optional().default(''),
   CASHFREE_CLIENT_SECRET: z.string().optional().default(''),

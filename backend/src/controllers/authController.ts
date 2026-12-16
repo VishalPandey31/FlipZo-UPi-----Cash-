@@ -72,14 +72,16 @@ export const sendLoginOtpSchema = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number'),
+    .transform((v) => v.replace(/[\s()-]/g, ''))
+    .pipe(z.string().regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number')),
 });
 
 export const verifyLoginOtpSchema = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid mobile number'),
+    .transform((v) => v.replace(/[\s()-]/g, ''))
+    .pipe(z.string().regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid mobile number')),
   otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP'),
   name: z.string().trim().min(2).max(80).optional(),
 });
@@ -95,7 +97,8 @@ export const verifyEmailOtpSchema = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number')
+    .transform((v) => v.replace(/[\s()-]/g, ''))
+    .pipe(z.string().regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number'))
     .optional(),
 });
 
@@ -261,6 +264,14 @@ export async function login(req: Request, res: Response): Promise<void> {
       ipAddress: req.ip,
     });
     throw new AppError('Invalid credentials.', 401, 'INVALID_CREDENTIALS');
+  }
+
+  if (env.OTP_ONLY_USER_LOGIN && env.NODE_ENV !== 'test' && user.role !== 'ADMIN') {
+    throw new AppError(
+      'FlipZo accounts use OTP-only login. Please sign in with Gmail OTP or Mobile OTP.',
+      403,
+      'OTP_ONLY_LOGIN_REQUIRED'
+    );
   }
 
   if (user.accountStatus !== 'ACTIVE') {
@@ -640,7 +651,15 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
       isAvailable: true,
     });
   } else {
-    if (user.accountStatus !== 'ACTIVE') {
+    if (env.OTP_ONLY_USER_LOGIN && env.NODE_ENV !== 'test' && user.role !== 'ADMIN') {
+    throw new AppError(
+      'FlipZo accounts use OTP-only login. Please sign in with Gmail OTP or Mobile OTP.',
+      403,
+      'OTP_ONLY_LOGIN_REQUIRED'
+    );
+  }
+
+  if (user.accountStatus !== 'ACTIVE') {
       throw new AppError(
         `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
         403,
@@ -767,7 +786,9 @@ export async function verifyEmailLoginOtp(req: Request, res: Response): Promise<
     const phoneConflict = await User.findOne({ phone: normalizedPhone });
     if (phoneConflict) {
       throw new AppError(
-        'An account with this mobile number already exists. Sign in with that account first.',
+        phoneConflict.email
+          ? 'This mobile number is already linked to another Gmail account. Sign in with that Gmail first.'
+          : 'This mobile number already has a Phone-OTP FlipZo account. Sign in using Phone OTP.',
         409,
         'DUPLICATE_ACCOUNT'
       );
@@ -790,7 +811,15 @@ export async function verifyEmailLoginOtp(req: Request, res: Response): Promise<
       isAvailable: true,
     });
   } else {
-    if (user.accountStatus !== 'ACTIVE') {
+    if (env.OTP_ONLY_USER_LOGIN && env.NODE_ENV !== 'test' && user.role !== 'ADMIN') {
+    throw new AppError(
+      'FlipZo accounts use OTP-only login. Please sign in with Gmail OTP or Mobile OTP.',
+      403,
+      'OTP_ONLY_LOGIN_REQUIRED'
+    );
+  }
+
+  if (user.accountStatus !== 'ACTIVE') {
       throw new AppError(
         `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
         403,

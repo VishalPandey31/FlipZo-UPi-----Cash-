@@ -2189,7 +2189,7 @@ describe('CashConnect Backend Integration Tests', () => {
         email,
         otp: devOtp1,
         name: 'Kiran Verma',
-        phone: '9876543920',
+        phone: '98765 43920',
       });
     expect(completeSignupRes.status).toBe(200);
     expect(completeSignupRes.body.data.accessToken).toBeTruthy();

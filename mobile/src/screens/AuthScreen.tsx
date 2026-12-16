@@ -62,7 +62,11 @@ export function AuthScreen() {
 
   const handleSendEmailOtp = async () => {
     const cleanEmail = emailInput.trim().toLowerCase();
-    if (!cleanEmail || busy || emailCooldown > 0) return;
+    if (busy || emailCooldown > 0) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErr('Enter a valid Gmail / email address (e.g. yourname@gmail.com).');
+      return;
+    }
     setErr('');
     setNotice('');
     setBusy(true);
@@ -83,16 +87,33 @@ export function AuthScreen() {
 
   const handleVerifyEmailOtp = async () => {
     if (busy) return;
+    const cleanEmail = emailInput.trim().toLowerCase();
+    const cleanOtp = emailOtp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setErr('Enter the 6-digit OTP sent to your Gmail.');
+      return;
+    }
+    if (isNewEmailUser) {
+      if (emailName.trim().length < 2) {
+        setErr('Enter your full name (as on Aadhaar) to create your FlipZo account.');
+        return;
+      }
+      const digits = emailPhone.replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) {
+        setErr('Enter a valid 10-digit mobile number (+91).');
+        return;
+      }
+    }
     setErr('');
     setBusy(true);
     try {
       await verifyEmailOtpLogin({
-        email: emailInput.trim().toLowerCase(),
-        otp: emailOtp.trim(),
+        email: cleanEmail,
+        otp: cleanOtp,
         ...(isNewEmailUser
           ? {
               name: emailName.trim(),
-              phone: emailPhone.trim(),
+              phone: emailPhone.replace(/[^\d+]/g, ''),
             }
           : {}),
       });
@@ -176,7 +197,7 @@ export function AuthScreen() {
           <View style={styles.card}>
             <Text style={styles.heading}>Welcome to FlipZo</Text>
             <Text style={styles.subheading}>
-              Hyperlocal peer-to-peer Cash ↔ UPI matchmaking with live safety checks.
+              Passwordless OTP Signup &amp; Login — enter your Gmail to receive a 6-digit OTP.
             </Text>
 
             <View style={styles.tabRow}>
@@ -217,7 +238,16 @@ export function AuthScreen() {
                 <Text style={styles.label}>Gmail / Email Address</Text>
                 <TextInput
                   value={emailInput}
-                  onChangeText={setEmailInput}
+                  onChangeText={(txt) => {
+                    setEmailInput(txt);
+                    if (emailOtpSent) {
+                      setEmailOtpSent(false);
+                      setEmailOtp('');
+                      setEmailDevOtpHint('');
+                    }
+                    setErr('');
+                    setNotice('');
+                  }}
                   autoCapitalize="none"
                   keyboardType="email-address"
                   placeholder="yourname@gmail.com"
@@ -290,6 +320,20 @@ export function AuthScreen() {
                           : 'Resend OTP'}
                       </Text>
                     </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        setEmailOtpSent(false);
+                        setEmailOtp('');
+                        setEmailCooldown(0);
+                        setNotice('');
+                        setErr('');
+                      }}
+                      style={{ alignItems: 'center', paddingVertical: 4 }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.primary }}>
+                        Change Gmail Address
+                      </Text>
+                    </Pressable>
                   </View>
                 )}
               </View>
@@ -300,7 +344,16 @@ export function AuthScreen() {
                 <Text style={styles.label}>Mobile Number (+91)</Text>
                 <TextInput
                   value={phone}
-                  onChangeText={setPhone}
+                  onChangeText={(txt) => {
+                    setPhone(txt);
+                    if (otpSent) {
+                      setOtpSent(false);
+                      setOtp('');
+                      setDevOtpHint('');
+                    }
+                    setErr('');
+                    setNotice('');
+                  }}
                   keyboardType="phone-pad"
                   placeholder="Enter 10-digit mobile number"
                   style={styles.input}
@@ -369,7 +422,12 @@ export function AuthScreen() {
 
             {tab === 'password' && (
               <View style={styles.form}>
-                <Text style={styles.label}>Email or Mobile Number</Text>
+                <View style={styles.noticeBox}>
+                  <Text style={styles.noticeText}>
+                    Admin-only login. Regular FlipZo users sign up &amp; log in using OTP only.
+                  </Text>
+                </View>
+                <Text style={styles.label}>Admin Email or Mobile</Text>
                 <TextInput
                   value={identifier}
                   onChangeText={setIdentifier}
@@ -404,7 +462,7 @@ export function AuthScreen() {
               style={{ marginTop: 14, alignItems: 'center' }}
             >
               <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.textMuted }}>
-                {tab === 'password' ? '← Back to OTP Login' : 'Admin / Password Sign In →'}
+                {tab === 'password' ? '← Back to OTP Login' : 'Admin Console Sign In →'}
               </Text>
             </Pressable>
           </View>
