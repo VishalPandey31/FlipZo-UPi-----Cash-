@@ -80,8 +80,6 @@
         {
           "android": {
             "minSdkVersion": 24,
-            "compileSdkVersion": 36,
-            "targetSdkVersion": 35,
             "buildArchs": ["arm64-v8a", "armeabi-v7a"],
             "usesCleartextTraffic": true
           }
