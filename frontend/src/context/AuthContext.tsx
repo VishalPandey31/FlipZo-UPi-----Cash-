@@ -29,6 +29,12 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login: (identifier: string, password: string) => Promise<OwnUser>;
   loginWithOtp: (payload: { phone: string; otp: string; name?: string }) => Promise<OwnUser>;
+  loginWithEmailOtp?: (payload: {
+    email: string;
+    otp: string;
+    name?: string;
+    phone?: string;
+  }) => Promise<OwnUser>;
   signup: (payload: {
     name: string;
     email: string;
@@ -231,6 +237,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return applySessionPayload(res.data.data);
   };
 
+  const loginWithEmailOtp = async (payload: {
+    email: string;
+    otp: string;
+    name?: string;
+    phone?: string;
+  }): Promise<OwnUser> => {
+    const res = await api.post('/auth/email-otp/verify', payload);
+    return applySessionPayload(res.data.data);
+  };
+
   const signup = async (payload: {
     name: string;
     email: string;
@@ -269,6 +285,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: Boolean(user && token),
         login,
         loginWithOtp,
+        loginWithEmailOtp,
         signup,
         logout,
         refreshUser,

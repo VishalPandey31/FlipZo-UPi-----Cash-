@@ -98,20 +98,17 @@ export function DownloadAppModal({
                   download="FlipZo.apk"
                   target="_blank"
                   rel="noreferrer"
+                  onClick={() => setShowInstructions(true)}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9]"
                 >
                   <Smartphone className="h-4 w-4" />
                   Download Android APK
                 </a>
-                <button
-                  type="button"
-                  onClick={handleInstall}
-                  disabled={installing}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-electric-200 bg-electric-50 px-5 py-3 text-sm font-bold text-electric-700 transition hover:bg-electric-100 disabled:opacity-60"
-                >
-                  <Download className="h-4 w-4" />
-                  {installing ? 'Installing...' : canPromptInstall ? 'Install Instant Web App' : 'Install via Browser'}
-                </button>
+                <p className="rounded-xl bg-amber-50 px-3 py-2 text-left text-[11px] font-medium leading-relaxed text-amber-900">
+                  <strong>Install Issue Fix:</strong> Purana Chrome FlipZo shortcut pehle uninstall karein. Agar Android puche toh{' '}
+                  <strong>Allow from this source</strong> &amp; Play Protect par{' '}
+                  <strong>More details → Install anyway</strong> dabaein.
+                </p>
               </>
             ) : (
               <button
@@ -121,7 +118,7 @@ export function DownloadAppModal({
                 className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#6D28D9] to-[#7C3AED] px-5 py-3.5 text-base font-bold text-white shadow-lg shadow-electric-600/30 transition hover:from-[#5B21B6] hover:to-[#6D28D9] disabled:opacity-60"
               >
                 <Download className="h-4 w-4" />
-                {installing ? 'Installing...' : canPromptInstall ? 'Install App Now' : 'Install FlipZo on Phone'}
+                {installing ? 'Installing...' : canPromptInstall ? 'Install App Now' : 'Install FlipZo on iPhone'}
               </button>
             )}
 
@@ -130,7 +127,7 @@ export function DownloadAppModal({
               onClick={onClose}
               className="w-full rounded-2xl py-2 text-sm font-bold text-electric-700 transition hover:bg-electric-50"
             >
-              Maybe Later
+              Close
             </button>
 
             <button
@@ -141,7 +138,7 @@ export function DownloadAppModal({
               }}
               className="w-full pt-1 text-xs font-semibold text-slate-400 underline-offset-2 hover:text-electric-600 hover:underline"
             >
-              Open Mobile Web App Now →
+              Admin / Desktop Portal Login →
             </button>
           </div>
         )}

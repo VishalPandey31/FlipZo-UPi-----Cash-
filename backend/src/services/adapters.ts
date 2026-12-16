@@ -46,7 +46,14 @@ export function getIntegrationStatus(): IntegrationStatus {
     !isTestEnv &&
     env.OTP_PROVIDER === 'webhook' &&
     Boolean(env.SMS_WEBHOOK_URL);
-  const smsConfigured = twilioConfigured || msg91Configured || webhookConfigured;
+  const whatsappConfigured =
+    !isTestEnv &&
+    Boolean(env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID);
+  const smsConfigured =
+    twilioConfigured ||
+    msg91Configured ||
+    webhookConfigured ||
+    (env.OTP_PROVIDER === 'whatsapp' && whatsappConfigured);
 
   const pushConfigured = Boolean(env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL);
   const cloudinaryConfigured = Boolean(
@@ -62,13 +69,16 @@ export function getIntegrationStatus(): IntegrationStatus {
     },
     smsOtp: {
       configured: smsConfigured,
-      provider: webhookConfigured
-        ? 'webhook'
-        : msg91Configured
-          ? 'msg91'
-          : twilioConfigured
-            ? 'twilio'
-            : 'dev-log',
+      provider:
+        env.OTP_PROVIDER === 'whatsapp' && whatsappConfigured
+          ? 'whatsapp'
+          : webhookConfigured
+            ? 'webhook'
+            : msg91Configured
+              ? 'msg91'
+              : twilioConfigured
+                ? 'twilio'
+                : 'dev-log',
     },
     pushNotifications: {
       configured: pushConfigured,
@@ -238,8 +248,11 @@ export async function verifySmsOtpWithProvider(
   phone: string,
   code: string
 ): Promise<'approved' | 'rejected' | 'not-applicable'> {
-  const sentViaWebhook = await cache.get(`otp:via-webhook:${phone}`);
-  if (sentViaWebhook) {
+  const [sentViaWebhook, sentViaWhatsapp] = await Promise.all([
+    cache.get(`otp:via-webhook:${phone}`),
+    cache.get(`otp:via-whatsapp:${phone}`),
+  ]);
+  if (sentViaWebhook || sentViaWhatsapp) {
     return 'not-applicable';
   }
 
@@ -336,6 +349,67 @@ async function sendWebhookSms(
   return { delivered: true, mode: 'webhook' };
 }
 
+async function sendWhatsAppOtp(
+  phone: string,
+  otp: string
+): Promise<{ delivered: boolean; mode: 'whatsapp' }> {
+  const token = env.WHATSAPP_ACCESS_TOKEN.trim();
+  const phoneNumberId = env.WHATSAPP_PHONE_NUMBER_ID.trim();
+  if (!token || !phoneNumberId) {
+    throw new AppError('WhatsApp Cloud API is not configured.', 500, 'WHATSAPP_NOT_CONFIGURED');
+  }
+
+  const digits = phone.replace(/\D/g, '');
+  const to = digits.length === 10 ? `91${digits}` : digits;
+
+  const resp = await fetch(
+    `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'template',
+        template: {
+          name: env.WHATSAPP_OTP_TEMPLATE_NAME || 'flipzo_otp',
+          language: { code: env.WHATSAPP_OTP_LANGUAGE || 'en_US' },
+          components: [
+            {
+              type: 'body',
+              parameters: [{ type: 'text', text: otp }],
+            },
+            {
+              type: 'button',
+              sub_type: 'url',
+              index: '0',
+              parameters: [{ type: 'text', text: otp }],
+            },
+          ],
+        },
+      }),
+    }
+  );
+
+  if (!resp.ok) {
+    const errJson = (await resp.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
+    throw new AppError(
+      errJson.error?.message || `WhatsApp OTP failed with status ${resp.status}`,
+      502,
+      'WHATSAPP_OTP_ERROR'
+    );
+  }
+
+  await cache.set(`otp:via-whatsapp:${phone}`, '1', 600);
+  return { delivered: true, mode: 'whatsapp' };
+}
+
 async function sendMsg91Otp(phone: string, otp: string): Promise<{ delivered: boolean; mode: 'msg91' }> {
   const cleanDigits = phone.replace(/\D/g, '');
   const mobile = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
@@ -363,8 +437,17 @@ async function sendMsg91Otp(phone: string, otp: string): Promise<{ delivered: bo
 export async function sendSmsOtp(
   phone: string,
   otp: string
-): Promise<{ delivered: boolean; mode: 'msg91' | 'twilio' | 'webhook' | 'dev-log' }> {
+): Promise<{ delivered: boolean; mode: 'msg91' | 'twilio' | 'webhook' | 'whatsapp' | 'dev-log' }> {
   const message = `Your FlipZo verification code is ${otp}. Valid for 10 minutes. Never share this code.`;
+
+  if (
+    env.OTP_PROVIDER === 'whatsapp' &&
+    env.WHATSAPP_ACCESS_TOKEN &&
+    env.WHATSAPP_PHONE_NUMBER_ID &&
+    env.NODE_ENV !== 'test'
+  ) {
+    return sendWhatsAppOtp(phone, otp);
+  }
 
   if (env.OTP_PROVIDER === 'webhook' && env.SMS_WEBHOOK_URL && env.NODE_ENV !== 'test') {
     return sendWebhookSms(phone, message, otp);
@@ -377,11 +460,20 @@ export async function sendSmsOtp(
     env.TWILIO_AUTH_TOKEN &&
     env.NODE_ENV !== 'test'
   ) {
-    await cache.del(`otp:via-webhook:${phone}`);
+    await Promise.all([
+      cache.del(`otp:via-webhook:${phone}`),
+      cache.del(`otp:via-whatsapp:${phone}`),
+    ]);
     try {
       return await sendTwilioVerifyOtp(phone);
     } catch (err) {
-      // If Twilio trial blocks an unverified unknown number and a SIM webhook is configured, fall back seamlessly
+      if (env.WHATSAPP_ACCESS_TOKEN.trim() && env.WHATSAPP_PHONE_NUMBER_ID.trim()) {
+        logger.warn('[SmsAdapter:twilio-fallback-to-whatsapp]', {
+          phoneMasked: `***${phone.slice(-4)}`,
+          reason: err instanceof Error ? err.message : 'Twilio error',
+        });
+        return sendWhatsAppOtp(phone, otp);
+      }
       if (env.SMS_WEBHOOK_URL.trim()) {
         logger.warn('[SmsAdapter:twilio-fallback-to-webhook]', {
           phoneMasked: `***${phone.slice(-4)}`,

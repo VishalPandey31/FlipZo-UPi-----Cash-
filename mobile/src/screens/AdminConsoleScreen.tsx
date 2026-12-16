@@ -1,0 +1,358 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { API_BASE_URL } from '../config/env';
+import { api, getAccessToken, getApiErrorMessage } from '../services/api';
+import { Colors, formatINR } from '../theme/colors';
+
+interface KycSubmission {
+  _id: string;
+  status: string;
+  userId?: { _id?: string; name?: string; phone?: string; email?: string };
+  kycSummary?: {
+    legalName?: string;
+    maskedAadhaar?: string;
+    maskedPan?: string;
+    kycProvider?: string;
+    hasDocumentAsset?: boolean;
+    hasPanAsset?: boolean;
+    hasSelfieAsset?: boolean;
+  };
+  reviewerNotes?: string;
+  createdAt: string;
+}
+
+interface ComplaintItem {
+  id: string;
+  complaintCode: string;
+  reasonCode: string;
+  description: string;
+  status: string;
+  disputedAmount?: number;
+}
+
+export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () => void } }) {
+  const [tab, setTab] = useState<'kyc' | 'complaints'>('kyc');
+  const [overview, setOverview] = useState<{ totalUsers?: number; pendingKyc?: number } | null>(null);
+  const [submissions, setSubmissions] = useState<KycSubmission[]>([]);
+  const [complaints, setComplaints] = useState<ComplaintItem[]>([]);
+  const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [previewUri, setPreviewUri] = useState<{ uri: string; token: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  const loadAdmin = useCallback(async () => {
+    setErr('');
+    try {
+      const [ovRes, kycRes, compRes] = await Promise.all([
+        api.get('/admin/overview'),
+        api.get('/admin/verifications'),
+        api.get('/admin/complaints'),
+      ]);
+      setOverview(ovRes.data?.data?.stats || null);
+      setSubmissions(kycRes.data?.data?.submissions || []);
+      setComplaints(compRes.data?.data?.complaints || []);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAdmin();
+  }, [loadAdmin]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadAdmin();
+    setRefreshing(false);
+  };
+
+  const reviewKyc = async (id: string, status: 'APPROVED' | 'REJECTED') => {
+    if (busyId) return;
+    if (status === 'REJECTED' && rejectReason.trim().length < 5) {
+      setErr('Enter a specific rejection reason (min 5 characters).');
+      return;
+    }
+    setErr('');
+    setMsg('');
+    setBusyId(id);
+    try {
+      await api.patch(`/admin/verifications/${id}`, {
+        status,
+        reviewerNotes:
+          status === 'APPROVED'
+            ? 'Approved via FlipZo Mobile Admin Console.'
+            : rejectReason.trim(),
+      });
+      setRejectTargetId(null);
+      setRejectReason('');
+      setMsg(`KYC ${status.toLowerCase()}.`);
+      await loadAdmin();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openAsset = async (submissionId: string, kind: 'document' | 'pan' | 'selfie') => {
+    const token = await getAccessToken();
+    if (!token) return;
+    setPreviewUri({
+      uri: `${API_BASE_URL}/verification/kyc-asset/${submissionId}/${kind}`,
+      token,
+    });
+  };
+
+  const resolveComplaint = async (
+    complaintId: string,
+    decision: 'CONFIRM_SCAM_BAN' | 'FALSE_CLAIM_REJECTED'
+  ) => {
+    setErr('');
+    try {
+      await api.post(`/admin/complaints/${complaintId}/resolve`, {
+        decision,
+        adminNotes: `Resolved via FlipZo Mobile Admin (${decision})`,
+      });
+      setMsg(`Complaint resolved (${decision}).`);
+      await loadAdmin();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.topBar}>
+        <Pressable onPress={() => navigation.goBack()} style={{ padding: 6 }}>
+          <Ionicons name="arrow-back" size={20} color={Colors.navy} />
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>Admin Verification Console</Text>
+          {overview ? (
+            <Text style={styles.sub}>
+              Users: {overview.totalUsers ?? 0} · Pending KYC: {overview.pendingKyc ?? 0}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <View style={styles.tabRow}>
+        <Pressable
+          onPress={() => setTab('kyc')}
+          style={[styles.tabPill, tab === 'kyc' && styles.tabPillActive]}
+        >
+          <Text style={[styles.tabText, tab === 'kyc' && { color: '#FFF' }]}>
+            KYC Queue ({submissions.filter((s) => s.status === 'PENDING').length})
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setTab('complaints')}
+          style={[styles.tabPill, tab === 'complaints' && styles.tabPillActive]}
+        >
+          <Text style={[styles.tabText, tab === 'complaints' && { color: '#FFF' }]}>
+            Fraud Reports ({complaints.length})
+          </Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
+      >
+        {err ? <Text style={styles.errText}>{err}</Text> : null}
+        {msg ? <Text style={styles.okText}>{msg}</Text> : null}
+
+        {loading ? (
+          <ActivityIndicator size="large" color={Colors.primary} style={{ marginTop: 40 }} />
+        ) : tab === 'kyc' ? (
+          submissions.map((s) => (
+            <View key={s._id} style={styles.card}>
+              <View style={styles.cardHead}>
+                <Text style={styles.cardTitle}>
+                  {s.kycSummary?.legalName || s.userId?.name || 'User'}
+                </Text>
+                <Text style={styles.statusChip}>{s.status}</Text>
+              </View>
+              <Text style={styles.meta}>
+                {s.userId?.phone || ''} · {s.userId?.email || ''}
+              </Text>
+              <Text style={styles.meta}>
+                Aadhaar: {s.kycSummary?.maskedAadhaar || 'N/A'} · PAN: {s.kycSummary?.maskedPan || 'N/A'}
+              </Text>
+
+              <View style={styles.assetRow}>
+                {s.kycSummary?.hasDocumentAsset && (
+                  <Pressable onPress={() => void openAsset(s._id, 'document')} style={styles.assetBtn}>
+                    <Text style={styles.assetBtnText}>Aadhaar Photo</Text>
+                  </Pressable>
+                )}
+                {s.kycSummary?.hasPanAsset && (
+                  <Pressable onPress={() => void openAsset(s._id, 'pan')} style={styles.assetBtn}>
+                    <Text style={styles.assetBtnText}>PAN Photo</Text>
+                  </Pressable>
+                )}
+                {s.kycSummary?.hasSelfieAsset && (
+                  <Pressable onPress={() => void openAsset(s._id, 'selfie')} style={styles.assetBtn}>
+                    <Text style={styles.assetBtnText}>Live Selfie</Text>
+                  </Pressable>
+                )}
+              </View>
+
+              {s.status === 'PENDING' && (
+                <>
+                  {rejectTargetId === s._id && (
+                    <TextInput
+                      value={rejectReason}
+                      onChangeText={setRejectReason}
+                      placeholder="Enter specific reason (e.g. Blurry PAN or name mismatch)"
+                      style={styles.input}
+                    />
+                  )}
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      onPress={() => void reviewKyc(s._id, 'APPROVED')}
+                      disabled={busyId === s._id}
+                      style={styles.approveBtn}
+                    >
+                      <Text style={styles.btnText}>Approve KYC</Text>
+                    </Pressable>
+                    {rejectTargetId === s._id ? (
+                      <Pressable
+                        onPress={() => void reviewKyc(s._id, 'REJECTED')}
+                        disabled={busyId === s._id}
+                        style={styles.rejectBtn}
+                      >
+                        <Text style={styles.btnText}>Confirm Reject</Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        onPress={() => {
+                          setRejectTargetId(s._id);
+                          setRejectReason('');
+                        }}
+                        style={styles.rejectBtn}
+                      >
+                        <Text style={styles.btnText}>Reject</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                </>
+              )}
+            </View>
+          ))
+        ) : complaints.length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.meta}>No active fraud complaints right now.</Text>
+          </View>
+        ) : (
+          complaints.map((c) => (
+            <View key={c.id} style={styles.card}>
+              <View style={styles.cardHead}>
+                <Text style={styles.cardTitle}>
+                  {c.complaintCode} · {c.reasonCode}
+                </Text>
+                <Text style={styles.statusChip}>{c.status}</Text>
+              </View>
+              {c.disputedAmount ? (
+                <Text style={styles.meta}>Disputed Amount: {formatINR(c.disputedAmount)}</Text>
+              ) : null}
+              <Text style={styles.meta}>{c.description}</Text>
+              {c.status !== 'RESOLVED' && (
+                <View style={styles.actionRow}>
+                  <Pressable
+                    onPress={() => void resolveComplaint(c.id, 'CONFIRM_SCAM_BAN')}
+                    style={styles.rejectBtn}
+                  >
+                    <Text style={styles.btnText}>Ban Accused</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void resolveComplaint(c.id, 'FALSE_CLAIM_REJECTED')}
+                    style={styles.approveBtn}
+                  >
+                    <Text style={styles.btnText}>Reject Fake Claim</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
+          ))
+        )}
+      </ScrollView>
+
+      <Modal visible={Boolean(previewUri)} transparent animationType="fade" onRequestClose={() => setPreviewUri(null)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable onPress={() => setPreviewUri(null)} style={styles.modalClose}>
+            <Ionicons name="close-circle" size={34} color="#FFF" />
+          </Pressable>
+          {previewUri && (
+            <Image
+              source={{
+                uri: previewUri.uri,
+                headers: { Authorization: `Bearer ${previewUri.token}` },
+              }}
+              style={styles.previewImg}
+              resizeMode="contain"
+            />
+          )}
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: Colors.bg },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#FFF',
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  title: { fontSize: 16, fontWeight: '900', color: Colors.navy },
+  sub: { fontSize: 11, color: Colors.textMuted },
+  tabRow: { flexDirection: 'row', gap: 8, padding: 12, backgroundColor: '#FFF' },
+  tabPill: { flex: 1, paddingVertical: 9, borderRadius: 12, backgroundColor: '#F1F5F9', alignItems: 'center' },
+  tabPillActive: { backgroundColor: Colors.primary },
+  tabText: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  scroll: { padding: 14, gap: 12, paddingBottom: 32 },
+  errText: { backgroundColor: Colors.dangerBg, color: Colors.danger, padding: 10, borderRadius: 12, fontSize: 12, fontWeight: '700' },
+  okText: { backgroundColor: Colors.successBg, color: Colors.success, padding: 10, borderRadius: 12, fontSize: 12, fontWeight: '700' },
+  card: { backgroundColor: '#FFF', borderRadius: 18, padding: 14, gap: 8, borderWidth: 1, borderColor: Colors.border },
+  cardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  cardTitle: { flex: 1, fontSize: 14, fontWeight: '900', color: Colors.navy },
+  statusChip: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark, backgroundColor: Colors.primaryLight, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99 },
+  meta: { fontSize: 12, color: Colors.textMuted },
+  assetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
+  assetBtn: { backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+  assetBtnText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  input: { borderWidth: 1, borderColor: Colors.border, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12, color: Colors.navy },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  approveBtn: { flex: 1, backgroundColor: '#10B981', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  rejectBtn: { flex: 1, backgroundColor: '#E11D48', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  btnText: { color: '#FFF', fontWeight: '800', fontSize: 12 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.92)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  modalClose: { position: 'absolute', top: 48, right: 20, zIndex: 10 },
+  previewImg: { width: '100%', height: '75%' },
+});

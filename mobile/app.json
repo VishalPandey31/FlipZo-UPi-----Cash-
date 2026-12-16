@@ -4,26 +4,24 @@
     "slug": "flipzo",
     "owner": "vishalpandey31",
     "scheme": "flipzo",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "backgroundColor": "#6D28D9",
-      "resizeMode": "contain"
-    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.flipzo.mobile",
+      "buildNumber": "2",
       "infoPlist": {
         "NSCameraUsageDescription": "FlipZo uses your camera for live Aadhaar/PAN capture, active selfie liveness, and meetup face verification.",
         "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence.",
-        "NSFaceIDUsageDescription": "FlipZo uses Face ID to confirm mutual cash/UPI handover securely."
+        "NSFaceIDUsageDescription": "FlipZo uses Face ID to confirm mutual cash/UPI handover securely.",
+        "NSPhotoLibraryUsageDescription": "FlipZo lets you select Aadhaar, PAN, or UPI receipt screenshots when verifying your account or exchange."
       }
     },
     "android": {
       "package": "app.flipzo.mobile",
+      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#6D28D9",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -31,21 +29,27 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "permissions": [
-        "CAMERA",
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "VIBRATE",
-        "USE_BIOMETRIC",
-        "USE_FINGERPRINT",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO",
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.VIBRATE",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
       ],
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
       "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "backgroundColor": "#6D28D9",
+          "imageWidth": 200
+        }
+      ],
       [
         "expo-camera",
         {
@@ -53,9 +57,34 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow FlipZo to upload Aadhaar, PAN, or UPI payment screenshots."
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow FlipZo to confirm your cash/UPI exchange securely using Biometric authentication."
+        }
+      ],
+      [
         "expo-location",
         {
           "locationWhenInUsePermission": "Allow FlipZo to use your GPS location to find nearby peers and verify safe meetups."
+        }
+      ],
+      "expo-font",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 24,
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
+            "buildArchs": ["arm64-v8a", "armeabi-v7a"],
+            "usesCleartextTraffic": true
+          }
         }
       ]
     ],

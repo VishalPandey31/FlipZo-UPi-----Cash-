@@ -1,4 +1,5 @@
 import { Request, Response, Router } from 'express';
+import { env } from '../config/env.js';
 import { authenticate } from '../middleware/auth.js';
 import {
   getApproxLocationFromIp,
@@ -12,6 +13,18 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 const router = Router();
 
 router.use(authenticate);
+
+router.get(
+  '/tile-config',
+  (_req: Request, res: Response) => {
+    res.json({
+      success: true,
+      data: {
+        mapboxToken: env.MAPBOX_TOKEN || '',
+      },
+    });
+  }
+);
 
 router.get(
   '/search',

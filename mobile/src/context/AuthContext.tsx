@@ -24,6 +24,13 @@ interface AuthContextValue {
   closeKycPrompt: () => void;
   sendPhoneOtp: (phone: string) => Promise<{ isNewUser: boolean; message: string; devOtp?: string }>;
   verifyPhoneOtpLogin: (payload: { phone: string; otp: string; name?: string }) => Promise<OwnUser>;
+  sendEmailOtp: (email: string) => Promise<{ isNewUser: boolean; message: string; devOtp?: string }>;
+  verifyEmailOtpLogin: (payload: {
+    email: string;
+    otp: string;
+    name?: string;
+    phone?: string;
+  }) => Promise<OwnUser>;
   loginWithPassword: (identifier: string, password: string) => Promise<OwnUser>;
   signupWithPassword: (payload: {
     name: string;
@@ -135,6 +142,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return applySignedInSession(res.data.data);
   };
 
+  const sendEmailOtp = async (email: string) => {
+    const res = await api.post('/auth/email-otp/send', { email });
+    return res.data.data as { isNewUser: boolean; message: string; devOtp?: string };
+  };
+
+  const verifyEmailOtpLogin = async (payload: {
+    email: string;
+    otp: string;
+    name?: string;
+    phone?: string;
+  }) => {
+    const res = await api.post('/auth/email-otp/verify', payload);
+    return applySignedInSession(res.data.data);
+  };
+
   const loginWithPassword = async (identifier: string, password: string) => {
     const res = await api.post('/auth/login', { identifier, password });
     return applySignedInSession(res.data.data);
@@ -181,6 +203,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       closeKycPrompt: () => setKycPromptVisible(false),
       sendPhoneOtp,
       verifyPhoneOtpLogin,
+      sendEmailOtp,
+      verifyEmailOtpLogin,
       loginWithPassword,
       signupWithPassword,
       refreshUser,

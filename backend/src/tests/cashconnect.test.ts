@@ -2161,4 +2161,56 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(replayProofRes.status).toBe(409);
     expect(replayProofRes.body.error.code).toBe('DUPLICATE_PROOF_IMAGE');
   });
+
+  it('20. Passwordless Gmail/Email OTP supports new user signup and subsequent OTP-only login with persistent mobile session', async () => {
+    const email = 'gmaillogin20@gmail.com';
+
+    // 1. Send OTP to new Gmail user
+    const sendSignupRes = await request(app)
+      .post('/api/auth/email-otp/send')
+      .send({ email });
+    expect(sendSignupRes.status).toBe(200);
+    expect(sendSignupRes.body.data.isNewUser).toBe(true);
+    const devOtp1 = sendSignupRes.body.data.devOtp as string;
+    expect(devOtp1).toMatch(/^\d{6}$/);
+
+    // 2. Verify OTP without name/phone fails clearly on signup
+    const missingNameRes = await request(app)
+      .post('/api/auth/email-otp/verify')
+      .send({ email, otp: devOtp1 });
+    expect(missingNameRes.status).toBe(400);
+    expect(missingNameRes.body.error.code).toBe('NAME_REQUIRED_FOR_SIGNUP');
+
+    // 3. Complete Gmail OTP signup with Name + Mobile
+    const completeSignupRes = await request(app)
+      .post('/api/auth/email-otp/verify')
+      .set('x-client-platform', 'mobile')
+      .send({
+        email,
+        otp: devOtp1,
+        name: 'Kiran Verma',
+        phone: '9876543920',
+      });
+    expect(completeSignupRes.status).toBe(200);
+    expect(completeSignupRes.body.data.accessToken).toBeTruthy();
+    expect(completeSignupRes.body.data.refreshToken).toBeTruthy();
+    expect(completeSignupRes.body.data.user.email).toBe(email);
+    expect(completeSignupRes.body.data.user.verificationStatus.emailVerified).toBe(true);
+
+    // 4. Subsequent login with same Gmail asks ONLY OTP (no name/phone, no password)
+    const sendLoginRes = await request(app)
+      .post('/api/auth/email-otp/send')
+      .send({ email });
+    expect(sendLoginRes.status).toBe(200);
+    expect(sendLoginRes.body.data.isNewUser).toBe(false);
+    const devOtp2 = sendLoginRes.body.data.devOtp as string;
+
+    const loginRes = await request(app)
+      .post('/api/auth/email-otp/verify')
+      .set('x-client-platform', 'mobile')
+      .send({ email, otp: devOtp2 });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.data.user.name).toBe('Kiran Verma');
+    expect(loginRes.body.data.refreshToken).toBeTruthy();
+  });
 });

@@ -2,26 +2,41 @@ import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import * as SecureStore from 'expo-secure-store';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { SocketProvider } from './src/context/SocketContext';
+import { AdminConsoleScreen } from './src/screens/AdminConsoleScreen';
+import { AiConciergeScreen } from './src/screens/AiConciergeScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LiveMapScreen } from './src/screens/LiveMapScreen';
 import { MatchesScreen } from './src/screens/MatchesScreen';
 import { MatchRoomScreen } from './src/screens/MatchRoomScreen';
+import { NotificationsScreen } from './src/screens/NotificationsScreen';
+import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
 import { VerificationGateScreen } from './src/screens/VerificationGateScreen';
 import { Colors } from './src/theme/colors';
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+const ONBOARDED_KEY = 'flipzo_native_onboarded_v1';
 
 export type RootStackParamList = {
   MainTabs: undefined;
   MatchRoom: { matchId: string };
   VerificationGate: undefined;
+  AiConcierge: undefined;
+  Notifications: undefined;
+  Settings: undefined;
+  AdminConsole: undefined;
 };
 
 const Tab = createBottomTabNavigator();
@@ -64,8 +79,27 @@ function MainTabs() {
 
 function RootNavigator() {
   const { isLoading, isAuthenticated } = useAuth();
+  const [onboardChecked, setOnboardChecked] = useState(false);
+  const [onboarded, setOnboarded] = useState(true);
 
-  if (isLoading) {
+  useEffect(() => {
+    (async () => {
+      try {
+        const val = await SecureStore.getItemAsync(ONBOARDED_KEY).catch(() => null);
+        setOnboarded(val === '1');
+      } finally {
+        setOnboardChecked(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!isLoading && onboardChecked) {
+      void SplashScreen.hideAsync().catch(() => undefined);
+    }
+  }, [isLoading, onboardChecked]);
+
+  if (isLoading || !onboardChecked) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Colors.bg }}>
         <ActivityIndicator size="large" color={Colors.primary} />
@@ -74,6 +108,16 @@ function RootNavigator() {
   }
 
   if (!isAuthenticated) {
+    if (!onboarded) {
+      return (
+        <OnboardingScreen
+          onDone={() => {
+            void SecureStore.setItemAsync(ONBOARDED_KEY, '1').catch(() => undefined);
+            setOnboarded(true);
+          }}
+        />
+      );
+    }
     return <AuthScreen />;
   }
 
@@ -88,6 +132,22 @@ function RootNavigator() {
         <Stack.Screen
           name="VerificationGate"
           component={VerificationGateScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="AiConcierge"
+          component={AiConciergeScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="Notifications"
+          component={NotificationsScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="Settings"
+          component={SettingsScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="AdminConsole"
+          component={AdminConsoleScreen as React.ComponentType<object>}
         />
       </Stack.Navigator>
       <ProgressiveKycModal

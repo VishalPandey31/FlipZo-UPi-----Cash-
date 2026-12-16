@@ -18,8 +18,18 @@ import { getApiErrorMessage } from '../services/api';
 import { Colors } from '../theme/colors';
 
 export function AuthScreen() {
-  const { sendPhoneOtp, verifyPhoneOtpLogin, loginWithPassword, signupWithPassword } = useAuth();
-  const [tab, setTab] = useState<'otp' | 'password' | 'signup'>('otp');
+  const { sendPhoneOtp, verifyPhoneOtpLogin, sendEmailOtp, verifyEmailOtpLogin, loginWithPassword } = useAuth();
+  const [tab, setTab] = useState<'email_otp' | 'otp' | 'password'>('email_otp');
+
+  // Gmail / Email OTP (Signup + Login without password)
+  const [emailInput, setEmailInput] = useState('');
+  const [emailOtp, setEmailOtp] = useState('');
+  const [emailName, setEmailName] = useState('');
+  const [emailPhone, setEmailPhone] = useState('');
+  const [isNewEmailUser, setIsNewEmailUser] = useState(false);
+  const [emailOtpSent, setEmailOtpSent] = useState(false);
+  const [emailCooldown, setEmailCooldown] = useState(0);
+  const [emailDevOtpHint, setEmailDevOtpHint] = useState('');
 
   // Phone OTP
   const [phone, setPhone] = useState('');
@@ -30,13 +40,9 @@ export function AuthScreen() {
   const [cooldown, setCooldown] = useState(0);
   const [devOtpHint, setDevOtpHint] = useState('');
 
-  // Password Login / Signup
+  // Admin / Password Login
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [signupName, setSignupName] = useState('');
-  const [signupEmail, setSignupEmail] = useState('');
-  const [signupPhone, setSignupPhone] = useState('');
-  const [signupPassword, setSignupPassword] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -47,6 +53,56 @@ export function AuthScreen() {
     const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearTimeout(t);
   }, [cooldown]);
+
+  useEffect(() => {
+    if (emailCooldown <= 0) return;
+    const t = setTimeout(() => setEmailCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [emailCooldown]);
+
+  const handleSendEmailOtp = async () => {
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || busy || emailCooldown > 0) return;
+    setErr('');
+    setNotice('');
+    setBusy(true);
+    try {
+      const res = await sendEmailOtp(cleanEmail);
+      setEmailOtpSent(true);
+      setIsNewEmailUser(res.isNewUser);
+      setEmailCooldown(60);
+      setNotice(res.message);
+      if (res.devOtp) setEmailDevOtpHint(res.devOtp);
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyEmailOtp = async () => {
+    if (busy) return;
+    setErr('');
+    setBusy(true);
+    try {
+      await verifyEmailOtpLogin({
+        email: emailInput.trim().toLowerCase(),
+        otp: emailOtp.trim(),
+        ...(isNewEmailUser
+          ? {
+              name: emailName.trim(),
+              phone: emailPhone.trim(),
+            }
+          : {}),
+      });
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSendOtp = async () => {
     if (!phone.trim() || busy || cooldown > 0) return;
@@ -100,25 +156,6 @@ export function AuthScreen() {
     }
   };
 
-  const handleSignup = async () => {
-    if (busy) return;
-    setErr('');
-    setBusy(true);
-    try {
-      await signupWithPassword({
-        name: signupName.trim(),
-        email: signupEmail.trim().toLowerCase(),
-        phone: signupPhone.trim(),
-        password: signupPassword,
-      });
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {
-      setErr(getApiErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -144,9 +181,8 @@ export function AuthScreen() {
 
             <View style={styles.tabRow}>
               {[
+                { id: 'email_otp' as const, label: 'Gmail OTP' },
                 { id: 'otp' as const, label: 'Phone OTP' },
-                { id: 'password' as const, label: 'Email Login' },
-                { id: 'signup' as const, label: 'Sign Up' },
               ].map((t) => (
                 <Pressable
                   key={t.id}
@@ -175,6 +211,89 @@ export function AuthScreen() {
                 <Text style={styles.noticeText}>{notice}</Text>
               </View>
             ) : null}
+
+            {tab === 'email_otp' && (
+              <View style={styles.form}>
+                <Text style={styles.label}>Gmail / Email Address</Text>
+                <TextInput
+                  value={emailInput}
+                  onChangeText={setEmailInput}
+                  autoCapitalize="none"
+                  keyboardType="email-address"
+                  placeholder="yourname@gmail.com"
+                  style={styles.input}
+                />
+
+                {emailOtpSent && (
+                  <>
+                    {isNewEmailUser && (
+                      <>
+                        <Text style={styles.label}>Your Full Name (New Signup)</Text>
+                        <TextInput
+                          value={emailName}
+                          onChangeText={setEmailName}
+                          placeholder="Full name as on Aadhaar"
+                          style={styles.input}
+                        />
+                        <Text style={styles.label}>Mobile Number (+91)</Text>
+                        <TextInput
+                          value={emailPhone}
+                          onChangeText={setEmailPhone}
+                          keyboardType="phone-pad"
+                          placeholder="Enter 10-digit mobile number"
+                          style={styles.input}
+                        />
+                      </>
+                    )}
+                    <Text style={styles.label}>6-Digit Gmail OTP</Text>
+                    <TextInput
+                      value={emailOtp}
+                      onChangeText={setEmailOtp}
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      placeholder="123456"
+                      style={styles.input}
+                    />
+                    {emailDevOtpHint ? (
+                      <Text style={styles.hint}>Local Dev OTP: {emailDevOtpHint}</Text>
+                    ) : null}
+                  </>
+                )}
+
+                {!emailOtpSent ? (
+                  <Pressable onPress={handleSendEmailOtp} disabled={busy} style={styles.primaryBtn}>
+                    {busy ? (
+                      <ActivityIndicator color="#FFF" />
+                    ) : (
+                      <Text style={styles.primaryBtnText}>Get Gmail OTP</Text>
+                    )}
+                  </Pressable>
+                ) : (
+                  <View style={{ gap: 10 }}>
+                    <Pressable onPress={handleVerifyEmailOtp} disabled={busy} style={styles.primaryBtn}>
+                      {busy ? (
+                        <ActivityIndicator color="#FFF" />
+                      ) : (
+                        <Text style={styles.primaryBtnText}>
+                          {isNewEmailUser ? 'Verify & Create Account' : 'Verify & Continue'}
+                        </Text>
+                      )}
+                    </Pressable>
+                    <Pressable
+                      onPress={handleSendEmailOtp}
+                      disabled={emailCooldown > 0 || busy}
+                      style={[styles.secondaryBtn, emailCooldown > 0 && { opacity: 0.55 }]}
+                    >
+                      <Text style={styles.secondaryBtnText}>
+                        {emailCooldown > 0
+                          ? `Resend OTP in 00:${String(emailCooldown).padStart(2, '0')}`
+                          : 'Resend OTP'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            )}
 
             {tab === 'otp' && (
               <View style={styles.form}>
@@ -276,49 +395,18 @@ export function AuthScreen() {
               </View>
             )}
 
-            {tab === 'signup' && (
-              <View style={styles.form}>
-                <Text style={styles.label}>Full Name (as per Aadhaar)</Text>
-                <TextInput
-                  value={signupName}
-                  onChangeText={setSignupName}
-                  placeholder="Rahul Sharma"
-                  style={styles.input}
-                />
-                <Text style={styles.label}>Email Address</Text>
-                <TextInput
-                  value={signupEmail}
-                  onChangeText={setSignupEmail}
-                  autoCapitalize="none"
-                  keyboardType="email-address"
-                  placeholder="rahul@gmail.com"
-                  style={styles.input}
-                />
-                <Text style={styles.label}>Phone Number (+91)</Text>
-                <TextInput
-                  value={signupPhone}
-                  onChangeText={setSignupPhone}
-                  keyboardType="phone-pad"
-                  placeholder="+919876543210"
-                  style={styles.input}
-                />
-                <Text style={styles.label}>Password (min 8 chars, 1 capital, 1 number)</Text>
-                <TextInput
-                  value={signupPassword}
-                  onChangeText={setSignupPassword}
-                  secureTextEntry
-                  placeholder="StrongPass1"
-                  style={styles.input}
-                />
-                <Pressable onPress={handleSignup} disabled={busy} style={styles.primaryBtn}>
-                  {busy ? (
-                    <ActivityIndicator color="#FFF" />
-                  ) : (
-                    <Text style={styles.primaryBtnText}>Create FlipZo Account</Text>
-                  )}
-                </Pressable>
-              </View>
-            )}
+            <Pressable
+              onPress={() => {
+                setTab(tab === 'password' ? 'email_otp' : 'password');
+                setErr('');
+                setNotice('');
+              }}
+              style={{ marginTop: 14, alignItems: 'center' }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.textMuted }}>
+                {tab === 'password' ? '← Back to OTP Login' : 'Admin / Password Sign In →'}
+              </Text>
+            </Pressable>
           </View>
 
           <View style={styles.securityNote}>

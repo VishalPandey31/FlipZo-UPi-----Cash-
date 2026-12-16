@@ -61,7 +61,7 @@ describe('CashConnect Frontend Tests', () => {
     // Open "Download FlipZo App" modal from Website
     await user.click(screen.getAllByRole('button', { name: /Download FlipZo App/i })[0]);
     expect(await screen.findByText('Install FlipZo App')).toBeInTheDocument();
-    expect(screen.getByText(/Open Mobile Web App Now/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Download Android APK/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'I Have UPI' }));
     expect(screen.getByText(/UPI to transfer/i)).toBeInTheDocument();

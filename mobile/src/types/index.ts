@@ -44,6 +44,12 @@ export interface OwnUser extends PublicUser {
   currentAreaLabel?: string;
   lastLocationAt?: string;
   blockedUsers: string[];
+  notificationPreferences?: {
+    push: boolean;
+    email: boolean;
+    nearbyAlerts: boolean;
+    chatAlerts: boolean;
+  };
   cancelCooldownUntil?: string;
   suspiciousFlagsCount: number;
 }

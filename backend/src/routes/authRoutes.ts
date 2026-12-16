@@ -14,10 +14,14 @@ import {
   resetPassword,
   resetPasswordSchema,
   revokeSession,
+  sendEmailLoginOtp,
+  sendEmailOtpSchema,
   sendLoginOtp,
   sendLoginOtpSchema,
   signup,
   signupSchema,
+  verifyEmailLoginOtp,
+  verifyEmailOtpSchema,
   verifyLoginOtp,
   verifyLoginOtpSchema,
 } from '../controllers/authController.js';
@@ -32,6 +36,8 @@ router.post('/signup', authLimiter, validateBody(signupSchema), asyncHandler(sig
 router.post('/login', authLimiter, validateBody(loginSchema), asyncHandler(login));
 router.post('/otp/send', otpLimiter, validateBody(sendLoginOtpSchema), asyncHandler(sendLoginOtp));
 router.post('/otp/verify', otpLimiter, validateBody(verifyLoginOtpSchema), asyncHandler(verifyLoginOtp));
+router.post('/email-otp/send', otpLimiter, validateBody(sendEmailOtpSchema), asyncHandler(sendEmailLoginOtp));
+router.post('/email-otp/verify', otpLimiter, validateBody(verifyEmailOtpSchema), asyncHandler(verifyEmailLoginOtp));
 router.post('/refresh', csrfCookieGuard, asyncHandler(refresh));
 router.post('/logout', csrfCookieGuard, asyncHandler(logout));
 router.post('/logout-all', authenticate, asyncHandler(logoutAll));

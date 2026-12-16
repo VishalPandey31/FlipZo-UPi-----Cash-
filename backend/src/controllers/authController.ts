@@ -84,6 +84,21 @@ export const verifyLoginOtpSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
 });
 
+export const sendEmailOtpSchema = z.object({
+  email: z.string().trim().email('Enter a valid Gmail / email address').toLowerCase(),
+});
+
+export const verifyEmailOtpSchema = z.object({
+  email: z.string().trim().email('Enter a valid Gmail / email address').toLowerCase(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP'),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number')
+    .optional(),
+});
+
 function normalizeIndianPhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
   if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
@@ -650,6 +665,155 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
   await recordAuditLog({
     actorId: user._id,
     action: 'USER_OTP_LOGIN',
+    targetType: 'User',
+    targetId: user._id.toString(),
+    ipAddress: req.ip,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      accessToken: tokens.accessToken,
+      ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+      csrfToken: tokens.csrfToken,
+      user: user.toOwnProfile(),
+    },
+  });
+}
+
+export async function sendEmailLoginOtp(req: Request, res: Response): Promise<void> {
+  const { email } = req.body as z.infer<typeof sendEmailOtpSchema>;
+  const normalizedEmail = email.trim().toLowerCase();
+
+  const existingUser = await User.findOne({ email: normalizedEmail });
+  if (existingUser && existingUser.accountStatus !== 'ACTIVE') {
+    throw new AppError(
+      `Account is ${existingUser.accountStatus.toLowerCase()}. Contact support for assistance.`,
+      403,
+      'ACCOUNT_RESTRICTED'
+    );
+  }
+
+  const otp = generateNumericOtp(6);
+  await cache.set(`auth-email-otp:${normalizedEmail}`, hashToken(otp), 600);
+
+  const delivery = await sendEmail({
+    to: normalizedEmail,
+    subject: `FlipZo Login OTP: ${otp}`,
+    text: `Your FlipZo login & signup verification code is ${otp}. Valid for 10 minutes. Never share this code with anyone.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification Code</h2><p style="color:#334155;font-size:14px;">Use this 6-digit OTP to continue to your FlipZo account:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Never share this code with anyone — FlipZo staff will never ask for it.</p></div>`,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      email: normalizedEmail,
+      isNewUser: !existingUser,
+      mode: delivery.mode,
+      message:
+        delivery.mode !== 'dev-log'
+          ? `6-digit OTP sent to ${normalizedEmail}. Check Inbox or Spam folder.`
+          : `Local dev mode: OTP generated for ${normalizedEmail}.`,
+      ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
+    },
+  });
+}
+
+export async function verifyEmailLoginOtp(req: Request, res: Response): Promise<void> {
+  const { email, otp, name, phone } = req.body as z.infer<typeof verifyEmailOtpSchema>;
+  const normalizedEmail = email.trim().toLowerCase();
+  const failKey = `auth-email-otp-fails:${normalizedEmail}`;
+  const failCount = Number((await cache.get(failKey)) || '0');
+  if (failCount >= 5) {
+    throw new AppError(
+      'Too many failed OTP attempts. Please request a fresh OTP after 10 minutes.',
+      429,
+      'TOO_MANY_OTP_ATTEMPTS'
+    );
+  }
+
+  const cacheKey = `auth-email-otp:${normalizedEmail}`;
+  const storedHash = await cache.get(cacheKey);
+  if (!storedHash || storedHash !== hashToken(otp)) {
+    await cache.set(failKey, String(failCount + 1), 600);
+    throw new AppError('Invalid or expired Gmail OTP. Please request a new code.', 400, 'INVALID_OTP');
+  }
+  await cache.del(failKey);
+
+  const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
+  const normalizedPhone = phone ? normalizeIndianPhone(phone) : undefined;
+  await assertNotBanEvading({
+    deviceHash,
+    ...(normalizedPhone ? { phone: normalizedPhone } : {}),
+    ipAddress: req.ip,
+  });
+
+  let user = await User.findOne({ email: normalizedEmail });
+  if (!user) {
+    if (!name || name.trim().length < 2) {
+      throw new AppError(
+        'Enter your full name to create your FlipZo account.',
+        400,
+        'NAME_REQUIRED_FOR_SIGNUP'
+      );
+    }
+    if (!normalizedPhone) {
+      throw new AppError(
+        'Enter your 10-digit mobile number to finish creating your FlipZo account.',
+        400,
+        'PHONE_REQUIRED_FOR_SIGNUP'
+      );
+    }
+    const phoneConflict = await User.findOne({ phone: normalizedPhone });
+    if (phoneConflict) {
+      throw new AppError(
+        'An account with this mobile number already exists. Sign in with that account first.',
+        409,
+        'DUPLICATE_ACCOUNT'
+      );
+    }
+
+    const randomPwdHash = await hashPassword(generateRandomToken(24));
+    user = await User.create({
+      name: name.trim(),
+      email: normalizedEmail,
+      phone: normalizedPhone,
+      passwordHash: randomPwdHash,
+      role: 'USER',
+      ...(deviceHash ? { knownDeviceHashes: [deviceHash] } : {}),
+      verificationStatus: {
+        emailVerified: true,
+        phoneVerified: false,
+        identityVerified: false,
+        level: 'BASIC',
+      },
+      isAvailable: true,
+    });
+  } else {
+    if (user.accountStatus !== 'ACTIVE') {
+      throw new AppError(
+        `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
+        403,
+        'ACCOUNT_RESTRICTED'
+      );
+    }
+    user.verificationStatus.emailVerified = true;
+    if (user.verificationStatus.level === 'UNVERIFIED') {
+      user.verificationStatus.level = 'BASIC';
+    }
+    user.lastActiveAt = new Date();
+    if (deviceHash && !user.knownDeviceHashes.includes(deviceHash)) {
+      user.knownDeviceHashes.push(deviceHash);
+    }
+    await user.save();
+  }
+
+  await cache.del(cacheKey);
+  const tokens = await issueUserSessionTokens(req, res, user);
+
+  await recordAuditLog({
+    actorId: user._id,
+    action: 'USER_EMAIL_OTP_LOGIN',
     targetType: 'User',
     targetId: user._id.toString(),
     ipAddress: req.ip,

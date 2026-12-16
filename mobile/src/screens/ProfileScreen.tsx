@@ -133,6 +133,30 @@ export function ProfileScreen({
           </Pressable>
         )}
 
+        {navigation && (
+          <View style={styles.menuCard}>
+            {[
+              { screen: 'VerificationGate', label: 'Identity Verification & KYC', icon: 'shield-checkmark-outline' as const },
+              { screen: 'Notifications', label: 'Notifications & Alerts', icon: 'notifications-outline' as const },
+              { screen: 'AiConcierge', label: 'FlipZo AI Call & Chat Help', icon: 'chatbubbles-outline' as const },
+              { screen: 'Settings', label: 'Settings & Security', icon: 'settings-outline' as const },
+              ...(user?.role === 'ADMIN' || user?.role === 'SUPPORT'
+                ? [{ screen: 'AdminConsole', label: 'Admin KYC & Fraud Console', icon: 'construct-outline' as const }]
+                : []),
+            ].map((item, idx) => (
+              <Pressable
+                key={item.screen}
+                onPress={() => navigation.navigate(item.screen)}
+                style={[styles.menuRow, idx > 0 && styles.menuRowBorder]}
+              >
+                <Ionicons name={item.icon} size={18} color={Colors.primary} />
+                <Text style={styles.menuLabel}>{item.label}</Text>
+                <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
+              </Pressable>
+            ))}
+          </View>
+        )}
+
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Recent Exchanges ({history.length})</Text>
           {history.length === 0 ? (
@@ -210,6 +234,10 @@ const styles = StyleSheet.create({
   },
   verifyTitle: { fontSize: 14, fontWeight: '800', color: Colors.primaryDark },
   verifySub: { fontSize: 11, color: Colors.navy, marginTop: 2 },
+  menuCard: { backgroundColor: '#FFF', borderRadius: 20, borderWidth: 1, borderColor: Colors.border, overflow: 'hidden' },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14 },
+  menuRowBorder: { borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  menuLabel: { flex: 1, fontSize: 13, fontWeight: '800', color: Colors.navy },
   card: { backgroundColor: '#FFF', borderRadius: 20, padding: 16, gap: 10, borderWidth: 1, borderColor: Colors.border },
   sectionTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
   muted: { fontSize: 12, color: Colors.textMuted },

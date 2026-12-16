@@ -174,14 +174,25 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
       >
         <View style={styles.headerRow}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.hi}>Hi, {user?.name?.split(' ')[0] || 'FlipZo Peer'}</Text>
             <Text style={styles.socketStatus}>
               {connected ? '● Live Radar Connected' : '○ Connecting live radar...'}
             </Text>
           </View>
           <View style={styles.availWrap}>
-            <Text style={styles.availLabel}>{user?.isAvailable ? 'Online' : 'Offline'}</Text>
+            <Pressable
+              onPress={() => navigation.navigate('AiConcierge')}
+              style={styles.iconBtn}
+            >
+              <Ionicons name="chatbubble-ellipses" size={18} color={Colors.primary} />
+            </Pressable>
+            <Pressable
+              onPress={() => navigation.navigate('Notifications')}
+              style={styles.iconBtn}
+            >
+              <Ionicons name="notifications" size={18} color={Colors.navy} />
+            </Pressable>
             <Switch
               value={Boolean(user?.isAvailable)}
               onValueChange={toggleAvailability}
@@ -257,6 +268,17 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           </View>
 
           <Text style={styles.inputLabel}>Amount (INR)</Text>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {['500', '1000', '2000', '5000'].map((preset) => (
+              <Pressable
+                key={preset}
+                onPress={() => setAmount(preset)}
+                style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, amount === preset && styles.radPillActive]}
+              >
+                <Text style={[styles.radText, amount === preset && { color: '#FFF' }]}>₹{preset}</Text>
+              </Pressable>
+            ))}
+          </View>
           <TextInput
             value={amount}
             onChangeText={setAmount}
@@ -351,7 +373,17 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   hi: { fontSize: 22, fontWeight: '900', color: Colors.navy },
   socketStatus: { fontSize: 12, fontWeight: '700', color: Colors.success, marginTop: 2 },
-  availWrap: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  availWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   availLabel: { fontSize: 12, fontWeight: '800', color: Colors.navy },
   probationBox: {
     flexDirection: 'row',
