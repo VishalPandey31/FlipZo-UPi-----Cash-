@@ -69,7 +69,7 @@ export function DownloadAppModal({
           Install FlipZo directly on your phone — full screen, fast GPS, biometric & live camera.
         </p>
 
-        {installed ? (
+        {installed && isIOS ? (
           <div className="mt-6 rounded-2xl border border-fresh-100 bg-fresh-50 p-4 text-left">
             <div className="flex items-center gap-2 text-sm font-bold text-fresh-600">
               <CheckCircle2 className="h-5 w-5 shrink-0" />
@@ -143,11 +143,11 @@ export function DownloadAppModal({
           </div>
         )}
 
-        {showInstructions && !installed && (
+        {showInstructions && !(installed && isIOS) && (
           <div className="mt-4 rounded-2xl border border-electric-100 bg-electric-50/70 p-3.5 text-left text-xs text-slate-700">
             <div className="flex items-center gap-2 font-bold text-navy-900">
               <Smartphone className="h-4 w-4 text-electric-600" />
-              {isIOS ? 'Install on iPhone / Safari' : 'Install on Android / Chrome'}
+              {isIOS ? 'Install on iPhone / Safari' : 'Real Android APK Install Steps'}
             </div>
             {isIOS ? (
               <p className="mt-1.5 leading-relaxed">
@@ -157,10 +157,10 @@ export function DownloadAppModal({
               </p>
             ) : (
               <p className="mt-1.5 leading-relaxed">
-                1. Chrome me top-right (<strong className="text-navy-900">⋮</strong>) menu kholo.
+                1. Chrome notification me <strong className="text-navy-900">FlipZo.apk</strong> download complete hone do (sirf file download ke liye Chrome use hota hai).
                 <br />
-                2. <strong className="text-navy-900">&quot;Install app&quot;</strong> ya{' '}
-                <strong className="text-navy-900">&quot;Add to Home screen&quot;</strong> → <strong>Install</strong> dabao (real app icon phone me aa jayega!).
+                2. <strong className="text-navy-900">Files app → Downloads → .apk</strong> par tap karo aur{' '}
+                <strong className="text-navy-900">Install</strong> dabao (purana Chrome FlipZo shortcut pehle Uninstall kar dena!).
               </p>
             )}
           </div>
