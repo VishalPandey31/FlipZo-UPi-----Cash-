@@ -106,7 +106,7 @@ const envSchema = z.object({
   APP_APK_URL: z
     .string()
     .optional()
-    .default('https://expo.dev/artifacts/eas/OWeASkAajub7ePNt6Q1XITeUHGjtswpr5BlYuXkueFw.apk'),
+    .default('https://expo.dev/artifacts/eas/MJ5tCGgV2taQRxqzTj5qp5mUOpmC9jbyumKbpSOJx3w.apk'),
   APP_RELEASE_NOTES: z
     .string()
     .optional()
