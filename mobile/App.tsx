@@ -7,23 +7,27 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { SocketProvider } from './src/context/SocketContext';
 import { AdminConsoleScreen } from './src/screens/AdminConsoleScreen';
 import { AiConciergeScreen } from './src/screens/AiConciergeScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
+import { CreateRequestScreen } from './src/screens/CreateRequestScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { LegalInfoScreen } from './src/screens/LegalInfoScreen';
 import { LiveMapScreen } from './src/screens/LiveMapScreen';
 import { MatchesScreen } from './src/screens/MatchesScreen';
 import { MatchRoomScreen } from './src/screens/MatchRoomScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
+import { SafetyHelpScreen } from './src/screens/SafetyHelpScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { VerificationGateScreen } from './src/screens/VerificationGateScreen';
 import { Colors } from './src/theme/colors';
+import { ExchangeDirection } from './src/types';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -31,12 +35,15 @@ const ONBOARDED_KEY = 'flipzo_native_onboarded_v1';
 
 export type RootStackParamList = {
   MainTabs: undefined;
+  CreateRequest: { direction?: ExchangeDirection; amount?: number } | undefined;
   MatchRoom: { matchId: string };
   VerificationGate: undefined;
   AiConcierge: undefined;
   Notifications: undefined;
   Settings: undefined;
   AdminConsole: undefined;
+  SafetyHelp: undefined;
+  LegalInfo: undefined;
 };
 
 const Tab = createBottomTabNavigator();
@@ -44,6 +51,8 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 export const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function MainTabs() {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(8, insets.bottom);
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -51,8 +60,8 @@ function MainTabs() {
         tabBarActiveTintColor: Colors.primary,
         tabBarInactiveTintColor: '#94A3B8',
         tabBarStyle: {
-          height: 62,
-          paddingBottom: 8,
+          height: 56 + bottomPad,
+          paddingBottom: bottomPad,
           paddingTop: 6,
           borderTopColor: '#EDE9FE',
           backgroundColor: '#FFFFFF',
@@ -126,6 +135,10 @@ function RootNavigator() {
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="MainTabs" component={MainTabs} />
         <Stack.Screen
+          name="CreateRequest"
+          component={CreateRequestScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
           name="MatchRoom"
           component={MatchRoomScreen as React.ComponentType<object>}
         />
@@ -148,6 +161,14 @@ function RootNavigator() {
         <Stack.Screen
           name="AdminConsole"
           component={AdminConsoleScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="SafetyHelp"
+          component={SafetyHelpScreen as React.ComponentType<object>}
+        />
+        <Stack.Screen
+          name="LegalInfo"
+          component={LegalInfoScreen as React.ComponentType<object>}
         />
       </Stack.Navigator>
       <ProgressiveKycModal

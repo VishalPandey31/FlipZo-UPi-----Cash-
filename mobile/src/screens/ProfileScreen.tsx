@@ -1,6 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -10,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../services/api';
+import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
 
 export function ProfileScreen({
@@ -29,6 +33,7 @@ export function ProfileScreen({
     }>
   >([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -49,16 +54,58 @@ export function ProfileScreen({
     setRefreshing(false);
   };
 
+  const pickProfileAvatar = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Needed', 'Allow photo access to update your profile avatar.');
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.75,
+      });
+      if (picked.canceled || !picked.assets[0]?.uri) return;
+      const asset = picked.assets[0];
+      setAvatarBusy(true);
+      const form = new FormData();
+      form.append('avatar', {
+        uri: asset.uri,
+        type: asset.mimeType || 'image/jpeg',
+        name: 'avatar.jpg',
+      } as unknown as Blob);
+      await api.post('/profile/avatar', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      await refreshUser();
+    } catch (e) {
+      Alert.alert('Upload Failed', getApiErrorMessage(e));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
       >
         <View style={styles.profileCard}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
-          </View>
+          <Pressable onPress={pickProfileAvatar} disabled={avatarBusy} style={styles.avatar}>
+            {avatarBusy ? (
+              <ActivityIndicator color="#FFF" />
+            ) : user?.profileImage ? (
+              <Image source={{ uri: user.profileImage }} style={styles.avatarImg} />
+            ) : (
+              <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
+            )}
+            <View style={styles.camBadge}>
+              <Ionicons name="camera" size={11} color="#FFF" />
+            </View>
+          </Pressable>
           <View style={{ flex: 1 }}>
             <Text style={styles.name}>{user?.verifiedLegalName || user?.name}</Text>
             <Text style={styles.sub}>{user?.phone} · {user?.email || 'Email pending'}</Text>
@@ -137,9 +184,11 @@ export function ProfileScreen({
           <View style={styles.menuCard}>
             {[
               { screen: 'VerificationGate', label: 'Identity Verification & KYC', icon: 'shield-checkmark-outline' as const },
-              { screen: 'Notifications', label: 'Notifications & Alerts', icon: 'notifications-outline' as const },
+              { screen: 'Notifications', label: 'Notifications & History', icon: 'notifications-outline' as const },
               { screen: 'AiConcierge', label: 'FlipZo AI Call & Chat Help', icon: 'chatbubbles-outline' as const },
               { screen: 'Settings', label: 'Settings & Security', icon: 'settings-outline' as const },
+              { screen: 'SafetyHelp', label: 'Safety First & Emergency 1930', icon: 'heart-circle-outline' as const },
+              { screen: 'LegalInfo', label: 'How It Works, Terms & Privacy', icon: 'document-text-outline' as const },
               ...(user?.role === 'ADMIN' || user?.role === 'SUPPORT'
                 ? [{ screen: 'AdminConsole', label: 'Admin KYC & Fraud Console', icon: 'construct-outline' as const }]
                 : []),
@@ -200,10 +249,24 @@ const styles = StyleSheet.create({
     borderColor: '#EDE9FE',
   },
   avatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarImg: { width: 58, height: 58, borderRadius: 29 },
+  camBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#1E1B4B',
+    borderWidth: 2,
+    borderColor: '#FFF',
     alignItems: 'center',
     justifyContent: 'center',
   },

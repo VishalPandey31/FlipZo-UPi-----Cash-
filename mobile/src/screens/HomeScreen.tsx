@@ -4,6 +4,7 @@ import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -31,7 +32,15 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
-  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [activeMatches, setActiveMatches] = useState<
+    Array<{ id: string; agreedAmount: number; direction: string; status: string; counterparty: { name: string } }>
+  >([]);
+  const [recentExchanges, setRecentExchanges] = useState<
+    Array<{ id: string; exchangeCode: string; agreedAmount: number; completionStatus: string; counterparty?: { name: string } | null }>
+  >([]);
+  const [incomingCount, setIncomingCount] = useState(0);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [nearbyCount, setNearbyCount] = useState(0);
   const [activeRequest, setActiveRequest] = useState<{ id: string; amount: number; direction: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -63,8 +72,12 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         api.get('/requests/active'),
         api.get('/requests/nearby-broadcasts'),
       ]);
-      const activeMatches = dashRes.data?.data?.activeMatches || [];
-      setActiveMatchId(activeMatches[0]?.id || null);
+      const dash = dashRes.data?.data || {};
+      setActiveMatches(dash.activeMatches || []);
+      setRecentExchanges(dash.recentExchanges || []);
+      setIncomingCount(Number(dash.incomingInvitationsCount || 0));
+      setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
+      setNearbyCount(Number(dash.nearbyEligibleCount || 0));
       setActiveRequest(reqRes.data?.data?.request || null);
       setBroadcasts(bcRes.data?.data?.broadcasts || []);
     } catch {
@@ -166,32 +179,53 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 
   const completedCount = user?.reputation?.completedExchanges ?? 0;
   const probationActive = Boolean(user?.verificationStatus?.identityVerified && completedCount < 3);
+  const activeMatchId = activeMatches[0]?.id || null;
+  const kycStepCount =
+    (user?.verificationStatus?.phoneVerified ? 1 : 0) +
+    (user?.verificationStatus?.emailVerified ? 1 : 0) +
+    (user?.verificationStatus?.identityVerified ? 1 : 0);
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
       >
         <View style={styles.headerRow}>
+          <View style={styles.avatarWrap}>
+            {user?.profileImage ? (
+              <Image source={{ uri: user.profileImage }} style={styles.avatarImg} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Text style={styles.avatarInitial}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
+              </View>
+            )}
+          </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.hi}>Hi, {user?.name?.split(' ')[0] || 'FlipZo Peer'}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={styles.hi} numberOfLines={1}>
+                Hi {user?.name?.split(' ')[0] || 'Peer'}!
+              </Text>
+              <View style={styles.starPill}>
+                <Ionicons name="star" size={11} color="#D97706" />
+                <Text style={styles.starText}>{user?.reputation?.score?.toFixed(1) || '5.0'}</Text>
+              </View>
+            </View>
             <Text style={styles.socketStatus}>
-              {connected ? '● Live Radar Connected' : '○ Connecting live radar...'}
+              {connected ? `● Live Radar · ${nearbyCount || broadcasts.length} active nearby` : '○ Connecting live radar...'}
             </Text>
           </View>
           <View style={styles.availWrap}>
-            <Pressable
-              onPress={() => navigation.navigate('AiConcierge')}
-              style={styles.iconBtn}
-            >
+            <Pressable onPress={() => navigation.navigate('AiConcierge')} style={styles.iconBtn}>
               <Ionicons name="chatbubble-ellipses" size={18} color={Colors.primary} />
             </Pressable>
-            <Pressable
-              onPress={() => navigation.navigate('Notifications')}
-              style={styles.iconBtn}
-            >
+            <Pressable onPress={() => navigation.navigate('Notifications')} style={styles.iconBtn}>
               <Ionicons name="notifications" size={18} color={Colors.navy} />
+              {unreadAlerts > 0 ? (
+                <View style={styles.badgeDot}>
+                  <Text style={styles.badgeDotText}>{unreadAlerts > 9 ? '9+' : unreadAlerts}</Text>
+                </View>
+              ) : null}
             </Pressable>
             <Switch
               value={Boolean(user?.isAvailable)}
@@ -202,14 +236,29 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           </View>
         </View>
 
-        {!user?.verificationStatus?.identityVerified && (
+        {/* Quick Shortcuts Grid matching Web Dashboard */}
+        <View style={styles.quickGrid}>
+          {[
+            { label: '5-Step Create', icon: 'add-circle' as const, onPress: () => navigation.navigate('CreateRequest', { direction, amount: Number(amount) || 1000 }) },
+            { label: `Incoming${incomingCount ? ` (${incomingCount})` : ''}`, icon: 'mail-unread' as const, onPress: () => navigation.navigate('Matches') },
+            { label: 'Live Map', icon: 'map' as const, onPress: () => navigation.navigate('LiveMap') },
+            { label: 'Safety First', icon: 'shield-checkmark' as const, onPress: () => navigation.navigate('SafetyHelp') },
+          ].map((item) => (
+            <Pressable key={item.label} onPress={item.onPress} style={styles.quickCell}>
+              <Ionicons name={item.icon} size={18} color={Colors.primary} />
+              <Text style={styles.quickCellLabel} numberOfLines={1}>{item.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        {kycStepCount < 3 && (
           <Pressable
             onPress={() => navigation.navigate('VerificationGate')}
             style={styles.probationBox}
           >
             <Ionicons name="shield-checkmark" size={16} color={Colors.primary} />
             <Text style={styles.probationText}>
-              Explore nearby peers freely · Complete Quick Verification once to unlock match acceptance &amp; higher limits →
+              KYC Verification ({kycStepCount}/3 Done) · Tap to complete Email, Aadhaar/PAN &amp; Live Selfie →
             </Text>
           </Pressable>
         )}
@@ -247,9 +296,22 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           </View>
         ) : null}
 
-        {/* Broadcast Request Builder */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Need Cash or UPI?</Text>
+        {/* Broadcast Request Builder (Quick Swap Studio) */}
+        <View style={styles.studioCard}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.studioTitle}>Quick Swap Studio</Text>
+            <Pressable
+              onPress={() =>
+                navigation.navigate('CreateRequest', {
+                  direction,
+                  amount: Number(amount) || 1000,
+                })
+              }
+              style={styles.studioFullBtn}
+            >
+              <Text style={styles.studioFullText}>5-Step Flow →</Text>
+            </Pressable>
+          </View>
           <View style={styles.dirRow}>
             {[
               { id: 'CASH_TO_UPI' as const, label: 'Give Cash → Get UPI' },
@@ -258,24 +320,29 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               <Pressable
                 key={d.id}
                 onPress={() => setDirection(d.id)}
-                style={[styles.dirPill, direction === d.id && styles.dirPillActive]}
+                style={[styles.studioDirPill, direction === d.id && styles.studioDirActive]}
               >
-                <Text style={[styles.dirText, direction === d.id && styles.dirTextActive]}>
+                <Text style={[styles.studioDirText, direction === d.id && { color: Colors.primaryDark }]}>
                   {d.label}
                 </Text>
               </Pressable>
             ))}
           </View>
 
-          <Text style={styles.inputLabel}>Amount (INR)</Text>
+          <Text style={styles.studioLabel}>Amount (INR)</Text>
           <View style={{ flexDirection: 'row', gap: 6 }}>
             {['500', '1000', '2000', '5000'].map((preset) => (
               <Pressable
                 key={preset}
                 onPress={() => setAmount(preset)}
-                style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, amount === preset && styles.radPillActive]}
+                style={[
+                  styles.studioPreset,
+                  amount === preset && styles.studioPresetActive,
+                ]}
               >
-                <Text style={[styles.radText, amount === preset && { color: '#FFF' }]}>₹{preset}</Text>
+                <Text style={[styles.studioPresetText, amount === preset && { color: Colors.primaryDark }]}>
+                  ₹{preset}
+                </Text>
               </Pressable>
             ))}
           </View>
@@ -284,24 +351,28 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             onChangeText={setAmount}
             keyboardType="number-pad"
             placeholder="1000"
-            style={styles.input}
+            placeholderTextColor="#C4B5FD"
+            style={styles.studioInput}
           />
 
-          <Text style={styles.inputLabel}>Area Label &amp; Search Radius</Text>
+          <Text style={styles.studioLabel}>Area Label &amp; Search Radius</Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TextInput
               value={areaLabel}
               onChangeText={setAreaLabel}
               placeholder="e.g. Andheri Metro Gate"
-              style={[styles.input, { flex: 1 }]}
+              placeholderTextColor="#C4B5FD"
+              style={[styles.studioInput, { flex: 1 }]}
             />
             {[2, 5, 10].map((r) => (
               <Pressable
                 key={r}
                 onPress={() => setRadiusKm(r)}
-                style={[styles.radPill, radiusKm === r && styles.radPillActive]}
+                style={[styles.studioRadPill, radiusKm === r && styles.studioPresetActive]}
               >
-                <Text style={[styles.radText, radiusKm === r && { color: '#FFF' }]}>{r}km</Text>
+                <Text style={[styles.studioPresetText, radiusKm === r && { color: Colors.primaryDark }]}>
+                  {r}km
+                </Text>
               </Pressable>
             ))}
           </View>
@@ -316,11 +387,11 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               </Pressable>
             </View>
           ) : (
-            <Pressable onPress={handleCreateRequest} disabled={busy} style={styles.primaryBtn}>
+            <Pressable onPress={handleCreateRequest} disabled={busy} style={styles.studioCtaBtn}>
               {busy ? (
-                <ActivityIndicator color="#FFF" />
+                <ActivityIndicator color={Colors.primaryDark} />
               ) : (
-                <Text style={styles.primaryBtnText}>Broadcast Nearby Request</Text>
+                <Text style={styles.studioCtaText}>Broadcast Nearby Request</Text>
               )}
             </Pressable>
           )}
@@ -362,6 +433,26 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             </View>
           ))
         )}
+
+        {/* Recent Exchanges Activity */}
+        {recentExchanges.length > 0 && (
+          <View style={styles.card}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.cardTitle}>Recent Activity</Text>
+              <Pressable onPress={() => navigation.navigate('Matches')}>
+                <Text style={styles.mapLink}>View All →</Text>
+              </Pressable>
+            </View>
+            {recentExchanges.slice(0, 3).map((rec) => (
+              <View key={rec.id} style={styles.recentRow}>
+                <Text style={styles.bcName}>
+                  {rec.counterparty?.name || 'Verified Peer'} · {formatINR(rec.agreedAmount)}
+                </Text>
+                <Text style={styles.mapLink}>{rec.completionStatus}</Text>
+              </View>
+            ))}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -370,7 +461,119 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.bg },
   scroll: { padding: 16, gap: 12, paddingBottom: 32 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatarWrap: { width: 42, height: 42, borderRadius: 21, overflow: 'hidden' },
+  avatarImg: { width: 42, height: 42, borderRadius: 21 },
+  avatarFallback: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarInitial: { color: '#FFF', fontSize: 17, fontWeight: '900' },
+  starPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+  },
+  starText: { fontSize: 11, fontWeight: '800', color: '#92400E' },
+  badgeDot: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    backgroundColor: Colors.danger,
+    borderRadius: 8,
+    minWidth: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  badgeDotText: { color: '#FFF', fontSize: 9, fontWeight: '900' },
+  quickGrid: { flexDirection: 'row', gap: 8 },
+  quickCell: {
+    flex: 1,
+    backgroundColor: '#FFF',
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  quickCellLabel: { fontSize: 10, fontWeight: '800', color: Colors.navy },
+  studioCard: {
+    backgroundColor: '#5B21B6',
+    borderRadius: 22,
+    padding: 16,
+    gap: 10,
+  },
+  studioTitle: { fontSize: 17, fontWeight: '900', color: '#FFF' },
+  studioFullBtn: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+  },
+  studioFullText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  studioDirPill: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+  },
+  studioDirActive: { backgroundColor: '#FFF' },
+  studioDirText: { fontSize: 11, fontWeight: '800', color: '#EDE9FE' },
+  studioLabel: { fontSize: 11, fontWeight: '700', color: '#DDD6FE', marginTop: 2 },
+  studioPreset: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+  },
+  studioPresetActive: { backgroundColor: '#FFF' },
+  studioPresetText: { fontSize: 12, fontWeight: '800', color: '#FFF' },
+  studioRadPill: {
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  studioInput: {
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+    color: '#FFF',
+  },
+  studioCtaBtn: {
+    marginTop: 4,
+    backgroundColor: '#FFF',
+    borderRadius: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  studioCtaText: { color: Colors.primaryDark, fontWeight: '900', fontSize: 14 },
+  recentRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
   hi: { fontSize: 22, fontWeight: '900', color: Colors.navy },
   socketStatus: { fontSize: 12, fontWeight: '700', color: Colors.success, marginTop: 2 },
   availWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },

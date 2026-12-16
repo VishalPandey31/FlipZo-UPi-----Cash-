@@ -51,7 +51,9 @@ export function LiveMapScreen({
   const [areaName, setAreaName] = useState('Detecting GPS...');
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [radiusKm, setRadiusKm] = useState<number>(5);
+  const [mapStyle, setMapStyle] = useState<'streets-v12' | 'dark-v11' | 'satellite-streets-v12'>('streets-v12');
   const [peers, setPeers] = useState<RapidoBroadcastItem[]>([]);
+  const [onlinePeersCount, setOnlinePeersCount] = useState(0);
   const [selected, setSelected] = useState<RapidoBroadcastItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
@@ -63,8 +65,13 @@ export function LiveMapScreen({
         lat !== undefined && lng !== undefined
           ? `?lat=${lat}&lng=${lng}`
           : '';
-      const res = await api.get(`/requests/nearby-broadcasts${q}`);
-      setPeers(res.data?.data?.broadcasts || []);
+      const [bcRes, actRes] = await Promise.all([
+        api.get(`/requests/nearby-broadcasts${q}`),
+        api.get('/requests/active').catch(() => null),
+      ]);
+      setPeers(bcRes.data?.data?.broadcasts || []);
+      const online = actRes?.data?.data?.nearbyPeers || [];
+      setOnlinePeersCount(Array.isArray(online) ? online.length : 0);
     } catch {
       // Ignore transient poll errors
     } finally {
@@ -145,16 +152,18 @@ export function LiveMapScreen({
 
   const zoom = radiusKm <= 2 ? 13.4 : radiusKm <= 5 ? 12.1 : 11.1;
   const staticMapUrl = mapboxToken
-    ? `https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/${myCoords.lng.toFixed(5)},${myCoords.lat.toFixed(5)},${zoom},0/680x560@2x?access_token=${mapboxToken}`
+    ? `https://api.mapbox.com/styles/v1/mapbox/${mapStyle}/static/${myCoords.lng.toFixed(5)},${myCoords.lat.toFixed(5)},${zoom},0/680x560@2x?access_token=${mapboxToken}`
     : '';
 
   const visiblePeers = peers.filter((p) => p.distanceKm <= radiusKm + 2);
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.topBar}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.topTitle}>Live Nearby Radar ({visiblePeers.length})</Text>
+          <Text style={styles.topTitle}>
+            Live Nearby Radar ({visiblePeers.length}{onlinePeersCount ? ` · ${onlinePeersCount} online` : ''})
+          </Text>
           <Text style={styles.topSub} numberOfLines={1}>
             {areaName} · Approximate privacy zones
           </Text>
@@ -185,6 +194,32 @@ export function LiveMapScreen({
         >
           <Ionicons name="navigate-outline" size={14} color={Colors.primaryDark} />
           <Text style={styles.gmapText}>Maps</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.radiusBar, { paddingVertical: 6 }]}>
+        {[
+          { id: 'dark-v11' as const, label: 'Radar' },
+          { id: 'streets-v12' as const, label: 'Streets' },
+          { id: 'satellite-streets-v12' as const, label: 'Satellite' },
+        ].map((s) => (
+          <Pressable
+            key={s.id}
+            onPress={() => {
+              setMapStyle(s.id);
+              setMapImgFailed(false);
+            }}
+            style={[styles.radChip, mapStyle === s.id && { backgroundColor: '#1E1B4B' }]}
+          >
+            <Text style={[styles.radChipText, mapStyle === s.id && { color: '#FFF' }]}>{s.label}</Text>
+          </Pressable>
+        ))}
+        <Pressable
+          onPress={() => navigation.navigate('CreateRequest')}
+          style={[styles.gmapBtn, { backgroundColor: Colors.primary }]}
+        >
+          <Ionicons name="add" size={14} color="#FFF" />
+          <Text style={[styles.gmapText, { color: '#FFF' }]}>5-Step</Text>
         </Pressable>
       </View>
 

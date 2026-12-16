@@ -62,7 +62,7 @@ export function OnboardingScreen({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <View style={styles.topRow}>
         <View style={styles.brandRow}>
           <View style={styles.logoBadge}>

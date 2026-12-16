@@ -108,11 +108,12 @@ export function MatchRoomScreen({
     };
   }, [loadRoom, matchId, socket]);
 
-  const sendChat = async () => {
-    if (!chatInput.trim()) return;
+  const sendChat = async (customText?: string) => {
+    const bodyText = (customText ?? chatInput).trim();
+    if (!bodyText) return;
     try {
-      await api.post(`/chat/${matchId}/messages`, { message: chatInput.trim() });
-      setChatInput('');
+      await api.post(`/chat/${matchId}/messages`, { message: bodyText });
+      if (!customText) setChatInput('');
       await loadRoom();
     } catch (e) {
       setErr(getApiErrorMessage(e));
@@ -340,7 +341,7 @@ export function MatchRoomScreen({
 
   if (loading || !match) {
     return (
-      <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
+      <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]} edges={['top', 'bottom']}>
         <ActivityIndicator size="large" color={Colors.primary} />
       </SafeAreaView>
     );
@@ -359,9 +360,17 @@ export function MatchRoomScreen({
   const proofs = record?.exchangeProofs || [];
   const hasProof = (pt: ExchangeProofType) =>
     proofs.some((p) => p.uploadedByUserId === user?.id && p.proofType === pt && p.aiAudit?.passed);
+  const stepIndex = isTerminal
+    ? 4
+    : match.meetupOtpVerified && record?.mutualProofsVerified
+      ? 3
+      : match.meetupOtpVerified
+        ? 2
+        : 1;
+  const meetupCoords = match.meetupPoint?.coordinates;
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
         <Pressable onPress={navigation.goBack} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={20} color={Colors.navy} />
@@ -381,6 +390,75 @@ export function MatchRoomScreen({
         <ScrollView contentContainerStyle={styles.scroll}>
           {err ? <Text style={styles.errBox}>{err}</Text> : null}
           {notice ? <Text style={styles.okBox}>{notice}</Text> : null}
+
+          {/* 4-Step Active Match Progress Tracker + Side-by-Side Breakdown */}
+          <View style={styles.card}>
+            <View style={styles.stepRow}>
+              {[
+                { n: 1, label: 'Matched' },
+                { n: 2, label: 'OTP & Face' },
+                { n: 3, label: 'AI Proofs' },
+                { n: 4, label: 'Confirmed' },
+              ].map((s) => (
+                <View key={s.n} style={styles.stepCol}>
+                  <View style={[styles.stepBadge, stepIndex >= s.n && styles.stepBadgeDone]}>
+                    <Text style={[styles.stepNum, stepIndex >= s.n && { color: '#FFF' }]}>{s.n}</Text>
+                  </View>
+                  <Text style={styles.stepLbl}>{s.label}</Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.splitRow}>
+              <View style={[styles.splitCard, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
+                <Text style={styles.splitTag}>YOU {isCashGiver ? 'GIVE CASH' : 'SEND UPI'}</Text>
+                <Text style={styles.splitAmt}>{formatINR(match.agreedAmount)}</Text>
+                <Text style={styles.splitSub}>{isCashGiver ? 'Hand over physical cash' : 'Pay to verified peer UPI'}</Text>
+              </View>
+              <View style={[styles.splitCard, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE' }]}>
+                <Text style={styles.splitTag}>YOU {isCashGiver ? 'GET UPI' : 'COLLECT CASH'}</Text>
+                <Text style={styles.splitAmt}>{formatINR(match.agreedAmount)}</Text>
+                <Text style={styles.splitSub}>{isCashGiver ? 'Receive into your UPI' : 'Count notes face-to-face'}</Text>
+              </View>
+            </View>
+
+            <View style={styles.meetupRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.meta}>Meetup Spot ({match.distanceKm.toFixed(1)} km away)</Text>
+                <Text style={styles.cardTitle} numberOfLines={1}>
+                  {match.meetupPoint?.label || 'Public Meetup Point (Coordinate in chat)'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  const q = meetupCoords?.length === 2
+                    ? `${meetupCoords[1]},${meetupCoords[0]}`
+                    : encodeURIComponent(match.meetupPoint?.label || 'Nearest Metro Station');
+                  void Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${q}`);
+                }}
+                style={styles.dirMapBtn}
+              >
+                <Ionicons name="navigate" size={14} color="#FFF" />
+                <Text style={styles.dirMapText}>Directions</Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {record?.completionStatus === 'COMPLETED' && (
+            <View style={styles.receiptCard}>
+              <Ionicons name="checkmark-circle" size={32} color="#059669" />
+              <Text style={styles.receiptTitle}>Exchange Successful! ✓</Text>
+              <Text style={styles.receiptSub}>
+                Both parties verified &amp; confirmed {formatINR(match.agreedAmount)}.
+              </Text>
+              <View style={styles.receiptBox}>
+                <Text style={styles.receiptCode}>Receipt Code: {record.exchangeCode}</Text>
+                {upiRefInput.trim() ? (
+                  <Text style={styles.receiptMeta}>UPI UTR: {upiRefInput.trim()}</Text>
+                ) : null}
+              </View>
+            </View>
+          )}
 
           {/* Verified Legal Name & Anti-Mule Box */}
           <View style={styles.legalCard}>
@@ -689,6 +767,15 @@ export function MatchRoomScreen({
                 </View>
               );
             })}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 4 }}>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {['On my way', 'Reached meetup spot', 'Where are you?', 'Done!'].map((q) => (
+                  <Pressable key={q} onPress={() => void sendChat(q)} style={styles.quickReplyPill}>
+                    <Text style={styles.quickReplyText}>{q}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </ScrollView>
             <View style={styles.chatInputRow}>
               <TextInput
                 value={chatInput}
@@ -696,7 +783,7 @@ export function MatchRoomScreen({
                 placeholder="Coordinate public meetup spot..."
                 style={[styles.input, { flex: 1 }]}
               />
-              <Pressable onPress={sendChat} style={styles.sendChatBtn}>
+              <Pressable onPress={() => void sendChat()} style={styles.sendChatBtn}>
                 <Ionicons name="send" size={18} color="#FFF" />
               </Pressable>
             </View>
@@ -837,4 +924,26 @@ const styles = StyleSheet.create({
   bubbleText: { fontSize: 12, color: Colors.navy },
   chatInputRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
   sendChatBtn: { backgroundColor: Colors.primary, borderRadius: 12, width: 44, justifyContent: 'center', alignItems: 'center' },
+  stepRow: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 4 },
+  stepCol: { alignItems: 'center', flex: 1, gap: 3 },
+  stepBadge: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
+  stepBadgeDone: { backgroundColor: Colors.primary },
+  stepNum: { fontSize: 11, fontWeight: '900', color: Colors.textMuted },
+  stepLbl: { fontSize: 10, fontWeight: '700', color: Colors.navy },
+  splitRow: { flexDirection: 'row', gap: 8 },
+  splitCard: { flex: 1, borderRadius: 14, padding: 10, borderWidth: 1, gap: 2 },
+  splitTag: { fontSize: 10, fontWeight: '900', color: Colors.navy },
+  splitAmt: { fontSize: 16, fontWeight: '900', color: Colors.navy },
+  splitSub: { fontSize: 10, color: Colors.textMuted },
+  meetupRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  dirMapBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.primary, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10 },
+  dirMapText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  receiptCard: { backgroundColor: '#ECFDF5', borderRadius: 18, padding: 16, alignItems: 'center', gap: 6, borderWidth: 1, borderColor: '#A7F3D0' },
+  receiptTitle: { fontSize: 17, fontWeight: '900', color: '#065F46' },
+  receiptSub: { fontSize: 12, color: '#047857', textAlign: 'center' },
+  receiptBox: { backgroundColor: '#FFF', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 8, alignItems: 'center', marginTop: 2 },
+  receiptCode: { fontSize: 12, fontWeight: '900', color: Colors.navy },
+  receiptMeta: { fontSize: 11, color: Colors.textMuted, marginTop: 2 },
+  quickReplyPill: { backgroundColor: Colors.primarySoft, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 6 },
+  quickReplyText: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
 });

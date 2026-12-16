@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,13 +13,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
-import { ActiveMatchDetail } from '../types';
+import { ActiveMatchDetail, RapidoBroadcastItem } from '../types';
 
 export function MatchesScreen({
   navigation,
 }: {
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
+  const [tab, setTab] = useState<'incoming' | 'active' | 'history'>('incoming');
   const [matches, setMatches] = useState<ActiveMatchDetail[]>([]);
   const [invitations, setInvitations] = useState<
     Array<{
@@ -31,18 +33,41 @@ export function MatchesScreen({
       receiver: { name: string; verifiedLegalName?: string };
     }>
   >([]);
+  const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
+  const [history, setHistory] = useState<
+    Array<{
+      id: string;
+      exchangeCode: string;
+      matchId: string;
+      agreedAmount: number;
+      completionStatus: string;
+      direction: string;
+      counterparty?: { name: string } | null;
+      createdAt?: string;
+    }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
 
   const loadAll = useCallback(async () => {
     try {
-      const [mRes, iRes] = await Promise.all([
+      const [mRes, iRes, bRes, hRes] = await Promise.all([
         api.get('/matches/active'),
         api.get('/matches/invitations'),
+        api.get('/requests/nearby-broadcasts').catch(() => null),
+        api.get('/exchanges/history?limit=25').catch(() => null),
       ]);
-      setMatches(mRes.data?.data?.matches || []);
-      setInvitations(iRes.data?.data?.invitations || []);
+      const nextMatches = mRes.data?.data?.matches || [];
+      const nextInvites = iRes.data?.data?.invitations || [];
+      const nextBroadcasts = bRes?.data?.data?.broadcasts || [];
+      setMatches(nextMatches);
+      setInvitations(nextInvites);
+      setBroadcasts(nextBroadcasts);
+      setHistory(hRes?.data?.data?.exchanges || []);
+      if (nextInvites.length === 0 && nextBroadcasts.length === 0 && nextMatches.length > 0) {
+        setTab((prev) => (prev === 'incoming' ? 'active' : prev));
+      }
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
@@ -74,11 +99,48 @@ export function MatchesScreen({
     }
   };
 
+  const acceptBroadcast = async (requestId: string) => {
+    setErr('');
+    try {
+      let coords: { latitude?: number; longitude?: number } = {};
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm.granted) {
+          const pos = await Location.getLastKnownPositionAsync();
+          if (pos) coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+        }
+      } catch {
+        // Optional GPS
+      }
+      const res = await api.post(`/requests/${requestId}/accept-broadcast`, coords);
+      navigation.navigate('MatchRoom', { matchId: res.data.data.match.id });
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.topBar}>
-        <Text style={styles.title}>Matches &amp; Invites</Text>
+        <Text style={styles.title}>Requests, Matches &amp; History</Text>
       </View>
+
+      <View style={styles.segRow}>
+        {[
+          { id: 'incoming' as const, label: `Incoming (${invitations.length + broadcasts.length})` },
+          { id: 'active' as const, label: `Active (${matches.length})` },
+          { id: 'history' as const, label: `History (${history.length})` },
+        ].map((t) => (
+          <Pressable
+            key={t.id}
+            onPress={() => setTab(t.id)}
+            style={[styles.segBtn, tab === t.id && styles.segBtnActive]}
+          >
+            <Text style={[styles.segText, tab === t.id && styles.segTextActive]}>{t.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
@@ -89,69 +151,140 @@ export function MatchesScreen({
           <ActivityIndicator size="large" color={Colors.primary} style={{ marginTop: 40 }} />
         ) : (
           <>
-            {invitations.length > 0 && (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Incoming Invitations ({invitations.length})</Text>
-                {invitations.map((inv) => (
-                  <View key={inv.id} style={styles.card}>
-                    <Text style={styles.name}>
-                      {inv.requester.verifiedLegalName || inv.requester.name} · {formatINR(inv.agreedAmount)}
-                    </Text>
-                    <Text style={styles.meta}>
-                      {inv.direction} · {inv.distanceKm.toFixed(1)} km away
-                    </Text>
-                    {inv.role === 'RECEIVER' && (
-                      <View style={styles.actionRow}>
-                        <Pressable
-                          onPress={() => respondInvite(inv.id, 'accept')}
-                          style={styles.acceptBtn}
-                        >
-                          <Text style={styles.acceptText}>Accept</Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => respondInvite(inv.id, 'reject')}
-                          style={styles.rejectBtn}
-                        >
-                          <Text style={styles.rejectText}>Decline</Text>
+            {tab === 'incoming' && (
+              <>
+                {invitations.length === 0 && broadcasts.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Ionicons name="mail-open-outline" size={28} color="#94A3B8" />
+                    <Text style={styles.emptyText}>No incoming invites or nearby requests yet.</Text>
+                  </View>
+                ) : null}
+
+                {invitations.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Direct Match Invitations ({invitations.length})</Text>
+                    {invitations.map((inv) => (
+                      <View key={inv.id} style={styles.card}>
+                        <Text style={styles.name}>
+                          {inv.requester.verifiedLegalName || inv.requester.name} · {formatINR(inv.agreedAmount)}
+                        </Text>
+                        <Text style={styles.meta}>
+                          {inv.direction} · {inv.distanceKm.toFixed(1)} km away
+                        </Text>
+                        {inv.role === 'RECEIVER' ? (
+                          <View style={styles.actionRow}>
+                            <Pressable
+                              onPress={() => respondInvite(inv.id, 'accept')}
+                              style={styles.acceptBtn}
+                            >
+                              <Text style={styles.acceptText}>Accept</Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() => respondInvite(inv.id, 'reject')}
+                              style={styles.rejectBtn}
+                            >
+                              <Text style={styles.rejectText}>Decline</Text>
+                            </Pressable>
+                          </View>
+                        ) : (
+                          <Text style={styles.meta}>Sent by you — waiting for counterparty response</Text>
+                        )}
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {broadcasts.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Nearby Open Broadcasts ({broadcasts.length})</Text>
+                    {broadcasts.map((b) => (
+                      <View key={b.requestId} style={styles.card}>
+                        <View style={styles.rowBetween}>
+                          <Text style={styles.name}>
+                            {b.requester.verifiedLegalName || b.requester.name} · {formatINR(b.amount)}
+                          </Text>
+                          <View style={styles.statusPill}>
+                            <Text style={styles.statusText}>{b.distanceKm.toFixed(1)} km</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.meta}>
+                          {b.direction === 'CASH_TO_UPI' ? 'Has Cash → Wants UPI' : 'Has UPI → Wants Cash'} · {b.areaLabel}
+                        </Text>
+                        <Pressable onPress={() => acceptBroadcast(b.requestId)} style={styles.acceptBtn}>
+                          <Text style={styles.acceptText}>Accept Broadcast &amp; Start Match</Text>
                         </Pressable>
                       </View>
-                    )}
+                    ))}
                   </View>
-                ))}
+                )}
+              </>
+            )}
+
+            {tab === 'active' && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Active Matches ({matches.length})</Text>
+                {matches.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Ionicons name="swap-horizontal" size={28} color="#94A3B8" />
+                    <Text style={styles.emptyText}>No active matches right now.</Text>
+                  </View>
+                ) : (
+                  matches.map((m) => (
+                    <Pressable
+                      key={m.id}
+                      onPress={() => navigation.navigate('MatchRoom', { matchId: m.id })}
+                      style={styles.card}
+                    >
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.name}>
+                          {m.counterparty.verifiedLegalName || m.counterparty.name}
+                        </Text>
+                        <View style={styles.statusPill}>
+                          <Text style={styles.statusText}>{m.status}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.meta}>
+                        {formatINR(m.agreedAmount)} · {m.direction === 'CASH_TO_UPI' ? 'Cash ↔ UPI' : 'UPI ↔ Cash'} ·{' '}
+                        {m.meetupOtpVerified ? 'OTP Verified' : 'Meetup Pending'}
+                      </Text>
+                      <Text style={styles.openLink}>Open Match Room →</Text>
+                    </Pressable>
+                  ))
+                )}
               </View>
             )}
 
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Active Matches ({matches.length})</Text>
-              {matches.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Ionicons name="swap-horizontal" size={28} color="#94A3B8" />
-                  <Text style={styles.emptyText}>No active matches right now.</Text>
-                </View>
-              ) : (
-                matches.map((m) => (
-                  <Pressable
-                    key={m.id}
-                    onPress={() => navigation.navigate('MatchRoom', { matchId: m.id })}
-                    style={styles.card}
-                  >
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.name}>
-                        {m.counterparty.verifiedLegalName || m.counterparty.name}
-                      </Text>
-                      <View style={styles.statusPill}>
-                        <Text style={styles.statusText}>{m.status}</Text>
+            {tab === 'history' && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Exchange History ({history.length})</Text>
+                {history.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Ionicons name="time-outline" size={28} color="#94A3B8" />
+                    <Text style={styles.emptyText}>No completed or past exchanges yet.</Text>
+                  </View>
+                ) : (
+                  history.map((h) => (
+                    <Pressable
+                      key={h.id}
+                      onPress={() => h.matchId && navigation.navigate('MatchRoom', { matchId: h.matchId })}
+                      style={styles.card}
+                    >
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.name}>
+                          {h.counterparty?.name || 'Peer'} · {formatINR(h.agreedAmount)}
+                        </Text>
+                        <View style={styles.statusPill}>
+                          <Text style={styles.statusText}>{h.completionStatus}</Text>
+                        </View>
                       </View>
-                    </View>
-                    <Text style={styles.meta}>
-                      {formatINR(m.agreedAmount)} · {m.direction === 'CASH_TO_UPI' ? 'Cash ↔ UPI' : 'UPI ↔ Cash'} ·{' '}
-                      {m.meetupOtpVerified ? 'OTP Verified' : 'Meetup Pending'}
-                    </Text>
-                    <Text style={styles.openLink}>Open Match Room →</Text>
-                  </Pressable>
-                ))
-              )}
-            </View>
+                      <Text style={styles.meta}>
+                        Code: {h.exchangeCode} · {h.direction === 'CASH_TO_UPI' ? 'Cash ↔ UPI' : 'UPI ↔ Cash'}
+                      </Text>
+                    </Pressable>
+                  ))
+                )}
+              </View>
+            )}
           </>
         )}
       </ScrollView>
@@ -169,6 +302,19 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.border,
   },
   title: { fontSize: 18, fontWeight: '900', color: Colors.navy },
+  segRow: {
+    flexDirection: 'row',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    backgroundColor: '#FFF',
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  segBtn: { flex: 1, paddingVertical: 8, borderRadius: 10, backgroundColor: '#F1F5F9', alignItems: 'center' },
+  segBtnActive: { backgroundColor: Colors.primary },
+  segText: { fontSize: 11, fontWeight: '800', color: Colors.textMuted },
+  segTextActive: { color: '#FFF' },
   scroll: { padding: 16, gap: 14, paddingBottom: 32 },
   section: { gap: 10 },
   sectionTitle: { fontSize: 14, fontWeight: '800', color: Colors.navy },

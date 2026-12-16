@@ -1,0 +1,766 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import * as Location from 'expo-location';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
+import { api, getApiErrorMessage } from '../services/api';
+import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
+import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer } from '../types';
+
+const PRESET_AMOUNTS = [500, 1000, 2000, 5000, 10000];
+const RADIUS_OPTIONS = [1, 2, 5, 10, 25];
+const EXPIRY_OPTIONS = [15, 30, 60];
+
+export function CreateRequestScreen({
+  route,
+  navigation,
+}: {
+  route?: { params?: { direction?: ExchangeDirection; amount?: number } };
+  navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
+}) {
+  const { user } = useAuth();
+  const { socket } = useSocket();
+
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [direction, setDirection] = useState<ExchangeDirection>(
+    route?.params?.direction || 'CASH_TO_UPI'
+  );
+  const [amount, setAmount] = useState(
+    route?.params?.amount && route.params.amount >= 100 ? String(route.params.amount) : '1000'
+  );
+  const [allowPartial, setAllowPartial] = useState(false);
+  const [minPartialAmount, setMinPartialAmount] = useState('500');
+  const [note, setNote] = useState('');
+
+  const [radiusKm, setRadiusKm] = useState(5);
+  const [expiryMinutes, setExpiryMinutes] = useState(30);
+  const [areaLabel, setAreaLabel] = useState(user?.currentAreaLabel || 'Live GPS Spot');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    const c = user?.currentLocation?.coordinates;
+    if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) {
+      return { lat: c[1], lng: c[0] };
+    }
+    return null;
+  });
+
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeSuggestions, setPlaceSuggestions] = useState<
+    Array<{ label: string; placeName: string; latitude: number; longitude: number }>
+  >([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<CandidateMatch[]>([]);
+  const [nearbyPeers, setNearbyPeers] = useState<NearbyOnlinePeer[]>([]);
+  const [invitedIds, setInvitedIds] = useState<string[]>([]);
+
+  const [busy, setBusy] = useState(false);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const detectGps = useCallback(async () => {
+    setGpsBusy(true);
+    setErr('');
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setErr('Enable GPS location permission or search your meetup area below.');
+        return null;
+      }
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const live = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      setCoords(live);
+      try {
+        const rev = await api.get(`/maps/reverse?lat=${live.lat}&lng=${live.lng}`);
+        const label = rev.data?.data?.areaLabel as string | undefined;
+        if (label) setAreaLabel(label);
+      } catch {
+        // Optional reverse geocode
+      }
+      return live;
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+      return null;
+    } finally {
+      setGpsBusy(false);
+    }
+  }, []);
+
+  const loadActiveAndMatches = useCallback(async () => {
+    try {
+      const res = await api.get('/requests/active');
+      const data = res.data?.data as {
+        request?: { id: string; amount: number; direction: ExchangeDirection; searchRadiusKm: number; areaLabel: string } | null;
+        candidates?: CandidateMatch[];
+        nearbyPeers?: NearbyOnlinePeer[];
+      };
+      if (data?.request?.id) {
+        setActiveRequestId(data.request.id);
+        setCandidates(data.candidates || []);
+        setNearbyPeers(data.nearbyPeers || []);
+      } else {
+        setActiveRequestId(null);
+      }
+    } catch {
+      // Ignore transient poll error
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      if (!coords) await detectGps();
+      const res = await api.get('/requests/active').catch(() => null);
+      const data = res?.data?.data;
+      if (data?.request?.id) {
+        setActiveRequestId(data.request.id);
+        setCandidates(data.candidates || []);
+        setNearbyPeers(data.nearbyPeers || []);
+        setStep(5);
+      }
+    })();
+  }, [coords, detectGps]);
+
+  useEffect(() => {
+    if (!socket || step !== 5) return;
+    const refresh = () => void loadActiveAndMatches();
+    socket.on('match:accepted', refresh);
+    socket.on('request:nearby_broadcast', refresh);
+    return () => {
+      socket.off('match:accepted', refresh);
+      socket.off('request:nearby_broadcast', refresh);
+    };
+  }, [loadActiveAndMatches, socket, step]);
+
+  const handlePlaceSearch = async (text: string) => {
+    setPlaceQuery(text);
+    if (text.trim().length < 2) {
+      setPlaceSuggestions([]);
+      return;
+    }
+    setSearchingPlaces(true);
+    try {
+      const q = encodeURIComponent(text.trim());
+      const geo = coords ? `&lat=${coords.lat}&lng=${coords.lng}` : '';
+      const res = await api.get(`/maps/search?q=${q}${geo}`);
+      setPlaceSuggestions(res.data?.data?.places || []);
+    } catch {
+      setPlaceSuggestions([]);
+    } finally {
+      setSearchingPlaces(false);
+    }
+  };
+
+  const broadcastRequest = async () => {
+    setErr('');
+    setNotice('');
+    const numAmt = Number(amount);
+    if (!Number.isFinite(numAmt) || numAmt < 100 || numAmt > 50000) {
+      setErr('Amount must be between ₹100 and ₹50,000.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const live = coords || (await detectGps());
+      if (!live) {
+        setErr('GPS or area selection is required to locate nearby verified peers.');
+        return;
+      }
+      const res = await api.post('/requests', {
+        direction,
+        amount: numAmt,
+        allowPartial,
+        ...(allowPartial ? { minPartialAmount: Math.min(numAmt, Math.max(100, Number(minPartialAmount) || 500)) } : {}),
+        latitude: live.lat,
+        longitude: live.lng,
+        areaLabel: areaLabel.trim() || 'Live GPS Spot',
+        searchRadiusKm: radiusKm,
+        expiryMinutes,
+        ...(note.trim() ? { note: note.trim() } : {}),
+      });
+      setActiveRequestId(res.data.data.request.id);
+      setCandidates(res.data.data.candidates || []);
+      await loadActiveAndMatches();
+      setStep(5);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendInvite = async (targetRequestId: string) => {
+    if (!activeRequestId) return;
+    setErr('');
+    setBusy(true);
+    try {
+      await api.post('/matching/invite', {
+        requesterRequestId: activeRequestId,
+        targetRequestId,
+      });
+      setInvitedIds((prev) => [...prev, targetRequestId]);
+      setNotice('Match invitation sent! Waiting for peer to accept.');
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const expandRadius = async (newRadius: number) => {
+    if (!activeRequestId) return;
+    setErr('');
+    setBusy(true);
+    try {
+      await api.patch(`/requests/${activeRequestId}/radius`, { searchRadiusKm: newRadius });
+      setRadiusKm(newRadius);
+      await loadActiveAndMatches();
+      setNotice(`Search radius expanded to ${newRadius} km!`);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelActive = async () => {
+    if (!activeRequestId) return;
+    setBusy(true);
+    try {
+      await api.delete(`/requests/${activeRequestId}`);
+      setActiveRequestId(null);
+      setCandidates([]);
+      setStep(1);
+      setNotice('Request cancelled.');
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+      <View style={styles.topBar}>
+        <Pressable onPress={() => (step > 1 && step < 5 ? setStep((step - 1) as 1 | 2 | 3 | 4) : navigation.goBack())} style={styles.backBtn}>
+          <Ionicons name="arrow-back" size={20} color={Colors.navy} />
+        </Pressable>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.topTitle}>Create Request</Text>
+          <Text style={styles.topSub}>Step {step} of 5 · Ranked Peer Matchmaking</Text>
+        </View>
+      </View>
+
+      {/* 5-Step Progress Indicator */}
+      <View style={styles.stepBar}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <Pressable
+            key={n}
+            onPress={() => {
+              if (n <= step && step < 5) setStep(n as 1 | 2 | 3 | 4 | 5);
+            }}
+            style={styles.stepDotWrap}
+          >
+            <View style={[styles.stepDot, step >= n && styles.stepDotActive, step === n && styles.stepDotCurrent]}>
+              <Text style={[styles.stepDotText, step >= n && { color: '#FFF' }]}>{n}</Text>
+            </View>
+            {n < 5 ? <View style={[styles.stepLine, step > n && styles.stepLineActive]} /> : null}
+          </Pressable>
+        ))}
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {err ? (
+          <View style={styles.errBox}>
+            <Text style={styles.errText}>{err}</Text>
+          </View>
+        ) : null}
+        {notice ? (
+          <View style={styles.okBox}>
+            <Text style={styles.okText}>{notice}</Text>
+          </View>
+        ) : null}
+
+        {step === 1 && (
+          <View style={styles.card}>
+            <Text style={styles.heading}>What do you have?</Text>
+            <Text style={styles.sub}>Choose your exchange direction so we only show opposite-side verified peers.</Text>
+
+            <Pressable
+              onPress={() => setDirection('CASH_TO_UPI')}
+              style={[styles.bigDirCard, direction === 'CASH_TO_UPI' && styles.bigDirActive]}
+            >
+              <View style={[styles.dirIcon, { backgroundColor: '#DCFCE7' }]}>
+                <Ionicons name="cash-outline" size={26} color="#059669" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dirTitle}>I Have Cash → Need UPI</Text>
+                <Text style={styles.dirDesc}>Give physical cash notes &amp; receive instant UPI transfer.</Text>
+              </View>
+              <Ionicons
+                name={direction === 'CASH_TO_UPI' ? 'checkmark-circle' : 'ellipse-outline'}
+                size={22}
+                color={direction === 'CASH_TO_UPI' ? Colors.primary : '#CBD5E1'}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => setDirection('UPI_TO_CASH')}
+              style={[styles.bigDirCard, direction === 'UPI_TO_CASH' && styles.bigDirActive]}
+            >
+              <View style={[styles.dirIcon, { backgroundColor: '#EDE9FE' }]}>
+                <Ionicons name="phone-portrait-outline" size={26} color={Colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dirTitle}>I Have UPI → Need Cash</Text>
+                <Text style={styles.dirDesc}>Pay via UPI at meetup &amp; collect physical cash notes.</Text>
+              </View>
+              <Ionicons
+                name={direction === 'UPI_TO_CASH' ? 'checkmark-circle' : 'ellipse-outline'}
+                size={22}
+                color={direction === 'UPI_TO_CASH' ? Colors.primary : '#CBD5E1'}
+              />
+            </Pressable>
+
+            <Pressable onPress={() => setStep(2)} style={styles.primaryBtn}>
+              <Text style={styles.primaryBtnText}>Next: Enter Amount →</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {step === 2 && (
+          <View style={styles.card}>
+            <Text style={styles.heading}>How much INR?</Text>
+            <Text style={styles.sub}>Pick a preset or enter custom amount (₹100 – ₹50,000).</Text>
+
+            <View style={styles.presetGrid}>
+              {PRESET_AMOUNTS.map((amt) => (
+                <Pressable
+                  key={amt}
+                  onPress={() => setAmount(String(amt))}
+                  style={[styles.chip, Number(amount) === amt && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, Number(amount) === amt && { color: '#FFF' }]}>
+                    {formatINR(amt)}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.label}>Custom Amount (₹)</Text>
+            <TextInput
+              value={amount}
+              onChangeText={setAmount}
+              keyboardType="number-pad"
+              placeholder="1000"
+              style={styles.input}
+            />
+
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.switchTitle}>Allow Partial Matches</Text>
+                <Text style={styles.switchSub}>Match with peers carrying slightly less than full amount</Text>
+              </View>
+              <Switch
+                value={allowPartial}
+                onValueChange={setAllowPartial}
+                trackColor={{ false: '#CBD5E1', true: '#C4B5FD' }}
+                thumbColor={allowPartial ? Colors.primary : '#F8FAFC'}
+              />
+            </View>
+
+            {allowPartial && (
+              <>
+                <Text style={styles.label}>Minimum Partial Amount (₹)</Text>
+                <TextInput
+                  value={minPartialAmount}
+                  onChangeText={setMinPartialAmount}
+                  keyboardType="number-pad"
+                  placeholder="500"
+                  style={styles.input}
+                />
+              </>
+            )}
+
+            <Text style={styles.label}>Meetup Note (Optional — no phone/UPI IDs)</Text>
+            <TextInput
+              value={note}
+              onChangeText={setNote}
+              placeholder="e.g. Prefer ₹500 notes at Metro Gate 2"
+              style={styles.input}
+            />
+
+            <View style={styles.rowGap}>
+              <Pressable onPress={() => setStep(1)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryText}>← Back</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  const n = Number(amount);
+                  if (!Number.isFinite(n) || n < 100 || n > 50000) {
+                    setErr('Enter an amount between ₹100 and ₹50,000.');
+                    return;
+                  }
+                  setErr('');
+                  setStep(3);
+                }}
+                style={[styles.primaryBtn, { flex: 1 }]}
+              >
+                <Text style={styles.primaryBtnText}>Next: Location &amp; Radius →</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {step === 3 && (
+          <View style={styles.card}>
+            <Text style={styles.heading}>Location &amp; Search Radius</Text>
+            <Text style={styles.sub}>Only approximate zone is shown publicly until both parties accept.</Text>
+
+            <Pressable onPress={detectGps} disabled={gpsBusy} style={styles.gpsBtn}>
+              <Ionicons name="locate" size={18} color={Colors.primary} />
+              <Text style={styles.gpsBtnText}>
+                {gpsBusy ? 'Detecting Live GPS...' : coords ? `GPS Active (${areaLabel})` : 'Detect Live GPS'}
+              </Text>
+            </Pressable>
+
+            <Text style={styles.label}>Search Landmark / Area</Text>
+            <TextInput
+              value={placeQuery}
+              onChangeText={handlePlaceSearch}
+              placeholder="Search metro station, mall, locality..."
+              style={styles.input}
+            />
+            {searchingPlaces ? <ActivityIndicator color={Colors.primary} /> : null}
+            {placeSuggestions.slice(0, 4).map((p) => (
+              <Pressable
+                key={`${p.label}-${p.latitude}`}
+                onPress={() => {
+                  setCoords({ lat: p.latitude, lng: p.longitude });
+                  setAreaLabel(p.label);
+                  setPlaceQuery(p.label);
+                  setPlaceSuggestions([]);
+                }}
+                style={styles.placeItem}
+              >
+                <Ionicons name="location-outline" size={16} color={Colors.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.placeName}>{p.label}</Text>
+                  <Text style={styles.placeSub} numberOfLines={1}>{p.placeName}</Text>
+                </View>
+              </Pressable>
+            ))}
+
+            <Text style={styles.label}>Selected Area Label</Text>
+            <TextInput value={areaLabel} onChangeText={setAreaLabel} style={styles.input} />
+
+            <Text style={styles.label}>Search Radius</Text>
+            <View style={styles.presetGrid}>
+              {RADIUS_OPTIONS.map((r) => (
+                <Pressable
+                  key={r}
+                  onPress={() => setRadiusKm(r)}
+                  style={[styles.chip, radiusKm === r && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, radiusKm === r && { color: '#FFF' }]}>{r} km</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.label}>Request Expiry</Text>
+            <View style={styles.presetGrid}>
+              {EXPIRY_OPTIONS.map((m) => (
+                <Pressable
+                  key={m}
+                  onPress={() => setExpiryMinutes(m)}
+                  style={[styles.chip, expiryMinutes === m && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, expiryMinutes === m && { color: '#FFF' }]}>{m} min</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <View style={styles.rowGap}>
+              <Pressable onPress={() => setStep(2)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryText}>← Back</Text>
+              </Pressable>
+              <Pressable onPress={() => setStep(4)} style={[styles.primaryBtn, { flex: 1 }]}>
+                <Text style={styles.primaryBtnText}>Next: Review Request →</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {step === 4 && (
+          <View style={styles.card}>
+            <Text style={styles.heading}>Review &amp; Broadcast</Text>
+            <View style={styles.summaryBox}>
+              <Text style={styles.sumRow}>
+                Direction: <Text style={styles.sumVal}>{direction === 'CASH_TO_UPI' ? 'Give Cash → Get UPI' : 'Pay UPI → Get Cash'}</Text>
+              </Text>
+              <Text style={styles.sumRow}>
+                Amount: <Text style={styles.sumVal}>{formatINR(Number(amount) || 0)}</Text>
+              </Text>
+              <Text style={styles.sumRow}>
+                Partial Match: <Text style={styles.sumVal}>{allowPartial ? `Yes (min ${formatINR(Number(minPartialAmount) || 500)})` : 'Exact only'}</Text>
+              </Text>
+              <Text style={styles.sumRow}>
+                Meetup Zone: <Text style={styles.sumVal}>{areaLabel} ({radiusKm} km radius)</Text>
+              </Text>
+              <Text style={styles.sumRow}>
+                Valid For: <Text style={styles.sumVal}>{expiryMinutes} minutes</Text>
+              </Text>
+            </View>
+
+            <View style={styles.rowGap}>
+              <Pressable onPress={() => setStep(3)} style={styles.secondaryBtn}>
+                <Text style={styles.secondaryText}>← Edit</Text>
+              </Pressable>
+              <Pressable onPress={broadcastRequest} disabled={busy} style={[styles.primaryBtn, { flex: 1 }]}>
+                {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryBtnText}>Find &amp; Broadcast Match</Text>}
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {step === 5 && (
+          <View style={{ gap: 12 }}>
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.heading}>Live Ranked Matches ({candidates.length})</Text>
+                <Pressable onPress={loadActiveAndMatches}>
+                  <Ionicons name="refresh" size={20} color={Colors.primary} />
+                </Pressable>
+              </View>
+              <Text style={styles.sub}>
+                Broadcasting {formatINR(Number(amount) || 0)} near {areaLabel} ({radiusKm} km)
+              </Text>
+
+              <View style={[styles.presetGrid, { marginTop: 6 }]}>
+                {[5, 10, 25].map((r) => (
+                  <Pressable key={r} onPress={() => expandRadius(r)} style={styles.chip}>
+                    <Text style={styles.chipText}>Expand {r}km</Text>
+                  </Pressable>
+                ))}
+                <Pressable onPress={cancelActive} style={[styles.chip, { borderColor: '#FECACA', backgroundColor: '#FEF2F2' }]}>
+                  <Text style={[styles.chipText, { color: Colors.danger }]}>Cancel Request</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {candidates.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.emptyTitle}>No instant ranked candidates yet</Text>
+                <Text style={styles.sub}>
+                  Your request is live for nearby verified peers. Expand radius or ask FlipZo AI Concierge for help.
+                </Text>
+                <Pressable onPress={() => navigation.navigate('AiConcierge')} style={styles.primaryBtn}>
+                  <Text style={styles.primaryBtnText}>Ask FlipZo AI Concierge</Text>
+                </Pressable>
+              </View>
+            ) : (
+              candidates.map((c) => {
+                const invited = invitedIds.includes(c.requestId);
+                return (
+                  <View key={c.requestId} style={styles.card}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.candName}>{c.user.verifiedLegalName || c.user.name}</Text>
+                      <View style={styles.scorePill}>
+                        <Text style={styles.scoreText}>Match {Math.round(c.matchScore)}%</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.sub}>
+                      {formatINR(c.agreedAmount)} · {formatDistanceCompact(c.distanceKm)} · ★ {c.user.reputation?.score?.toFixed(1) || '5.0'} · {c.areaLabel}
+                    </Text>
+                    <Pressable
+                      disabled={invited || busy}
+                      onPress={() => sendInvite(c.requestId)}
+                      style={[styles.primaryBtn, invited && { backgroundColor: Colors.success }]}
+                    >
+                      <Text style={styles.primaryBtnText}>{invited ? 'Invitation Sent ✓' : 'Send Match Invitation'}</Text>
+                    </Pressable>
+                  </View>
+                );
+              })
+            )}
+
+            {nearbyPeers.length > 0 && (
+              <View style={styles.card}>
+                <Text style={styles.heading}>Online Verified Peers Nearby ({nearbyPeers.length})</Text>
+                {nearbyPeers.map((p) => (
+                  <View key={p.user.id} style={styles.peerRow}>
+                    <Text style={styles.placeName}>{p.user.name}</Text>
+                    <Text style={styles.placeSub}>
+                      {formatDistanceCompact(p.distanceKm)} · {p.areaLabel}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: Colors.bg },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: Colors.card,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  backBtn: { padding: 6, borderRadius: 10, backgroundColor: Colors.primarySoft },
+  topTitle: { fontSize: 17, fontWeight: '900', color: Colors.navy },
+  topSub: { fontSize: 12, fontWeight: '600', color: Colors.textMuted },
+  stepBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    backgroundColor: Colors.card,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  stepDotWrap: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  stepDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepDotActive: { backgroundColor: Colors.primary },
+  stepDotCurrent: { borderWidth: 2, borderColor: '#C4B5FD' },
+  stepDotText: { fontSize: 11, fontWeight: '900', color: Colors.textMuted },
+  stepLine: { flex: 1, height: 2, backgroundColor: '#E2E8F0', marginHorizontal: 4 },
+  stepLineActive: { backgroundColor: Colors.primary },
+  scroll: { padding: 16, gap: 14, paddingBottom: 32 },
+  card: {
+    backgroundColor: Colors.card,
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 10,
+  },
+  heading: { fontSize: 17, fontWeight: '900', color: Colors.navy },
+  sub: { fontSize: 12, fontWeight: '600', color: Colors.textMuted, lineHeight: 17 },
+  bigDirCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    backgroundColor: '#FAFAFF',
+  },
+  bigDirActive: { borderColor: Colors.primary, backgroundColor: Colors.primarySoft },
+  dirIcon: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  dirTitle: { fontSize: 14, fontWeight: '900', color: Colors.navy },
+  dirDesc: { fontSize: 11, fontWeight: '600', color: Colors.textMuted, marginTop: 2 },
+  presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: '#FAFAFF',
+  },
+  chipActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  chipText: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  label: { fontSize: 12, fontWeight: '800', color: Colors.navy, marginTop: 4 },
+  input: {
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    backgroundColor: '#FAFAFF',
+    color: Colors.navy,
+  },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
+  switchTitle: { fontSize: 13, fontWeight: '800', color: Colors.navy },
+  switchSub: { fontSize: 11, color: Colors.textMuted },
+  gpsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.primarySoft,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+  gpsBtnText: { fontSize: 13, fontWeight: '800', color: Colors.primaryDark },
+  placeItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  placeName: { fontSize: 13, fontWeight: '800', color: Colors.navy },
+  placeSub: { fontSize: 11, color: Colors.textMuted },
+  summaryBox: { backgroundColor: '#FAFAFF', borderRadius: 14, padding: 12, gap: 6 },
+  sumRow: { fontSize: 13, color: Colors.textMuted, fontWeight: '600' },
+  sumVal: { color: Colors.navy, fontWeight: '800' },
+  rowGap: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  primaryBtn: {
+    backgroundColor: Colors.primary,
+    borderRadius: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryBtnText: { color: '#FFF', fontSize: 14, fontWeight: '900' },
+  secondaryBtn: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryText: { color: Colors.navy, fontSize: 13, fontWeight: '800' },
+  candName: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  scorePill: { backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  scoreText: { fontSize: 11, fontWeight: '900', color: '#065F46' },
+  peerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  emptyTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  errBox: { backgroundColor: '#FEF2F2', borderRadius: 12, padding: 12 },
+  errText: { color: Colors.danger, fontSize: 12, fontWeight: '700' },
+  okBox: { backgroundColor: '#DCFCE7', borderRadius: 12, padding: 12 },
+  okText: { color: '#065F46', fontSize: 12, fontWeight: '700' },
+});

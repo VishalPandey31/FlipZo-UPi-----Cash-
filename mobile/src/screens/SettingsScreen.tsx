@@ -102,7 +102,7 @@ export function SettingsScreen({ navigation }: { navigation: { goBack: () => voi
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
         <Pressable onPress={() => navigation.goBack()} style={{ padding: 6 }}>
           <Ionicons name="arrow-back" size={20} color={Colors.navy} />
