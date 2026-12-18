@@ -15,7 +15,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://flipzo-upi-cash.onrender.com/api"
+        "EXPO_PUBLIC_API_URL": "https://flipzo-upi-cash.onrender.com/api",
+        "EXPO_PUBLIC_WEB_APP_URL": "https://flipzo.surge.sh/?app=1"
       }
     },
     "production": {
@@ -25,7 +26,8 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://flipzo-upi-cash.onrender.com/api"
+        "EXPO_PUBLIC_API_URL": "https://flipzo-upi-cash.onrender.com/api",
+        "EXPO_PUBLIC_WEB_APP_URL": "https://flipzo.surge.sh/?app=1"
       }
     }
   },
