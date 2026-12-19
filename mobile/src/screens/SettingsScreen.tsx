@@ -19,10 +19,6 @@ import { Colors } from '../theme/colors';
 export function SettingsScreen({ navigation }: { navigation: { goBack: () => void } }) {
   const { user, refreshUser, logout } = useAuth();
   const [blockedUsers, setBlockedUsers] = useState<Array<{ id: string; name: string }>>([]);
-  const [sessions, setSessions] = useState<Array<{ id?: string; _id?: string; userAgent?: string; ipAddress?: string; createdAt?: string }>>([]);
-  const [reports, setReports] = useState<Array<{ id: string; reportCode: string; category: string; status: string; createdAt?: string }>>([]);
-  const [displayName, setDisplayName] = useState(user?.name || '');
-  const [preferredArea, setPreferredArea] = useState(user?.currentAreaLabel || '');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,57 +32,18 @@ export function SettingsScreen({ navigation }: { navigation: { goBack: () => voi
     chatAlerts: user?.notificationPreferences?.chatAlerts ?? true,
   });
 
-  const loadAccountData = useCallback(async () => {
+  const loadBlocked = useCallback(async () => {
     try {
-      const [blkRes, sesRes, repRes] = await Promise.all([
-        api.get('/users/blocked').catch(() => null),
-        api.get('/auth/sessions').catch(() => null),
-        api.get('/reports/mine').catch(() => null),
-      ]);
-      setBlockedUsers(blkRes?.data?.data?.blockedUsers || []);
-      setSessions(sesRes?.data?.data?.sessions || []);
-      setReports(repRes?.data?.data?.reports || []);
+      const res = await api.get('/users/blocked');
+      setBlockedUsers(res.data?.data?.blockedUsers || []);
     } catch {
-      // Ignore transient load error
+      // Ignore load error
     }
   }, []);
 
   useEffect(() => {
-    void loadAccountData();
-  }, [loadAccountData]);
-
-  const saveProfileInfo = async () => {
-    if (!displayName.trim()) {
-      setErr('Display name cannot be empty.');
-      return;
-    }
-    setErr('');
-    setMsg('');
-    setBusy(true);
-    try {
-      await api.patch('/profile', {
-        name: displayName.trim(),
-        ...(preferredArea.trim() ? { currentAreaLabel: preferredArea.trim() } : {}),
-      });
-      await refreshUser();
-      setMsg('Profile details updated.');
-    } catch (e) {
-      setErr(getApiErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const revokeSession = async (sessionId: string) => {
-    setErr('');
-    try {
-      await api.delete(`/auth/sessions/${sessionId}`);
-      await loadAccountData();
-      setMsg('Device session revoked.');
-    } catch (e) {
-      setErr(getApiErrorMessage(e));
-    }
-  };
+    void loadBlocked();
+  }, [loadBlocked]);
 
   const togglePref = async (key: keyof typeof prefs) => {
     const next = { ...prefs, [key]: !prefs[key] };
@@ -120,7 +77,7 @@ export function SettingsScreen({ navigation }: { navigation: { goBack: () => voi
   const unblockPeer = async (userId: string) => {
     try {
       await api.delete(`/users/${userId}/block`);
-      await loadAccountData();
+      await loadBlocked();
       setMsg('User unblocked.');
     } catch (e) {
       setErr(getApiErrorMessage(e));
@@ -156,25 +113,6 @@ export function SettingsScreen({ navigation }: { navigation: { goBack: () => voi
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {err ? <Text style={styles.errText}>{err}</Text> : null}
         {msg ? <Text style={styles.okText}>{msg}</Text> : null}
-
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Profile Details</Text>
-          <TextInput
-            value={displayName}
-            onChangeText={setDisplayName}
-            placeholder="Full Name"
-            style={styles.input}
-          />
-          <TextInput
-            value={preferredArea}
-            onChangeText={setPreferredArea}
-            placeholder="Preferred Meetup Area (e.g. Andheri West)"
-            style={styles.input}
-          />
-          <Pressable onPress={saveProfileInfo} disabled={busy} style={styles.primaryBtn}>
-            <Text style={styles.primaryText}>Save Profile Info</Text>
-          </Pressable>
-        </View>
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Notification Preferences</Text>
@@ -227,48 +165,6 @@ export function SettingsScreen({ navigation }: { navigation: { goBack: () => voi
           <Pressable onPress={handlePasswordChange} disabled={busy} style={styles.primaryBtn}>
             {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>Update Password</Text>}
           </Pressable>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Active Login Sessions ({sessions.length})</Text>
-          {sessions.length === 0 ? (
-            <Text style={styles.muted}>No active sessions loaded yet.</Text>
-          ) : (
-            sessions.map((s) => {
-              const sid = s.id || s._id || '';
-              return (
-                <View key={sid || s.createdAt} style={styles.blockRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.prefLabel} numberOfLines={1}>
-                      {s.userAgent || 'FlipZo Mobile / Web'}
-                    </Text>
-                    <Text style={styles.muted}>{s.ipAddress || 'Trusted Device'}</Text>
-                  </View>
-                  {sid ? (
-                    <Pressable onPress={() => void revokeSession(sid)} style={styles.unblockBtn}>
-                      <Text style={styles.unblockText}>Revoke</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              );
-            })
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>My Safety Reports ({reports.length})</Text>
-          {reports.length === 0 ? (
-            <Text style={styles.muted}>No safety reports filed.</Text>
-          ) : (
-            reports.map((r) => (
-              <View key={r.id} style={styles.blockRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.prefLabel}>{r.reportCode} · {r.category}</Text>
-                </View>
-                <Text style={styles.unblockText}>{r.status}</Text>
-              </View>
-            ))
-          )}
         </View>
 
         <View style={styles.card}>

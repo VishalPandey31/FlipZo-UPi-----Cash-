@@ -415,13 +415,19 @@ export async function notifyNearbyCompatibleUsers(
     const distanceLabel =
       candidate.distanceKm < 0.2 ? 'within 0.2 km' : `approximately ${candidate.distanceKm} km`;
 
+    const etaMinutes = Math.max(2, Math.round(candidate.distanceKm * 12));
     emitToUser(candidate.user.id, 'nearby:compatible_request', {
       requestId: newRequest._id.toString(),
+      requesterRequestId: candidate.requestId,
+      requester: requester.toPublicProfile(),
       direction: newRequest.direction,
       amount: newRequest.amount,
       agreedAmount: candidate.agreedAmount,
       distanceKm: candidate.distanceKm,
+      etaMinutes,
+      matchScore: candidate.matchScore,
       areaLabel: newRequest.areaLabel,
+      expiresAt: newRequest.expiresAt,
     });
 
     emitToUser(candidate.user.id, 'rapido:broadcast_request', {
@@ -430,6 +436,7 @@ export async function notifyNearbyCompatibleUsers(
       direction: newRequest.direction,
       amount: newRequest.amount,
       distanceKm: candidate.distanceKm,
+      etaMinutes,
       areaLabel: newRequest.areaLabel,
       headline: promptHeadline,
       message: promptSub,
@@ -454,12 +461,14 @@ export async function notifyNearbyCompatibleUsers(
     const distanceLabel =
       peer.distanceKm < 0.2 ? 'within 0.2 km' : `approximately ${peer.distanceKm} km`;
 
+    const etaMinutes = Math.max(2, Math.round(peer.distanceKm * 12));
     emitToUser(peer.user.id, 'rapido:broadcast_request', {
       requestId: newRequest._id.toString(),
       requester: requester.toPublicProfile(),
       direction: newRequest.direction,
       amount: newRequest.amount,
       distanceKm: peer.distanceKm,
+      etaMinutes,
       areaLabel: newRequest.areaLabel,
       headline: promptHeadline,
       message: promptSub,
@@ -818,10 +827,20 @@ export async function acceptBroadcastRequest(params: {
     exchangeRecordId: exchangeRecord._id.toString(),
     exchangeCode: exchangeRecord.exchangeCode,
     agreedAmount: match.agreedAmount,
+    direction: match.direction,
+    distanceKm,
+    etaMinutes: Math.max(2, Math.round(distanceKm * 12)),
+    areaLabel: claimedRequesterReq.areaLabel,
   };
 
-  emitToUser(match.requesterId.toString(), 'match:accepted', acceptPayload);
-  emitToUser(match.receiverId.toString(), 'match:accepted', acceptPayload);
+  emitToUser(match.requesterId.toString(), 'match:accepted', {
+    ...acceptPayload,
+    counterparty: params.acceptor.toPublicProfile(),
+  });
+  emitToUser(match.receiverId.toString(), 'match:accepted', {
+    ...acceptPayload,
+    ...(requesterUser ? { counterparty: requesterUser.toPublicProfile() } : {}),
+  });
 
   await createAndDispatchNotification({
     userId: match.requesterId,
@@ -998,15 +1017,28 @@ export async function acceptMatchInvitation(params: {
     readBy: [],
   });
 
+  const [reqUserDoc, recUserDoc] = await Promise.all([
+    User.findById(match.requesterId),
+    User.findById(match.receiverId),
+  ]);
   const acceptPayload = {
     matchId: match._id.toString(),
     exchangeRecordId: exchangeRecord._id.toString(),
     exchangeCode: exchangeRecord.exchangeCode,
     agreedAmount: match.agreedAmount,
+    direction: match.direction,
+    distanceKm: match.distanceKm,
+    etaMinutes: Math.max(2, Math.round(match.distanceKm * 12)),
   };
 
-  emitToUser(match.requesterId.toString(), 'match:accepted', acceptPayload);
-  emitToUser(match.receiverId.toString(), 'match:accepted', acceptPayload);
+  emitToUser(match.requesterId.toString(), 'match:accepted', {
+    ...acceptPayload,
+    ...(recUserDoc ? { counterparty: recUserDoc.toPublicProfile() } : {}),
+  });
+  emitToUser(match.receiverId.toString(), 'match:accepted', {
+    ...acceptPayload,
+    ...(reqUserDoc ? { counterparty: reqUserDoc.toPublicProfile() } : {}),
+  });
 
   await createAndDispatchNotification({
     userId: match.requesterId,

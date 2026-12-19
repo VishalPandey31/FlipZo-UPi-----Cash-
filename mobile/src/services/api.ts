@@ -101,7 +101,7 @@ export async function getDeviceFingerprint(): Promise<string> {
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 65000,
+  timeout: 45000,
 });
 
 api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
@@ -160,18 +160,7 @@ export async function refreshMobileAccessToken(): Promise<string | null> {
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<{ error?: { message?: string; code?: string } }>) => {
-    const original = error.config as (InternalAxiosRequestConfig & {
-      _retry?: boolean;
-      _netRetryCount?: number;
-    }) | undefined;
-
-    // Auto-retry transient 4G drops / Render cold-start wakeups when no HTTP response arrived
-    if (!error.response && original && (original._netRetryCount ?? 0) < 2) {
-      original._netRetryCount = (original._netRetryCount ?? 0) + 1;
-      await new Promise((r) => setTimeout(r, 1400 * original._netRetryCount!));
-      return api(original);
-    }
-
+    const original = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
     if (error.response?.status === 403 && error.response.data?.error?.code === 'KYC_GATE_INCOMPLETE') {
       onKycRequiredCallback?.();
     }
@@ -196,10 +185,9 @@ api.interceptors.response.use(
 
 export function getApiErrorMessage(err: unknown): string {
   const axiosErr = err as AxiosError<{ error?: { message?: string }; message?: string }>;
-  const serverMsg = axiosErr.response?.data?.error?.message || axiosErr.response?.data?.message;
-  if (serverMsg) return serverMsg;
-  if (!axiosErr.response && axiosErr.isAxiosError) {
-    return 'Server is waking up or mobile network fluctuated. Please tap again.';
-  }
-  return err instanceof Error ? err.message : 'Something went wrong. Please try again.';
+  return (
+    axiosErr.response?.data?.error?.message ||
+    axiosErr.response?.data?.message ||
+    (err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+  );
 }

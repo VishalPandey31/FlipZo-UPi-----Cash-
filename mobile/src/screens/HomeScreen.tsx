@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,13 +16,19 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { NativeInteractiveMap } from '../components/NativeInteractiveMap';
+import {
+  notifyMatchFoundState,
+  subscribeMatchFound,
+  triggerDispatchPopup,
+} from '../components/LiveMatchPopupModal';
+import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
+import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
-import { ExchangeDirection, NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
+import { Colors, formatINR } from '../theme/colors';
+import { CandidateMatch, ExchangeDirection, RapidoBroadcastItem } from '../types';
 
 export function HomeScreen({ navigation }: { navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void } }) {
   const { user, refreshUser } = useAuth();
@@ -34,12 +41,6 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
-  const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
-  const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
-  const [selectedBroadcast, setSelectedBroadcast] = useState<RapidoBroadcastItem | null>(null);
-  const [selectedOnline, setSelectedOnline] = useState<NearbyOnlinePeer | null>(null);
-  const [routeCoords, setRouteCoords] = useState<Array<[number, number]>>([]);
-  const [routeMeta, setRouteMeta] = useState<{ distanceKm: number; durationMinutes: number } | null>(null);
   const [activeMatches, setActiveMatches] = useState<
     Array<{ id: string; agreedAmount: number; direction: string; status: string; counterparty: { name: string } }>
   >([]);
@@ -49,7 +50,16 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [incomingCount, setIncomingCount] = useState(0);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [nearbyCount, setNearbyCount] = useState(0);
-  const [activeRequest, setActiveRequest] = useState<{ id: string; amount: number; direction: string } | null>(null);
+  const [activeRequest, setActiveRequest] = useState<{
+    id: string;
+    amount: number;
+    direction: string;
+    searchRadiusKm?: number;
+    areaLabel?: string;
+  } | null>(null);
+  const [matchFound, setMatchFound] = useState(false);
+  const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
+  const [homeMapMode, setHomeMapMode] = useState<NativeMapMode>('streets');
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
@@ -87,68 +97,32 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
       setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
       setNearbyCount(Number(dash.nearbyEligibleCount || 0));
       setActiveRequest(reqRes.data?.data?.request || null);
-      const online = reqRes.data?.data?.nearbyPeers || [];
-      setOnlinePeers(Array.isArray(online) ? online : []);
       setBroadcasts(bcRes.data?.data?.broadcasts || []);
-      if (!mapboxToken) {
-        api.get('/maps/tile-config')
-          .then((tRes) => {
-            const tok = tRes.data?.data?.mapboxToken as string | undefined;
-            if (tok) setMapboxToken(tok);
-          })
-          .catch(() => undefined);
-      }
     } catch {
       // Ignore transient refresh failure
     }
-  }, [mapboxToken]);
+  }, []);
 
-  const loadRouteTo = useCallback(
-    async (toLat: number, toLng: number) => {
-      if (!coords) return;
-      try {
-        const res = await api.get(
-          `/maps/route?fromLat=${coords.lat}&fromLng=${coords.lng}&toLat=${toLat}&toLng=${toLng}&profile=walking`
-        );
-        const d = res.data?.data as {
-          routeCoordinates?: Array<[number, number]>;
-          distanceKm?: number;
-          durationMinutes?: number;
-        };
-        setRouteCoords(d?.routeCoordinates || []);
-        if (d?.distanceKm !== undefined && d?.durationMinutes !== undefined) {
-          setRouteMeta({ distanceKm: d.distanceKm, durationMinutes: d.durationMinutes });
-        }
-      } catch {
-        setRouteCoords([]);
-        setRouteMeta(null);
-      }
-    },
-    [coords]
-  );
-
-  const selectBroadcastPin = (item: RapidoBroadcastItem) => {
-    setSelectedOnline(null);
-    setSelectedBroadcast(item);
-    const lat = item.approximateLocation?.[1];
-    const lng = item.approximateLocation?.[0];
-    if (lat !== undefined && lng !== undefined) void loadRouteTo(lat, lng);
-  };
-
-  const selectOnlinePin = (peer: NearbyOnlinePeer) => {
-    setSelectedBroadcast(null);
-    setSelectedOnline(peer);
-    const lat = peer.approximateLocation?.[1];
-    const lng = peer.approximateLocation?.[0];
-    if (lat !== undefined && lng !== undefined) void loadRouteTo(lat, lng);
-  };
+  useEffect(() => {
+    const unsub = subscribeMatchFound(setMatchFound);
+    return unsub;
+  }, []);
 
   useEffect(() => {
     void (async () => {
       await syncGps();
       await loadDashboardAndBroadcasts();
+      if (!mapboxToken) {
+        void api
+          .get('/maps/tile-config')
+          .then((res) => {
+            const tok = res.data?.data?.mapboxToken as string | undefined;
+            if (tok) setMapboxToken(tok);
+          })
+          .catch(() => undefined);
+      }
     })();
-  }, [loadDashboardAndBroadcasts, syncGps]);
+  }, [loadDashboardAndBroadcasts, mapboxToken, syncGps]);
 
   useEffect(() => {
     if (!socket) return;
@@ -156,11 +130,21 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       void loadDashboardAndBroadcasts();
     };
-    socket.on('request:nearby_broadcast', onAlert);
+    socket.on('rapido:broadcast_request', onAlert);
+    socket.on('nearby:compatible_request', onAlert);
+    socket.on('match:invitation', onAlert);
     socket.on('match:accepted', onAlert);
+    socket.on('match:rejected', onAlert);
+    socket.on('match:cancelled', onAlert);
+    socket.on('request:expired', onAlert);
     return () => {
-      socket.off('request:nearby_broadcast', onAlert);
+      socket.off('rapido:broadcast_request', onAlert);
+      socket.off('nearby:compatible_request', onAlert);
+      socket.off('match:invitation', onAlert);
       socket.off('match:accepted', onAlert);
+      socket.off('match:rejected', onAlert);
+      socket.off('match:cancelled', onAlert);
+      socket.off('request:expired', onAlert);
     };
   }, [loadDashboardAndBroadcasts, socket]);
 
@@ -198,14 +182,56 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         areaLabel: areaLabel.trim() || 'Live GPS Spot',
         searchRadiusKm: radiusKm,
       });
-      setActiveRequest(res.data.data.request);
-      setMsg('Live request broadcasted! Showing nearby verified peers on live radar below.');
+      const createdReq = res.data.data.request as {
+        id: string;
+        amount: number;
+        direction: string;
+        searchRadiusKm?: number;
+        areaLabel?: string;
+      };
+      const candidates = (res.data.data.candidates || []) as CandidateMatch[];
+      setActiveRequest(createdReq);
+      setNearbyCount(candidates.length);
+      if (candidates.length > 0) {
+        const best = candidates[0];
+        notifyMatchFoundState(true);
+        setMatchFound(true);
+        triggerDispatchPopup({
+          kind: 'COMPATIBLE_MATCH',
+          targetRequestId: best.requestId,
+          requesterRequestId: createdReq.id,
+          peer: best.user,
+          direction: best.direction,
+          amount: best.agreedAmount,
+          distanceKm: best.distanceKm,
+          etaMinutes: best.etaMinutes,
+          matchScore: best.matchScore,
+          areaLabel: best.areaLabel,
+        });
+        setMsg(`Match Found! ${best.user.name} (${best.distanceKm.toFixed(1)} km away) ready to review.`);
+      } else {
+        notifyMatchFoundState(false);
+        setMatchFound(false);
+        setMsg('Live request broadcasted! Pinging nearby verified peers...');
+      }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      await loadDashboardAndBroadcasts();
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleExpandRadiusHome = async (nextKm: number) => {
+    if (!activeRequest) return;
+    try {
+      await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: nextKm });
+      setRadiusKm(nextKm);
+      setActiveRequest({ ...activeRequest, searchRadiusKm: nextKm });
+      await loadDashboardAndBroadcasts();
+      setMsg(`Search radius expanded to ${nextKm} km!`);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
     }
   };
 
@@ -214,6 +240,8 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     try {
       await api.delete(`/requests/${activeRequest.id}`);
       setActiveRequest(null);
+      notifyMatchFoundState(false);
+      setMatchFound(false);
       setMsg('Active searching request cancelled.');
     } catch (e) {
       setErr(getApiErrorMessage(e));
@@ -440,129 +468,90 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           </View>
 
           {activeRequest ? (
-            <View style={styles.searchingBox}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.searchingText}>
-                  Searching for {formatINR(activeRequest.amount)} ({activeRequest.direction})...
-                </Text>
-                <Pressable
-                  onPress={() =>
-                    navigation.navigate('CreateRequest', {
-                      direction,
-                      amount: activeRequest.amount,
-                    })
-                  }
-                >
-                  <Text style={styles.viewMatchesSubLink}>Find &amp; Invite Ranked Matches →</Text>
-                </Pressable>
-              </View>
-              <Pressable onPress={handleCancelRequest} style={styles.cancelReqBtn}>
-                <Text style={styles.cancelReqText}>Cancel</Text>
-              </Pressable>
-            </View>
+            <RapidoSearchingBar
+              amount={activeRequest.amount}
+              direction={activeRequest.direction}
+              areaLabel={activeRequest.areaLabel || areaLabel}
+              radiusKm={activeRequest.searchRadiusKm || radiusKm}
+              matchFound={matchFound}
+              nearbyCount={nearbyCount}
+              onFindCandidates={() => navigation.navigate('CreateRequest', { direction, amount: Number(amount) || 1000 })}
+              onExpandRadius={handleExpandRadiusHome}
+              onCancel={handleCancelRequest}
+            />
           ) : (
-            <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-              <Pressable onPress={handleCreateRequest} disabled={busy} style={[styles.studioCtaBtn, { flex: 1, marginTop: 0 }]}>
-                {busy ? (
-                  <ActivityIndicator color={Colors.primaryDark} />
-                ) : (
-                  <Text style={styles.studioCtaText}>Find Nearby Matches</Text>
-                )}
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  navigation.navigate('CreateRequest', {
-                    direction,
-                    amount: Number(amount) || 1000,
-                  })
-                }
-                style={styles.studioSecBtn}
-              >
-                <Ionicons name="navigate" size={16} color="#FFF" />
-              </Pressable>
-            </View>
+            <Pressable onPress={handleCreateRequest} disabled={busy} style={styles.studioCtaBtn}>
+              {busy ? (
+                <ActivityIndicator color={Colors.primaryDark} />
+              ) : (
+                <Text style={styles.studioCtaText}>Broadcast Nearby Request</Text>
+              )}
+            </Pressable>
           )}
         </View>
 
-        {/* Inline Rapido-Style Live Radar Map inside FlipZo */}
-        {(activeRequest || broadcasts.length > 0 || onlinePeers.length > 0) && coords ? (
-          <View style={styles.radarCard}>
-            <View style={styles.sectionHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>Live Peer Radar ({broadcasts.length + onlinePeers.length} nearby)</Text>
-                <Text style={styles.radarSub}>
-                  Tap any pin to inspect exact km distance &amp; walking route
-                </Text>
-              </View>
-              <Pressable onPress={() => navigation.navigate('LiveMap')}>
-                <Text style={styles.mapLink}>Full Map →</Text>
-              </Pressable>
+        {/* Live Peer Radar Map Card right on HomeScreen (Mapbox + Slippy fallback, zero blank white box!) */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeader}>
+            <View>
+              <Text style={styles.cardTitle}>Live Peer Radar ({broadcasts.length} nearby)</Text>
+              <Text style={styles.bcSub}>Real-time verified peers within {radiusKm} km</Text>
             </View>
-
-            <NativeInteractiveMap
-              center={coords}
-              radiusKm={radiusKm}
-              mapboxToken={mapboxToken}
-              broadcasts={broadcasts}
-              onlinePeers={onlinePeers}
-              routeCoordinates={routeCoords}
-              selectedId={selectedBroadcast?.requestId || selectedOnline?.user.id || null}
-              height={235}
-              onRecenterGps={() => void syncGps()}
-              onSelectBroadcast={(reqId) => {
-                const found = broadcasts.find((b) => b.requestId === reqId);
-                if (found) selectBroadcastPin(found);
-              }}
-              onSelectOnlinePeer={(uid) => {
-                const found = onlinePeers.find((p) => p.user.id === uid);
-                if (found) selectOnlinePin(found);
-              }}
-            />
-
-            {selectedBroadcast ? (
-              <View style={styles.selectedRadarSheet}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.bcName}>
-                    {selectedBroadcast.requester.verifiedLegalName || selectedBroadcast.requester.name} ·{' '}
-                    {formatINR(selectedBroadcast.amount)}
-                  </Text>
-                  <Text style={styles.bcSub}>
-                    {formatDistanceCompact(routeMeta?.distanceKm ?? selectedBroadcast.distanceKm)} (~
-                    {routeMeta?.durationMinutes ?? selectedBroadcast.etaMinutes} min walk) ·{' '}
-                    {selectedBroadcast.areaLabel}
-                  </Text>
-                </View>
-                <Pressable onPress={() => handleAcceptBroadcast(selectedBroadcast.requestId)} style={styles.acceptBtn}>
-                  <Text style={styles.acceptText}>Accept</Text>
-                </Pressable>
-              </View>
-            ) : selectedOnline ? (
-              <View style={styles.selectedRadarSheet}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.bcName}>
-                    {selectedOnline.user.verifiedLegalName || selectedOnline.user.name} · Online
-                  </Text>
-                  <Text style={styles.bcSub}>
-                    {formatDistanceCompact(routeMeta?.distanceKm ?? selectedOnline.distanceKm)} (~
-                    {routeMeta?.durationMinutes ?? selectedOnline.etaMinutes ?? 5} min walk) · ★{' '}
-                    {selectedOnline.user.reputation?.score?.toFixed(1) || '5.0'}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() =>
-                    navigation.navigate('CreateRequest', {
-                      direction,
-                      amount: Number(amount) || 1000,
-                    })
-                  }
-                  style={styles.acceptBtn}
-                >
-                  <Text style={styles.acceptText}>Invite</Text>
-                </Pressable>
-              </View>
-            ) : null}
+            <Pressable onPress={() => navigation.navigate('LiveMap')}>
+              <Text style={styles.mapLink}>Full Map →</Text>
+            </Pressable>
           </View>
-        ) : null}
+
+          <NativeMapCanvas
+            centerLat={coords?.lat || 19.6967}
+            centerLng={coords?.lng || 72.7717}
+            radiusKm={radiusKm}
+            mode={homeMapMode}
+            mapboxToken={mapboxToken}
+            peers={broadcasts}
+            onSelectPeer={(p) =>
+              triggerDispatchPopup({
+                kind: 'BROADCAST_REQUEST',
+                requestId: p.requestId,
+                peer: p.requester,
+                direction: p.direction,
+                amount: p.amount,
+                distanceKm: p.distanceKm,
+                etaMinutes: p.etaMinutes,
+                areaLabel: p.areaLabel,
+                note: p.note,
+              })
+            }
+            height={210}
+          />
+
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable
+              onPress={() => setHomeMapMode(homeMapMode === 'streets' ? 'radar' : 'streets')}
+              style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, (homeMapMode === 'streets' || homeMapMode === 'radar') && styles.radPillActive]}
+            >
+              <Text style={[styles.radText, (homeMapMode === 'streets' || homeMapMode === 'radar') && { color: '#FFF' }]}>
+                {homeMapMode === 'radar' ? 'Radar Dark' : 'Radar'}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setHomeMapMode('satellite')}
+              style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, homeMapMode === 'satellite' && styles.radPillActive]}
+            >
+              <Text style={[styles.radText, homeMapMode === 'satellite' && { color: '#FFF' }]}>Satellite</Text>
+            </Pressable>
+            <Pressable
+              onPress={() =>
+                void Linking.openURL(
+                  `https://www.google.com/maps/search/?api=1&query=${coords?.lat || 19.6967},${coords?.lng || 72.7717}`
+                )
+              }
+              style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center', backgroundColor: Colors.primarySoft }]}
+            >
+              <Text style={[styles.radText, { color: Colors.primaryDark }]}>Google</Text>
+            </Pressable>
+          </View>
+        </View>
 
         {/* Online Toggle Row & Active Matches Summary Card matching Screen 2 */}
         <View style={styles.onlineCardRow}>
@@ -900,31 +889,4 @@ const styles = StyleSheet.create({
   bcSub: { fontSize: 12, color: Colors.textMuted, marginTop: 2 },
   acceptBtn: { backgroundColor: '#10B981', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12 },
   acceptText: { color: '#FFF', fontWeight: '800', fontSize: 12 },
-  viewMatchesSubLink: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark, marginTop: 3 },
-  studioSecBtn: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  radarCard: {
-    backgroundColor: '#FFF',
-    borderRadius: 22,
-    padding: 14,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: '#EDE9FE',
-  },
-  radarSub: { fontSize: 11, color: Colors.textMuted, marginTop: 2 },
-  selectedRadarSheet: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#F8F7FF',
-    borderRadius: 14,
-    padding: 11,
-    borderWidth: 1,
-    borderColor: '#EDE9FE',
-  },
 });

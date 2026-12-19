@@ -59,7 +59,6 @@ export function VerificationGateScreen({
   const [livenessChallenge, setLivenessChallenge] = useState<'TURN_LEFT' | 'TURN_RIGHT' | 'SMILE'>(
     'SMILE'
   );
-  const [consentAccepted, setConsentAccepted] = useState(true);
   const [cameraTask, setCameraTask] = useState<CameraTask>(null);
 
   const [busy, setBusy] = useState(false);
@@ -241,29 +240,8 @@ export function VerificationGateScreen({
 
   const submitKyc = async () => {
     setErr('');
-    const cleanName = fullName.trim();
-    const cleanAadhaar = aadhaarNumber.replace(/\D/g, '');
-    const cleanPan = panNumber.trim().toUpperCase();
-    const cleanUpi = primaryUpiId.trim().toLowerCase();
-
-    if (!/^[A-Za-z][A-Za-z\s.]{2,99}$/.test(cleanName)) {
-      setErr('Name galat hai — Aadhaar card par likha poora naam daalein (letters only).');
-      return;
-    }
-    if (!/^\d{12}$/.test(cleanAadhaar)) {
-      setErr('12-digit valid Aadhaar number daalein.');
-      return;
-    }
-    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
-      setErr('Valid 10-character PAN number daalein (e.g. ABCDE1234F).');
-      return;
-    }
-    if (cleanUpi && !/^[a-z0-9._-]{2,256}@[a-z]{2,64}$/.test(cleanUpi)) {
-      setErr('UPI ID format sahi nahi hai (e.g. name@oksbi).');
-      return;
-    }
-    if (!consentAccepted) {
-      setErr('Aadhaar, PAN & Live Selfie verification ke liye KYC consent checkbox tick karein.');
+    if (fullName.trim().length < 3) {
+      setErr('Name galat hai — Aadhaar card par likha poora naam daalein.');
       return;
     }
     if (!aadhaarPhoto || !panPhoto || !selfie1 || !selfie2) {
@@ -273,10 +251,10 @@ export function VerificationGateScreen({
     setBusy(true);
     try {
       const form = new FormData();
-      form.append('fullName', cleanName);
-      form.append('aadhaarNumber', cleanAadhaar);
-      form.append('panNumber', cleanPan);
-      if (cleanUpi) form.append('primaryUpiId', cleanUpi);
+      form.append('fullName', fullName.trim());
+      form.append('aadhaarNumber', aadhaarNumber.replace(/\D/g, ''));
+      form.append('panNumber', panNumber.trim().toUpperCase());
+      if (primaryUpiId.trim()) form.append('primaryUpiId', primaryUpiId.trim().toLowerCase());
       form.append('livenessChallenge', livenessChallenge);
       form.append('consentAccepted', 'true');
       form.append('document', {
@@ -623,33 +601,9 @@ export function VerificationGateScreen({
                 >
                   <Ionicons name="person-circle" size={20} color={Colors.primary} />
                   <Text style={[styles.camLabel, { color: Colors.primaryDark }]}>2-Step Selfie</Text>
-                  <Text style={styles.selfieChallengeTag}>
-                    {livenessChallenge === 'TURN_LEFT'
-                      ? 'Pose: Left'
-                      : livenessChallenge === 'TURN_RIGHT'
-                        ? 'Pose: Right'
-                        : 'Pose: Smile'}
-                  </Text>
-                  {(selfie1 || selfie2) ? (
-                    <View style={{ flexDirection: 'row', gap: 4, marginTop: 4 }}>
-                      {selfie1 ? <Image source={{ uri: selfie1.uri }} style={styles.dualThumb} /> : null}
-                      {selfie2 ? <Image source={{ uri: selfie2.uri }} style={styles.dualThumb} /> : null}
-                    </View>
-                  ) : null}
+                  {selfie1 && selfie2 && <Image source={{ uri: selfie2.uri }} style={styles.thumb} />}
                 </Pressable>
               </View>
-
-              <Pressable
-                onPress={() => setConsentAccepted((v) => !v)}
-                style={styles.consentRow}
-              >
-                <View style={[styles.consentBox, consentAccepted && styles.consentBoxActive]}>
-                  {consentAccepted ? <Ionicons name="checkmark" size={13} color="#FFF" /> : null}
-                </View>
-                <Text style={styles.consentText}>
-                  I consent to AES-256 encrypted Aadhaar, PAN &amp; Live Selfie verification strictly for FlipZo peer trust &amp; anti-fraud protection.
-                </Text>
-              </Pressable>
 
               <Pressable onPress={submitKyc} disabled={busy} style={styles.submitBtn}>
                 {busy ? (
@@ -661,19 +615,6 @@ export function VerificationGateScreen({
             </View>
           )}
         </View>
-
-        {completedCount === 3 ? (
-          <Pressable
-            onPress={() => (navigation?.canGoBack?.() ? navigation.goBack() : void refreshUser())}
-            style={styles.allDoneBanner}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={styles.allDoneTitle}>All 3 verification checks completed!</Text>
-              <Text style={styles.allDoneSub}>Your trusted peer badge is active · Tap to enter FlipZo App</Text>
-            </View>
-            <Ionicons name="arrow-forward-circle" size={26} color="#FFF" />
-          </Pressable>
-        ) : null}
 
         <View style={styles.encBanner}>
           <Ionicons name="lock-closed" size={16} color={Colors.primary} />
@@ -948,40 +889,6 @@ const styles = StyleSheet.create({
   },
   miniUploadText: { color: Colors.primaryDark, fontSize: 10, fontWeight: '800' },
   thumb: { width: 48, height: 48, borderRadius: 10, marginTop: 4 },
-  dualThumb: { width: 28, height: 28, borderRadius: 7 },
-  selfieChallengeTag: { fontSize: 9, fontWeight: '800', color: Colors.primaryDark },
-  consentRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  consentBox: {
-    width: 18,
-    height: 18,
-    borderRadius: 5,
-    borderWidth: 1.5,
-    borderColor: '#94A3B8',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 1,
-  },
-  consentBoxActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
-  consentText: { flex: 1, fontSize: 11, color: Colors.textMuted, lineHeight: 16 },
-  allDoneBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#059669',
-    borderRadius: 18,
-    padding: 14,
-  },
-  allDoneTitle: { color: '#FFF', fontSize: 14, fontWeight: '900' },
-  allDoneSub: { color: '#D1FAE5', fontSize: 11, marginTop: 2 },
   submitBtn: {
     backgroundColor: Colors.primary,
     borderRadius: 14,
