@@ -96,8 +96,8 @@ const envSchema = z.object({
   GOOGLE_MAPS_API_KEY: z.string().optional().default(''),
   OWNER_ALERT_EMAIL: z.string().optional().default(''),
   OWNER_ALERT_PHONE: z.string().optional().default(''),
-  APP_LATEST_VERSION: z.string().optional().default('1.3.0'),
-  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(7),
+  APP_LATEST_VERSION: z.string().optional().default('1.4.0'),
+  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(8),
   APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(4),
   APP_FORCE_UPDATE: z
     .string()
@@ -106,11 +106,11 @@ const envSchema = z.object({
   APP_APK_URL: z
     .string()
     .optional()
-    .default('https://expo.dev/artifacts/eas/czp9oqvvdm3VMEQ1lrLP6p5LkLOc9OgsNn8OvQcaWkY.apk'),
+    .default('https://expo.dev/artifacts/eas/gcSUV-LMauL7H5aDFCvi5ZRv9OEJcOxMX5cqEEa1xSw.apk'),
   APP_RELEASE_NOTES: z
     .string()
     .optional()
-    .default('In-app Google Maps, Rapido Dispatch Radar, Live AI Voice Call, Safe Spots & KYC Parity.'),
+    .default('v1.4.0 Build 8: Native in-app Google Maps XYZ/Leaflet + Multi-CDN fallback, Rapido Dispatch, Live Voice AI Call & KYC Parity.'),
 });
 
 const parsed = envSchema.safeParse(process.env);
