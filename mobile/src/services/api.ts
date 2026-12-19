@@ -160,9 +160,20 @@ export async function refreshMobileAccessToken(): Promise<string | null> {
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<{ error?: { message?: string; code?: string } }>) => {
-    const original = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
+    const original = error.config as
+      | (InternalAxiosRequestConfig & { _retry?: boolean; _netRetry?: boolean })
+      | undefined;
     if (error.response?.status === 403 && error.response.data?.error?.code === 'KYC_GATE_INCOMPLETE') {
       onKycRequiredCallback?.();
+    }
+    if (
+      original &&
+      !original._netRetry &&
+      (!error.response || error.response.status === 502 || error.response.status === 503 || error.response.status === 504)
+    ) {
+      original._netRetry = true;
+      await new Promise((r) => setTimeout(r, 1800));
+      return api(original);
     }
     if (
       error.response?.status === 401 &&
@@ -185,9 +196,12 @@ api.interceptors.response.use(
 
 export function getApiErrorMessage(err: unknown): string {
   const axiosErr = err as AxiosError<{ error?: { message?: string }; message?: string }>;
-  return (
+  const raw =
     axiosErr.response?.data?.error?.message ||
     axiosErr.response?.data?.message ||
-    (err instanceof Error ? err.message : 'Something went wrong. Please try again.')
-  );
+    (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+  if (raw === 'Network Error' || raw.includes('timeout')) {
+    return 'Server is waking up or connection is slow — tap again in 2 seconds.';
+  }
+  return raw;
 }

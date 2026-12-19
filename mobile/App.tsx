@@ -38,9 +38,11 @@ const ONBOARDED_KEY = 'flipzo_native_onboarded_v1';
 export type RootStackParamList = {
   MainTabs: undefined;
   CreateRequest: { direction?: ExchangeDirection; amount?: number } | undefined;
-  MatchRoom: { matchId: string };
+  MatchRoom: { matchId: string; initialTab?: 'details' | 'chat' };
   VerificationGate: undefined;
-  AiConcierge: undefined;
+  AiConcierge:
+    | { initialMode?: 'CALL' | 'CHAT'; initialPurpose?: string; peerName?: string }
+    | undefined;
   Notifications: undefined;
   Settings: undefined;
   AdminConsole: undefined;

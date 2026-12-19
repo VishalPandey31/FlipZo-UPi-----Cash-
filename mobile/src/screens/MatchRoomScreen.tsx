@@ -20,11 +20,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FraudShieldChecklist } from '../components/FraudShieldChecklist';
 import { CapturedPhoto, NativeCameraModal } from '../components/NativeCameraModal';
+import { NativeMapCanvas } from '../components/NativeMapCanvas';
+import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { API_BASE_URL } from '../config/env';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatINR } from '../theme/colors';
+import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
 import {
   ActiveMatchDetail,
   ChatMessage,
@@ -36,8 +38,8 @@ export function MatchRoomScreen({
   route,
   navigation,
 }: {
-  route: { params: { matchId: string } };
-  navigation: { goBack: () => void };
+  route: { params: { matchId: string; initialTab?: 'details' | 'chat' } };
+  navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const { matchId } = route.params;
   const { user } = useAuth();
@@ -66,8 +68,20 @@ export function MatchRoomScreen({
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
-  const [activeTab, setActiveTab] = useState<'details' | 'chat'>('details');
+  const [activeTab, setActiveTab] = useState<'details' | 'chat'>(route.params?.initialTab || 'details');
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [safeSpots, setSafeSpots] = useState<
+    Array<{ label: string; category: string; latitude: number; longitude: number }>
+  >([]);
+  const [meetupInput, setMeetupInput] = useState('');
+  const [myLiveCoords, setMyLiveCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    const c = user?.currentLocation?.coordinates;
+    if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) return { lat: c[1], lng: c[0] };
+    return null;
+  });
+  const [peerLiveLoc, setPeerLiveLoc] = useState<{ lat: number; lng: number; areaLabel?: string } | null>(null);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const [savingUtr, setSavingUtr] = useState(false);
 
   const loadRoom = useCallback(async () => {
     try {
@@ -87,38 +101,144 @@ export function MatchRoomScreen({
 
   useEffect(() => {
     void loadRoom();
-  }, [loadRoom]);
+    void api
+      .get(`/matches/${matchId}/safe-spots`)
+      .then((res) => setSafeSpots(res.data?.data?.spots || []))
+      .catch(() => undefined);
+  }, [loadRoom, matchId]);
 
   useEffect(() => {
     if (!socket) return;
     socket.emit('match:join', matchId);
     const refresh = () => void loadRoom();
+    const onTyping = (payload: { matchId: string; userId: string; isTyping: boolean }) => {
+      if (payload.matchId === matchId && payload.userId !== user?.id) {
+        setPeerTyping(Boolean(payload.isTyping));
+      }
+    };
+    const onPeerLoc = (payload: {
+      matchId: string;
+      userId: string;
+      latitude: number;
+      longitude: number;
+      areaLabel?: string;
+    }) => {
+      if (payload.matchId === matchId && payload.userId !== user?.id) {
+        setPeerLiveLoc({ lat: payload.latitude, lng: payload.longitude, areaLabel: payload.areaLabel });
+      }
+    };
     socket.on('chat:message', refresh);
+    socket.on('chat:typing', onTyping);
+    socket.on('match:peer_location', onPeerLoc);
+    socket.on('match:meetup_updated', refresh);
     socket.on('match:otp_verified', refresh);
     socket.on('exchange:completion_updated', refresh);
+    socket.on('exchange:stage_updated', refresh);
     socket.on('exchange:completed', refresh);
     socket.on('exchange:disputed', refresh);
     socket.on('match:cancelled', refresh);
     return () => {
       socket.emit('match:leave', matchId);
       socket.off('chat:message', refresh);
+      socket.off('chat:typing', onTyping);
+      socket.off('match:peer_location', onPeerLoc);
+      socket.off('match:meetup_updated', refresh);
       socket.off('match:otp_verified', refresh);
       socket.off('exchange:completion_updated', refresh);
+      socket.off('exchange:stage_updated', refresh);
       socket.off('exchange:completed', refresh);
       socket.off('exchange:disputed', refresh);
       socket.off('match:cancelled', refresh);
     };
-  }, [loadRoom, matchId, socket]);
+  }, [loadRoom, matchId, socket, user?.id]);
+
+  // Live 10s GPS sync so counterparty sees our moving location on their FlipZo Google Map
+  useEffect(() => {
+    let active = true;
+    const tick = async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (!perm.granted) return;
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (!active) return;
+        setMyLiveCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        socket?.emit('location:update', {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        });
+      } catch {
+        // Ignore transient GPS read failure
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [socket]);
 
   const sendChat = async (customText?: string) => {
     const bodyText = (customText ?? chatInput).trim();
     if (!bodyText) return;
+    setErr('');
     try {
-      await api.post(`/chat/${matchId}/messages`, { message: bodyText });
+      const res = await api.post(`/chat/${matchId}/messages`, { message: bodyText });
+      if (res.data?.data?.moderationWarnings?.length) {
+        setNotice(res.data.data.moderationWarnings.join(' '));
+      }
       if (!customText) setChatInput('');
+      socket?.emit('chat:typing', { matchId, isTyping: false });
       await loadRoom();
     } catch (e) {
       setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const handleSetMeetupSpot = async (label: string, lat?: number, lng?: number) => {
+    if (!label.trim()) return;
+    setErr('');
+    try {
+      await api.patch(`/matches/${matchId}/meetup`, {
+        label: label.trim(),
+        ...(lat !== undefined && lng !== undefined ? { latitude: lat, longitude: lng } : {}),
+      });
+      setMeetupInput('');
+      setNotice('Safe meetup spot updated & synced!');
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const handleMarkArrived = async () => {
+    setErr('');
+    try {
+      await api.post(`/exchanges/${matchId}/stage`, { stage: 'EXCHANGE_IN_PROGRESS' });
+      await api.post(`/chat/${matchId}/messages`, {
+        message: 'I have arrived near our agreed public meetup spot!',
+      });
+      setNotice('Peer notified that you have reached the meetup spot!');
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const handleSaveUtr = async () => {
+    if (!upiRefInput.trim()) return;
+    setSavingUtr(true);
+    setErr('');
+    try {
+      const res = await api.patch(`/exchanges/${matchId}/utr`, {
+        upiReference: upiRefInput.trim(),
+      });
+      setNotice(res.data?.data?.message || 'UPI UTR saved to official receipt!');
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setSavingUtr(false);
     }
   };
 
@@ -380,9 +500,26 @@ export function MatchRoomScreen({
         <View style={{ flex: 1 }}>
           <Text style={styles.topTitle}>{legalName}</Text>
           <Text style={styles.topSub}>
-            {formatINR(match.agreedAmount)} · {record?.completionStatus || match.status}
+            {formatINR(match.agreedAmount)} ·{' '}
+            {myLiveCoords && peerLiveLoc
+              ? `${formatDistanceCompact(
+                  haversineKm(myLiveCoords.lat, myLiveCoords.lng, peerLiveLoc.lat, peerLiveLoc.lng)
+                )} live`
+              : record?.completionStatus || match.status}
           </Text>
         </View>
+        <Pressable
+          onPress={() =>
+            navigation.navigate('AiConcierge', {
+              initialMode: 'CALL',
+              initialPurpose: 'ACTIVE_MATCH_OTP',
+              peerName: legalName,
+            })
+          }
+          style={[styles.blockBtn, { backgroundColor: Colors.primarySoft }]}
+        >
+          <Ionicons name="call" size={16} color={Colors.primaryDark} />
+        </Pressable>
         <Pressable onPress={blockPeer} style={styles.blockBtn}>
           <Ionicons name="ban" size={16} color={Colors.danger} />
         </Pressable>
@@ -426,9 +563,15 @@ export function MatchRoomScreen({
 
             <View style={styles.meetupRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.meta}>Meetup Spot ({match.distanceKm.toFixed(1)} km away)</Text>
+                <Text style={styles.meta}>
+                  Meetup Spot (
+                  {myLiveCoords && peerLiveLoc
+                    ? `${haversineKm(myLiveCoords.lat, myLiveCoords.lng, peerLiveLoc.lat, peerLiveLoc.lng).toFixed(1)} km live`
+                    : `${match.distanceKm.toFixed(1)} km away`}
+                  )
+                </Text>
                 <Text style={styles.cardTitle} numberOfLines={1}>
-                  {match.meetupPoint?.label || 'Public Meetup Point (Coordinate in chat)'}
+                  {match.meetupPoint?.label || 'Public Meetup Point (Pick below or in chat)'}
                 </Text>
               </View>
               <Pressable
@@ -441,9 +584,81 @@ export function MatchRoomScreen({
                 style={styles.dirMapBtn}
               >
                 <Ionicons name="navigate" size={14} color="#FFF" />
-                <Text style={styles.dirMapText}>Directions</Text>
+                <Text style={styles.dirMapText}>Turn-by-Turn</Text>
               </Pressable>
             </View>
+
+            {/* In-App Live Meetup & Peer Google Map right inside MatchRoom */}
+            {(myLiveCoords || meetupCoords) && (
+              <NativeMapCanvas
+                centerLat={myLiveCoords?.lat || meetupCoords?.[1] || 19.076}
+                centerLng={myLiveCoords?.lng || meetupCoords?.[0] || 72.8777}
+                radiusKm={Math.max(2, Math.ceil(match.distanceKm || 2))}
+                mode="google"
+                mapboxToken={MAPBOX_PUBLIC_TOKEN}
+                peers={[]}
+                meetupSpot={
+                  meetupCoords?.length === 2
+                    ? {
+                        lat: meetupCoords[1],
+                        lng: meetupCoords[0],
+                        label: match.meetupPoint?.label || 'Meetup Spot',
+                      }
+                    : null
+                }
+                peerLiveSpot={
+                  peerLiveLoc
+                    ? {
+                        lat: peerLiveLoc.lat,
+                        lng: peerLiveLoc.lng,
+                        label: `${legalName.split(' ')[0]} · Live`,
+                      }
+                    : null
+                }
+                height={180}
+                interactive
+              />
+            )}
+
+            {!isTerminal && (
+              <View style={{ gap: 8 }}>
+                {record?.completionStatus !== 'EXCHANGE_IN_PROGRESS' && (
+                  <Pressable onPress={handleMarkArrived} style={styles.faceBtn}>
+                    <Ionicons name="checkmark-circle" size={16} color={Colors.primaryDark} />
+                    <Text style={styles.faceBtnText}>I&apos;ve Reached Meetup Spot</Text>
+                  </Pressable>
+                )}
+                {safeSpots.length > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {safeSpots.slice(0, 4).map((sp) => (
+                        <Pressable
+                          key={sp.label}
+                          onPress={() => void handleSetMeetupSpot(sp.label, sp.latitude, sp.longitude)}
+                          style={styles.quickReplyPill}
+                        >
+                          <Text style={styles.quickReplyText}>{sp.label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </ScrollView>
+                )}
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <TextInput
+                    value={meetupInput}
+                    onChangeText={setMeetupInput}
+                    placeholder="Or type public bank / mall / metro landmark..."
+                    style={[styles.input, { flex: 1 }]}
+                  />
+                  <Pressable
+                    onPress={() => void handleSetMeetupSpot(meetupInput)}
+                    style={[styles.otpBtn, { flex: 0, paddingHorizontal: 14 }]}
+                  >
+                    <Text style={styles.otpBtnText}>Set Spot</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
           </View>
 
           {record?.completionStatus === 'COMPLETED' && (
@@ -457,10 +672,27 @@ export function MatchRoomScreen({
               </Text>
               <View style={styles.receiptBox}>
                 <Text style={styles.receiptCode}>Receipt Code: {record.exchangeCode}</Text>
-                {upiRefInput.trim() ? (
-                  <Text style={styles.receiptMeta}>UPI UTR: {upiRefInput.trim()}</Text>
+                {record.upiReference || upiRefInput.trim() ? (
+                  <Text style={styles.receiptMeta}>UPI UTR: {record.upiReference || upiRefInput.trim()}</Text>
                 ) : null}
               </View>
+              {!record.upiReference && (
+                <View style={{ flexDirection: 'row', gap: 6, width: '100%' }}>
+                  <TextInput
+                    value={upiRefInput}
+                    onChangeText={setUpiRefInput}
+                    placeholder="Save 12-digit UPI UTR ID"
+                    style={[styles.input, { flex: 1 }]}
+                  />
+                  <Pressable
+                    onPress={handleSaveUtr}
+                    disabled={savingUtr}
+                    style={[styles.otpBtn, { flex: 0, paddingHorizontal: 12 }]}
+                  >
+                    <Text style={styles.otpBtnText}>{savingUtr ? '...' : 'Save UTR'}</Text>
+                  </Pressable>
+                </View>
+              )}
               <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 4 }}>
                 <Pressable onPress={() => navigation.goBack()} style={[styles.confirmBtn, { flex: 1, paddingVertical: 11 }]}>
                   <Text style={styles.confirmText}>Done</Text>
@@ -788,7 +1020,9 @@ export function MatchRoomScreen({
             <View style={styles.card}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={styles.cardTitle}>Chat with {legalName}</Text>
-                <Text style={{ fontSize: 11, fontWeight: '800', color: '#059669' }}>● Online</Text>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#059669' }}>
+                  {peerTyping ? 'Typing...' : '● Online'}
+                </Text>
               </View>
               {messages.map((m) => {
                 const mine = m.senderId === user?.id && m.messageType !== 'SYSTEM';
@@ -820,7 +1054,10 @@ export function MatchRoomScreen({
               <View style={styles.chatInputRow}>
                 <TextInput
                   value={chatInput}
-                  onChangeText={setChatInput}
+                  onChangeText={(txt) => {
+                    setChatInput(txt);
+                    socket?.emit('chat:typing', { matchId, isTyping: txt.trim().length > 0 });
+                  }}
                   placeholder="Type a message..."
                   style={[styles.input, { flex: 1, borderRadius: 99 }]}
                 />

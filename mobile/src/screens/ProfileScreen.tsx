@@ -10,6 +10,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -36,6 +37,31 @@ export function ProfileScreen({
   >([]);
   const [refreshing, setRefreshing] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [editName, setEditName] = useState(user?.name || '');
+  const [editArea, setEditArea] = useState(user?.preferredMeetupArea || '');
+  const [editUpi, setEditUpi] = useState(user?.boundUpiId || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState('');
+
+  const saveProfileAndUpi = async () => {
+    setSavingProfile(true);
+    setProfileNotice('');
+    try {
+      await api.patch('/profile', {
+        name: editName.trim() || user?.name,
+        preferredMeetupArea: editArea.trim(),
+      });
+      if (editUpi.trim() && editUpi.trim().toLowerCase() !== (user?.boundUpiId || '').toLowerCase()) {
+        await api.patch('/verification/upi', { primaryUpiId: editUpi.trim().toLowerCase() });
+      }
+      await refreshUser();
+      setProfileNotice('Profile & bound UPI saved!');
+    } catch (e) {
+      Alert.alert('Update Failed', getApiErrorMessage(e));
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const loadHistory = useCallback(async () => {
     try {
@@ -210,6 +236,43 @@ export function ProfileScreen({
         )}
 
         <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Edit Public Profile &amp; UPI</Text>
+          {profileNotice ? (
+            <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.success }}>{profileNotice}</Text>
+          ) : null}
+          <TextInput
+            value={editName}
+            onChangeText={setEditName}
+            placeholder="Full Name"
+            style={styles.inputField}
+          />
+          <TextInput
+            value={editArea}
+            onChangeText={setEditArea}
+            placeholder="Preferred Public Meetup Area"
+            style={styles.inputField}
+          />
+          <TextInput
+            value={editUpi}
+            onChangeText={(t) => setEditUpi(t.toLowerCase())}
+            autoCapitalize="none"
+            placeholder="Bound Primary UPI ID (e.g. name@oksbi)"
+            style={styles.inputField}
+          />
+          <Pressable
+            onPress={saveProfileAndUpi}
+            disabled={savingProfile}
+            style={styles.saveProfileBtn}
+          >
+            {savingProfile ? (
+              <ActivityIndicator size="small" color="#FFF" />
+            ) : (
+              <Text style={styles.saveProfileText}>Save Profile &amp; Bind UPI</Text>
+            )}
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.sectionTitle}>Recent Exchanges ({history.length})</Text>
           {history.length === 0 ? (
             <Text style={styles.muted}>No completed or active exchanges yet.</Text>
@@ -312,6 +375,23 @@ const styles = StyleSheet.create({
   menuLabel: { flex: 1, fontSize: 13, fontWeight: '800', color: Colors.navy },
   card: { backgroundColor: '#FFF', borderRadius: 20, padding: 16, gap: 10, borderWidth: 1, borderColor: Colors.border },
   sectionTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  inputField: {
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: Colors.navy,
+    backgroundColor: '#F8FAFC',
+  },
+  saveProfileBtn: {
+    backgroundColor: Colors.primary,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  saveProfileText: { color: '#FFF', fontSize: 13, fontWeight: '800' },
   muted: { fontSize: 12, color: Colors.textMuted },
   histRow: {
     flexDirection: 'row',

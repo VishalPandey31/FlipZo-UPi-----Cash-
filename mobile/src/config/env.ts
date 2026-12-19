@@ -7,6 +7,8 @@ import { Platform } from 'react-native';
  * 2. Local LAN host IP detected by Expo Go / Metro during dev
  * 3. Android Emulator loopback fallback (10.0.2.2) or localhost
  */
+export const DEFAULT_PROD_SERVER_ORIGIN = 'https://flipzo-upi-cash.onrender.com';
+
 export function resolveServerOrigin(): string {
   const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (configured) {
@@ -18,17 +20,22 @@ export function resolveServerOrigin(): string {
     (Constants as unknown as { manifest2?: { extra?: { expoClient?: { hostUri?: string } } } })
       .manifest2?.extra?.expoClient?.hostUri;
 
-  if (hostUri) {
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && hostUri) {
     const host = hostUri.split(':')[0];
     if (host && host !== 'localhost' && host !== '127.0.0.1') {
       return `http://${host}:5000`;
     }
   }
 
-  if (Platform.OS === 'android') {
-    return 'http://10.0.2.2:5000';
+  // Standalone / preview APK + OTA updates always connect to live Render backend if env wasn't bundled
+  if (typeof __DEV__ === 'undefined' || !__DEV__) {
+    return DEFAULT_PROD_SERVER_ORIGIN;
   }
-  return 'http://localhost:5000';
+
+  if (Platform.OS === 'android') {
+    return DEFAULT_PROD_SERVER_ORIGIN;
+  }
+  return DEFAULT_PROD_SERVER_ORIGIN;
 }
 
 export const SERVER_ORIGIN = resolveServerOrigin();

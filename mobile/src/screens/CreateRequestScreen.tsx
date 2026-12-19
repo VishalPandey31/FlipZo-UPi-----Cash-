@@ -14,7 +14,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { notifyMatchFoundState, triggerDispatchPopup } from '../components/LiveMatchPopupModal';
+import { NativeMapCanvas } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
+import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -139,10 +141,14 @@ export function CreateRequestScreen({
     if (!socket || step !== 5) return;
     const refresh = () => void loadActiveAndMatches();
     socket.on('match:accepted', refresh);
-    socket.on('request:nearby_broadcast', refresh);
+    socket.on('rapido:broadcast_request', refresh);
+    socket.on('nearby:compatible_request', refresh);
+    socket.on('peer:location_updated', refresh);
     return () => {
       socket.off('match:accepted', refresh);
-      socket.off('request:nearby_broadcast', refresh);
+      socket.off('rapido:broadcast_request', refresh);
+      socket.off('nearby:compatible_request', refresh);
+      socket.off('peer:location_updated', refresh);
     };
   }, [loadActiveAndMatches, socket, step]);
 
@@ -554,9 +560,41 @@ export function CreateRequestScreen({
               radiusKm={radiusKm}
               matchFound={candidates.length > 0}
               nearbyCount={candidates.length}
+              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' })}
               onExpandRadius={expandRadius}
               onCancel={cancelActive}
             />
+            <View style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.heading}>Live Google Radar ({candidates.length} matches)</Text>
+                <Pressable onPress={() => navigation.navigate('LiveMap', { preferredMode: 'google' })}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.primary }}>Full Screen →</Text>
+                </Pressable>
+              </View>
+              <NativeMapCanvas
+                centerLat={coords?.lat || 19.076}
+                centerLng={coords?.lng || 72.8777}
+                radiusKm={radiusKm}
+                mode="google"
+                mapboxToken={MAPBOX_PUBLIC_TOKEN}
+                peers={candidates.map((c) => ({
+                  requestId: c.requestId,
+                  headline: `${formatINR(c.agreedAmount)} nearby`,
+                  message: `${c.distanceKm.toFixed(1)} km away`,
+                  requester: c.user,
+                  direction: c.direction,
+                  amount: c.agreedAmount,
+                  distanceKm: c.distanceKm,
+                  etaMinutes: c.etaMinutes ?? Math.max(2, Math.round(c.distanceKm * 12)),
+                  areaLabel: c.areaLabel,
+                  approximateLocation: c.approximateLocation,
+                  expiresAt: c.expiresAt,
+                }))}
+                onlinePeers={nearbyPeers}
+                height={200}
+                interactive
+              />
+            </View>
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <Text style={styles.heading}>Live Ranked Matches ({candidates.length})</Text>

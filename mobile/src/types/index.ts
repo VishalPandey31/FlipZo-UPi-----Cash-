@@ -123,6 +123,7 @@ export interface ExchangeRecordItem {
   _id?: string;
   exchangeCode: string;
   completionStatus: string;
+  upiReference?: string;
   meetupOtpVerified?: boolean;
   mutualFaceVerified?: boolean;
   mutualProofsVerified?: boolean;

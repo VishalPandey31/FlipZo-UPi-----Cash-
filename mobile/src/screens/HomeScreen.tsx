@@ -5,7 +5,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -28,7 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
-import { CandidateMatch, ExchangeDirection, RapidoBroadcastItem } from '../types';
+import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 export function HomeScreen({ navigation }: { navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void } }) {
   const { user, refreshUser } = useAuth();
@@ -41,6 +40,10 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
+  const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
+  const [placeSuggestions, setPlaceSuggestions] = useState<
+    Array<{ label: string; placeName: string; latitude: number; longitude: number }>
+  >([]);
   const [activeMatches, setActiveMatches] = useState<
     Array<{ id: string; agreedAmount: number; direction: string; status: string; counterparty: { name: string } }>
   >([]);
@@ -59,7 +62,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   } | null>(null);
   const [matchFound, setMatchFound] = useState(false);
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
-  const [homeMapMode, setHomeMapMode] = useState<NativeMapMode>('streets');
+  const [homeMapMode, setHomeMapMode] = useState<NativeMapMode>('google');
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
@@ -72,16 +75,32 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
       setCoords(next);
+      let resolvedLabel = areaLabel.trim();
+      try {
+        const rev = await api.get(`/maps/reverse?lat=${next.lat}&lng=${next.lng}`);
+        const lbl = rev.data?.data?.areaLabel as string | undefined;
+        if (lbl) {
+          resolvedLabel = lbl;
+          setAreaLabel(lbl);
+        }
+      } catch {
+        // Optional reverse geocode
+      }
+      socket?.emit('location:update', {
+        latitude: next.lat,
+        longitude: next.lng,
+        areaLabel: resolvedLabel || 'Live GPS',
+      });
       await api.post('/users/location', {
         latitude: next.lat,
         longitude: next.lng,
-        areaLabel: areaLabel.trim() || 'Live GPS',
+        areaLabel: resolvedLabel || 'Live GPS',
       });
       return next;
     } catch {
       return null;
     }
-  }, [areaLabel]);
+  }, [areaLabel, socket]);
 
   const loadDashboardAndBroadcasts = useCallback(async () => {
     try {
@@ -97,6 +116,9 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
       setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
       setNearbyCount(Number(dash.nearbyEligibleCount || 0));
       setActiveRequest(reqRes.data?.data?.request || null);
+      const actPeers = (reqRes.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
+      const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
+      setOnlinePeers(actPeers.length > 0 ? actPeers : bcPeers);
       setBroadcasts(bcRes.data?.data?.broadcasts || []);
     } catch {
       // Ignore transient refresh failure
@@ -132,6 +154,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     };
     socket.on('rapido:broadcast_request', onAlert);
     socket.on('nearby:compatible_request', onAlert);
+    socket.on('peer:location_updated', onAlert);
     socket.on('match:invitation', onAlert);
     socket.on('match:accepted', onAlert);
     socket.on('match:rejected', onAlert);
@@ -140,6 +163,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     return () => {
       socket.off('rapido:broadcast_request', onAlert);
       socket.off('nearby:compatible_request', onAlert);
+      socket.off('peer:location_updated', onAlert);
       socket.off('match:invitation', onAlert);
       socket.off('match:accepted', onAlert);
       socket.off('match:rejected', onAlert);
@@ -215,6 +239,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         setMsg('Live request broadcasted! Pinging nearby verified peers...');
       }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' });
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
@@ -449,7 +474,21 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TextInput
               value={areaLabel}
-              onChangeText={setAreaLabel}
+              onChangeText={(txt) => {
+                setAreaLabel(txt);
+                if (txt.trim().length >= 2) {
+                  void api
+                    .get(
+                      `/maps/search?q=${encodeURIComponent(txt.trim())}${
+                        coords ? `&lat=${coords.lat}&lng=${coords.lng}` : ''
+                      }`
+                    )
+                    .then((res) => setPlaceSuggestions((res.data?.data?.places || []).slice(0, 3)))
+                    .catch(() => setPlaceSuggestions([]));
+                } else {
+                  setPlaceSuggestions([]);
+                }
+              }}
               placeholder="e.g. Andheri Metro Gate"
               placeholderTextColor="#C4B5FD"
               style={[styles.studioInput, { flex: 1 }]}
@@ -466,6 +505,28 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               </Pressable>
             ))}
           </View>
+          {placeSuggestions.length > 0 && (
+            <View style={{ backgroundColor: 'rgba(255,255,255,0.96)', borderRadius: 12, overflow: 'hidden' }}>
+              {placeSuggestions.map((p) => (
+                <Pressable
+                  key={`${p.label}-${p.latitude}`}
+                  onPress={() => {
+                    setCoords({ lat: p.latitude, lng: p.longitude });
+                    setAreaLabel(p.label);
+                    setPlaceSuggestions([]);
+                  }}
+                  style={{ paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#EDE9FE' }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.navy }} numberOfLines={1}>
+                    {p.label}
+                  </Text>
+                  <Text style={{ fontSize: 10, color: Colors.textMuted }} numberOfLines={1}>
+                    {p.placeName}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
 
           {activeRequest ? (
             <RapidoSearchingBar
@@ -475,7 +536,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               radiusKm={activeRequest.searchRadiusKm || radiusKm}
               matchFound={matchFound}
               nearbyCount={nearbyCount}
-              onFindCandidates={() => navigation.navigate('CreateRequest', { direction, amount: Number(amount) || 1000 })}
+              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' })}
               onExpandRadius={handleExpandRadiusHome}
               onCancel={handleCancelRequest}
             />
@@ -484,7 +545,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               {busy ? (
                 <ActivityIndicator color={Colors.primaryDark} />
               ) : (
-                <Text style={styles.studioCtaText}>Broadcast Nearby Request</Text>
+                <Text style={styles.studioCtaText}>Find Nearby Matches (Live Map) →</Text>
               )}
             </Pressable>
           )}
@@ -509,6 +570,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             mode={homeMapMode}
             mapboxToken={mapboxToken}
             peers={broadcasts}
+            onlinePeers={onlinePeers}
             onSelectPeer={(p) =>
               triggerDispatchPopup({
                 kind: 'BROADCAST_REQUEST',
@@ -522,10 +584,16 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
                 note: p.note,
               })
             }
-            height={210}
+            height={230}
           />
 
           <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable
+              onPress={() => setHomeMapMode('google')}
+              style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, homeMapMode === 'google' && styles.radPillActive]}
+            >
+              <Text style={[styles.radText, homeMapMode === 'google' && { color: '#FFF' }]}>Google Maps</Text>
+            </Pressable>
             <Pressable
               onPress={() => setHomeMapMode(homeMapMode === 'streets' ? 'radar' : 'streets')}
               style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, (homeMapMode === 'streets' || homeMapMode === 'radar') && styles.radPillActive]}
@@ -539,16 +607,6 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, homeMapMode === 'satellite' && styles.radPillActive]}
             >
               <Text style={[styles.radText, homeMapMode === 'satellite' && { color: '#FFF' }]}>Satellite</Text>
-            </Pressable>
-            <Pressable
-              onPress={() =>
-                void Linking.openURL(
-                  `https://www.google.com/maps/search/?api=1&query=${coords?.lat || 19.6967},${coords?.lng || 72.7717}`
-                )
-              }
-              style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center', backgroundColor: Colors.primarySoft }]}
-            >
-              <Text style={[styles.radText, { color: Colors.primaryDark }]}>Google</Text>
             </Pressable>
           </View>
         </View>

@@ -1,63 +1,115 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { notifyMatchFoundState } from '../components/LiveMatchPopupModal';
 import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
+import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
+import { SelectedPeerSheet } from '../components/SelectedPeerSheet';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
+import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
-import { RapidoBroadcastItem } from '../types';
+import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 export function LiveMapScreen({
+  route,
   navigation,
 }: {
+  route?: { params?: { focusActiveSearch?: boolean; preferredMode?: NativeMapMode } };
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
+  const { user } = useAuth();
   const { socket } = useSocket();
-  const [myCoords, setMyCoords] = useState<{ lat: number; lng: number }>({
-    lat: 19.076,
-    lng: 72.8777,
+  const [myCoords, setMyCoords] = useState<{ lat: number; lng: number }>(() => {
+    const c = user?.currentLocation?.coordinates;
+    if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) {
+      return { lat: c[1], lng: c[0] };
+    }
+    return { lat: 19.076, lng: 72.8777 };
   });
-  const [areaName, setAreaName] = useState('Detecting GPS...');
+  const [areaName, setAreaName] = useState(user?.currentAreaLabel || 'Detecting GPS...');
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [radiusKm, setRadiusKm] = useState<number>(5);
-  const [mapMode, setMapMode] = useState<NativeMapMode>('streets');
+  const [mapMode, setMapMode] = useState<NativeMapMode>(route?.params?.preferredMode || 'google');
   const [peers, setPeers] = useState<RapidoBroadcastItem[]>([]);
-  const [onlinePeersCount, setOnlinePeersCount] = useState(0);
+  const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
+  const [activeRequest, setActiveRequest] = useState<{
+    id: string;
+    amount: number;
+    direction: string;
+    searchRadiusKm?: number;
+    areaLabel?: string;
+  } | null>(null);
   const [selected, setSelected] = useState<RapidoBroadcastItem | null>(null);
+  const [selectedOnline, setSelectedOnline] = useState<NearbyOnlinePeer | null>(null);
+  const [routeCoords, setRouteCoords] = useState<Array<[number, number]>>([]);
+  const [routeSummary, setRouteSummary] = useState<{ distanceKm: number; durationMinutes: number } | null>(null);
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeSuggestions, setPlaceSuggestions] = useState<
+    Array<{ label: string; placeName: string; latitude: number; longitude: number }>
+  >([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
 
   const fetchRadar = useCallback(async (lat?: number, lng?: number) => {
     try {
-      const q =
-        lat !== undefined && lng !== undefined
-          ? `?lat=${lat}&lng=${lng}`
-          : '';
+      const q = lat !== undefined && lng !== undefined ? `?lat=${lat}&lng=${lng}` : '';
       const [bcRes, actRes] = await Promise.all([
         api.get(`/requests/nearby-broadcasts${q}`),
         api.get('/requests/active').catch(() => null),
       ]);
-      setPeers(bcRes.data?.data?.broadcasts || []);
-      const online = actRes?.data?.data?.nearbyPeers || [];
-      setOnlinePeersCount(Array.isArray(online) ? online.length : 0);
+      const bc = (bcRes.data?.data?.broadcasts || []) as RapidoBroadcastItem[];
+      const onlineFromBc = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
+      const onlineFromAct = (actRes?.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
+      setPeers(bc);
+      setOnlinePeers(onlineFromAct.length > 0 ? onlineFromAct : onlineFromBc);
+      const req = actRes?.data?.data?.request || null;
+      setActiveRequest(req);
+      if (req && ((actRes?.data?.data?.candidates || []).length > 0 || bc.length > 0)) {
+        notifyMatchFoundState(true);
+      }
     } catch {
       // Ignore transient poll errors
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const updateMyPosition = useCallback(
+    async (lat: number, lng: number, explicitLabel?: string) => {
+      setMyCoords({ lat, lng });
+      let resolved = explicitLabel;
+      if (!resolved) {
+        try {
+          const rev = await api.get(`/maps/reverse?lat=${lat}&lng=${lng}`);
+          resolved = (rev.data?.data?.areaLabel as string | undefined) || 'Live GPS Active';
+        } catch {
+          resolved = 'Live GPS Active';
+        }
+      }
+      setAreaName(resolved);
+      socket?.emit('location:update', { latitude: lat, longitude: lng, areaLabel: resolved });
+      await api
+        .post('/users/location', { latitude: lat, longitude: lng, areaLabel: resolved })
+        .catch(() => undefined);
+      await fetchRadar(lat, lng);
+    },
+    [fetchRadar, socket]
+  );
 
   const recenterGps = useCallback(async () => {
     setErr('');
@@ -69,27 +121,12 @@ export function LiveMapScreen({
         return;
       }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      const live = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      setMyCoords(live);
-
-      try {
-        const rev = await api.get(`/maps/reverse?lat=${live.lat}&lng=${live.lng}`);
-        const label = rev.data?.data?.areaLabel as string | undefined;
-        if (label) setAreaName(label);
-        await api.post('/users/location', {
-          latitude: live.lat,
-          longitude: live.lng,
-          areaLabel: label || 'Live Radar',
-        });
-      } catch {
-        setAreaName('Live GPS Active');
-      }
-      await fetchRadar(live.lat, live.lng);
+      await updateMyPosition(pos.coords.latitude, pos.coords.longitude);
     } catch (e) {
       setErr(getApiErrorMessage(e));
       setLoading(false);
     }
-  }, [fetchRadar]);
+  }, [updateMyPosition]);
 
   useEffect(() => {
     void recenterGps();
@@ -104,46 +141,179 @@ export function LiveMapScreen({
     }
   }, [mapboxToken, recenterGps]);
 
+  // Real-time two-way Socket.IO radar + 10s GPS broadcast
   useEffect(() => {
     if (!socket) return;
     const onPeerMoved = () => void fetchRadar(myCoords.lat, myCoords.lng);
     socket.on('peer:location_updated', onPeerMoved);
-    socket.on('request:nearby_broadcast', onPeerMoved);
+    socket.on('rapido:broadcast_request', onPeerMoved);
+    socket.on('nearby:compatible_request', onPeerMoved);
+    socket.on('match:accepted', onPeerMoved);
+    socket.on('request:expired', onPeerMoved);
+    const heartbeat = setInterval(() => {
+      void fetchRadar(myCoords.lat, myCoords.lng);
+      socket.emit('location:update', {
+        latitude: myCoords.lat,
+        longitude: myCoords.lng,
+        areaLabel: areaName,
+      });
+    }, 10000);
     return () => {
+      clearInterval(heartbeat);
       socket.off('peer:location_updated', onPeerMoved);
-      socket.off('request:nearby_broadcast', onPeerMoved);
+      socket.off('rapido:broadcast_request', onPeerMoved);
+      socket.off('nearby:compatible_request', onPeerMoved);
+      socket.off('match:accepted', onPeerMoved);
+      socket.off('request:expired', onPeerMoved);
     };
-  }, [fetchRadar, myCoords.lat, myCoords.lng, socket]);
+  }, [areaName, fetchRadar, myCoords.lat, myCoords.lng, socket]);
 
-  const handleAccept = async (reqId: string) => {
+  // Walking route polyline fetch whenever a peer pin is tapped (Rapido-style path)
+  useEffect(() => {
+    const coords = selected?.approximateLocation || selectedOnline?.approximateLocation;
+    if (!Array.isArray(coords) || coords.length !== 2) {
+      setRouteCoords([]);
+      setRouteSummary(null);
+      return;
+    }
+    let active = true;
+    void api
+      .get(
+        `/maps/route?fromLat=${myCoords.lat}&fromLng=${myCoords.lng}&toLat=${coords[1]}&toLng=${coords[0]}&profile=walking`
+      )
+      .then((res) => {
+        if (!active) return;
+        const d = res.data?.data as {
+          distanceKm?: number;
+          durationMinutes?: number;
+          routeCoordinates?: Array<[number, number]>;
+        };
+        setRouteCoords(d.routeCoordinates || []);
+        if (typeof d.distanceKm === 'number' && typeof d.durationMinutes === 'number') {
+          setRouteSummary({ distanceKm: d.distanceKm, durationMinutes: d.durationMinutes });
+        }
+      })
+      .catch(() => {
+        if (active) setRouteCoords([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [myCoords.lat, myCoords.lng, selected, selectedOnline]);
+
+  const handlePlaceSearch = async (text: string) => {
+    setPlaceQuery(text);
+    if (text.trim().length < 2) {
+      setPlaceSuggestions([]);
+      return;
+    }
+    setSearchingPlaces(true);
+    try {
+      const q = encodeURIComponent(text.trim());
+      const res = await api.get(`/maps/search?q=${q}&lat=${myCoords.lat}&lng=${myCoords.lng}`);
+      setPlaceSuggestions(res.data?.data?.places || []);
+    } catch {
+      setPlaceSuggestions([]);
+    } finally {
+      setSearchingPlaces(false);
+    }
+  };
+
+  const handleAccept = async (reqId: string, openChat = false) => {
     setErr('');
+    setBusyAction(true);
     try {
       const res = await api.post(`/requests/${reqId}/accept-broadcast`, {
         latitude: myCoords.lat,
         longitude: myCoords.lng,
         areaLabel: areaName,
       });
-      navigation.navigate('MatchRoom', { matchId: res.data.data.match.id });
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      navigation.navigate('MatchRoom', {
+        matchId: res.data.data.match.id,
+        initialTab: openChat ? 'chat' : 'details',
+      });
     } catch (e) {
       setErr(getApiErrorMessage(e));
+    } finally {
+      setBusyAction(false);
     }
   };
 
+  const handleExpandRadius = async (nextKm: number) => {
+    setRadiusKm(nextKm);
+    if (!activeRequest) return;
+    await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: nextKm }).catch(() => undefined);
+    await fetchRadar(myCoords.lat, myCoords.lng);
+  };
+
+  const handleCancelActive = async () => {
+    if (!activeRequest) return;
+    await api.delete(`/requests/${activeRequest.id}`).catch(() => undefined);
+    setActiveRequest(null);
+    notifyMatchFoundState(false);
+  };
+
   const visiblePeers = peers.filter((p) => p.distanceKm <= radiusKm + 2);
+  const visibleOnlinePeers = onlinePeers.filter((op) => op.distanceKm <= radiusKm + 2);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.topBar}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.topTitle}>Nearby Map</Text>
+          <Text style={styles.topTitle}>FlipZo Live Map</Text>
           <Text style={styles.topSub} numberOfLines={1}>
-            {areaName} · {visiblePeers.length} requests · {onlinePeersCount} online
+            {areaName} · {visiblePeers.length} requests · {visibleOnlinePeers.length} online
           </Text>
         </View>
         <Pressable onPress={recenterGps} style={styles.gpsBtn}>
           <Ionicons name="locate" size={16} color={Colors.primary} />
           <Text style={styles.gpsText}>GPS</Text>
         </Pressable>
+      </View>
+
+      {/* Rapido Locality / Meetup Destination Search */}
+      <View style={styles.searchWrap}>
+        <View style={styles.searchInputWrap}>
+          <Ionicons name="search" size={16} color={Colors.primary} />
+          <TextInput
+            value={placeQuery}
+            onChangeText={handlePlaceSearch}
+            placeholder="Search locality, metro station, mall (e.g. Vasai, Andheri)..."
+            placeholderTextColor="#94A3B8"
+            style={styles.searchInput}
+          />
+          {searchingPlaces ? (
+            <ActivityIndicator size="small" color={Colors.primary} />
+          ) : placeQuery ? (
+            <Pressable onPress={() => { setPlaceQuery(''); setPlaceSuggestions([]); }}>
+              <Ionicons name="close-circle" size={16} color="#94A3B8" />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {placeSuggestions.length > 0 && (
+          <View style={styles.suggestionsCard}>
+            {placeSuggestions.slice(0, 4).map((p) => (
+              <Pressable
+                key={`${p.label}-${p.latitude}`}
+                onPress={() => {
+                  const shortName = p.placeName.split(',').slice(0, 2).join(',').trim() || p.label;
+                  setPlaceQuery('');
+                  setPlaceSuggestions([]);
+                  void updateMyPosition(p.latitude, p.longitude, shortName);
+                }}
+                style={styles.suggestionRow}
+              >
+                <Ionicons name="location" size={15} color={Colors.primary} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sugTitle} numberOfLines={1}>{p.label}</Text>
+                  <Text style={styles.sugSub} numberOfLines={1}>{p.placeName}</Text>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </View>
 
       <View style={styles.radiusBar}>
@@ -153,9 +323,7 @@ export function LiveMapScreen({
             onPress={() => setRadiusKm(r)}
             style={[styles.radChip, radiusKm === r && styles.radChipActive]}
           >
-            <Text style={[styles.radChipText, radiusKm === r && { color: '#FFF' }]}>
-              {r} km
-            </Text>
+            <Text style={[styles.radChipText, radiusKm === r && { color: '#FFF' }]}>{r} km</Text>
           </Pressable>
         ))}
         <Pressable
@@ -166,6 +334,22 @@ export function LiveMapScreen({
           <Text style={[styles.gmapText, { color: '#FFF' }]}>5-Step</Text>
         </Pressable>
       </View>
+
+      {activeRequest && (
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <RapidoSearchingBar
+            amount={activeRequest.amount}
+            direction={activeRequest.direction}
+            areaLabel={activeRequest.areaLabel || areaName}
+            radiusKm={activeRequest.searchRadiusKm || radiusKm}
+            matchFound={visiblePeers.length > 0}
+            nearbyCount={visiblePeers.length + visibleOnlinePeers.length}
+            onFindCandidates={() => navigation.navigate('CreateRequest')}
+            onExpandRadius={handleExpandRadius}
+            onCancel={handleCancelActive}
+          />
+        </View>
+      )}
 
       {err ? <Text style={styles.errText}>{err}</Text> : null}
 
@@ -181,14 +365,44 @@ export function LiveMapScreen({
               mode={mapMode}
               mapboxToken={mapboxToken}
               peers={visiblePeers}
+              onlinePeers={visibleOnlinePeers}
               selectedRequestId={selected?.requestId}
-              onSelectPeer={setSelected}
+              selectedPeerId={selectedOnline?.user.id}
+              routeCoordinates={routeCoords}
+              onSelectPeer={(p) => {
+                setSelectedOnline(null);
+                setSelected(p);
+              }}
+              onSelectOnlinePeer={(op) => {
+                setSelected(null);
+                setSelectedOnline(op);
+              }}
+              onSelectMapPoint={(lat, lng) => void updateMyPosition(lat, lng)}
+              interactive
             />
 
-            {/* Floating Radar | Streets | Satellite | Google pills matching Screen 4 */}
+            {/* Floating Live Route Badge */}
+            {routeSummary && (selected || selectedOnline) ? (
+              <View style={styles.routeOverlayBadge}>
+                <Ionicons name="walk" size={14} color="#FFF" />
+                <Text style={styles.routeOverlayText}>
+                  {formatDistanceCompact(routeSummary.distanceKm)} · ~{routeSummary.durationMinutes} min away
+                </Text>
+              </View>
+            ) : null}
+
+            {/* In-App Mode Pills: Google | Radar | Satellite — stays 100% INSIDE FlipZo! */}
             <View style={styles.floatingModes}>
               <Pressable
-                onPress={() => setMapMode(mapMode === 'streets' ? 'radar' : 'streets')}
+                onPress={() => setMapMode('google')}
+                style={[styles.floatPill, mapMode === 'google' && styles.floatPillActive]}
+              >
+                <Text style={[styles.floatPillText, mapMode === 'google' && { color: '#FFF' }]}>
+                  Google Maps
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setMapMode(mapMode === 'radar' ? 'streets' : 'radar')}
                 style={[styles.floatPill, (mapMode === 'radar' || mapMode === 'streets') && styles.floatPillActive]}
               >
                 <Text
@@ -208,39 +422,38 @@ export function LiveMapScreen({
                   Satellite
                 </Text>
               </Pressable>
-              <Pressable
-                onPress={() =>
-                  void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${myCoords.lat},${myCoords.lng}`)
-                }
-                style={styles.floatPill}
-              >
-                <Text style={styles.floatPillText}>Google</Text>
-              </Pressable>
             </View>
           </View>
         )}
       </View>
 
-      {selected ? (
-        <View style={styles.bottomCard}>
-          <View style={styles.bottomHead}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.peerName}>
-                {selected.requester.verifiedLegalName || selected.requester.name}
-              </Text>
-              <Text style={styles.peerMeta}>
-                {selected.direction === 'CASH_TO_UPI' ? 'Cash → UPI' : 'UPI → Cash'} ·{' '}
-                {formatINR(selected.amount)} · {selected.distanceKm.toFixed(1)} km (~{selected.etaMinutes} min walk)
-              </Text>
-            </View>
-            <Pressable onPress={() => setSelected(null)}>
-              <Ionicons name="close-circle" size={24} color="#94A3B8" />
-            </Pressable>
-          </View>
-          <Pressable onPress={() => handleAccept(selected.requestId)} style={styles.acceptBtn}>
-            <Text style={styles.acceptText}>Accept Exchange Request</Text>
-          </Pressable>
-        </View>
+      {selected || selectedOnline ? (
+        <SelectedPeerSheet
+          userLat={myCoords.lat}
+          userLng={myCoords.lng}
+          broadcast={selected}
+          onlinePeer={selectedOnline}
+          busy={busyAction}
+          onClose={() => {
+            setSelected(null);
+            setSelectedOnline(null);
+          }}
+          onChat={() => {
+            if (selected) void handleAccept(selected.requestId, true);
+            else navigation.navigate('CreateRequest');
+          }}
+          onCall={() =>
+            navigation.navigate('AiConcierge', {
+              initialMode: 'CALL',
+              initialPurpose: selected ? 'ACTIVE_MATCH_OTP' : 'NO_MATCH_FOUND',
+              peerName: selected?.requester.name || selectedOnline?.user.name,
+            })
+          }
+          onMatchAction={() => {
+            if (selected) void handleAccept(selected.requestId, false);
+            else navigation.navigate('CreateRequest');
+          }}
+        />
       ) : (
         <View style={styles.nearbySheet}>
           <Pressable onPress={() => navigation.navigate('CreateRequest')} style={styles.nearbySheetHead}>
@@ -253,37 +466,47 @@ export function LiveMapScreen({
                 ))}
               </View>
               <View>
-                <Text style={styles.nearbyTitle}>Nearby Users</Text>
-                <Text style={styles.nearbySub}>{onlinePeersCount || visiblePeers.length} active nearby</Text>
+                <Text style={styles.nearbyTitle}>Nearby Users ({visiblePeers.length + visibleOnlinePeers.length})</Text>
+                <Text style={styles.nearbySub}>Tap any pin on Google Map above or card below</Text>
               </View>
             </View>
             <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
           </Pressable>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.strip}>
-          {visiblePeers.length === 0 ? (
-            <View style={styles.emptyPill}>
-              <Text style={styles.emptyText}>
-                No live requests within {radiusKm} km. Try increasing radius or broadcast on Home.
-              </Text>
-            </View>
-          ) : (
-            visiblePeers.map((p) => {
-              const dist = haversineKm(
-                myCoords.lat,
-                myCoords.lng,
-                p.approximateLocation?.[1] ?? myCoords.lat,
-                p.approximateLocation?.[0] ?? myCoords.lng
-              );
-              return (
-                <Pressable key={p.requestId} onPress={() => setSelected(p)} style={styles.miniPeerCard}>
-                  <Text style={styles.miniAmt}>{formatINR(p.amount)}</Text>
-                  <Text style={styles.miniDir} numberOfLines={1}>
-                    {p.requester.name} · {formatDistanceCompact(dist)}
-                  </Text>
-                </Pressable>
-              );
-            })
-          )}
+            {visiblePeers.length === 0 && visibleOnlinePeers.length === 0 ? (
+              <View style={styles.emptyPill}>
+                <Text style={styles.emptyText}>
+                  No live peers within {radiusKm} km. Try expanding radius or tapping Find Match on Home.
+                </Text>
+              </View>
+            ) : (
+              <>
+                {visiblePeers.map((p) => {
+                  const dist = haversineKm(
+                    myCoords.lat,
+                    myCoords.lng,
+                    p.approximateLocation?.[1] ?? myCoords.lat,
+                    p.approximateLocation?.[0] ?? myCoords.lng
+                  );
+                  return (
+                    <Pressable key={p.requestId} onPress={() => { setSelectedOnline(null); setSelected(p); }} style={styles.miniPeerCard}>
+                      <Text style={styles.miniAmt}>{formatINR(p.amount)}</Text>
+                      <Text style={styles.miniDir} numberOfLines={1}>
+                        {p.requester.name} · {formatDistanceCompact(dist)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {visibleOnlinePeers.map((op) => (
+                  <Pressable key={op.user.id} onPress={() => { setSelected(null); setSelectedOnline(op); }} style={styles.miniPeerCard}>
+                    <Text style={styles.miniAmt}>Online</Text>
+                    <Text style={styles.miniDir} numberOfLines={1}>
+                      {op.user.name} · {formatDistanceCompact(op.distanceKm)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </>
+            )}
           </ScrollView>
         </View>
       )}
@@ -315,12 +538,44 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   gpsText: { fontSize: 12, fontWeight: '800', color: Colors.primaryDark },
+  searchWrap: { backgroundColor: '#FFF', paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6, zIndex: 20 },
+  searchInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  searchInput: { flex: 1, fontSize: 12, fontWeight: '600', color: Colors.navy },
+  suggestionsCard: {
+    marginTop: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    backgroundColor: '#FFF',
+    overflow: 'hidden',
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  sugTitle: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  sugSub: { fontSize: 10, color: Colors.textMuted },
   radiusBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 8,
     backgroundColor: '#FFF',
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
@@ -345,86 +600,21 @@ const styles = StyleSheet.create({
   },
   gmapText: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
   errText: { backgroundColor: Colors.dangerBg, color: Colors.danger, padding: 10, fontSize: 12, fontWeight: '700' },
-  mapWrap: { flex: 1, padding: 12 },
-  radarStage: {
-    flex: 1,
-    borderRadius: 24,
-    overflow: 'hidden',
-    backgroundColor: '#EDE9FE',
-    borderWidth: 1,
-    borderColor: '#DDD6FE',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  outerRing: {
+  mapWrap: { flex: 1, padding: 10 },
+  routeOverlayBadge: {
     position: 'absolute',
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    borderWidth: 1.5,
-    borderColor: 'rgba(109, 40, 217, 0.45)',
-    backgroundColor: 'rgba(124, 58, 237, 0.08)',
-  },
-  innerRing: {
-    position: 'absolute',
-    width: 136,
-    height: 136,
-    borderRadius: 68,
-    borderWidth: 1.5,
-    borderColor: 'rgba(109, 40, 217, 0.55)',
-    backgroundColor: 'rgba(124, 58, 237, 0.10)',
-  },
-  youPin: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  youDot: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#2563EB',
-    borderWidth: 3,
-    borderColor: '#FFF',
-  },
-  youLabel: {
-    marginTop: 2,
-    backgroundColor: '#1E1B4B',
-    color: '#FFF',
-    fontSize: 10,
-    fontWeight: '800',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 8,
-  },
-  peerPin: {
-    position: 'absolute',
-    marginLeft: -26,
-    marginTop: -14,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: '#FFF',
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  peerPinText: { color: '#FFF', fontSize: 11, fontWeight: '900' },
-  legend: {
-    position: 'absolute',
-    left: 12,
-    bottom: 12,
+    top: 10,
+    alignSelf: 'center',
     flexDirection: 'row',
-    gap: 10,
-    backgroundColor: 'rgba(255,255,255,0.92)',
-    paddingHorizontal: 10,
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.primaryDark,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 99,
+    elevation: 4,
   },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 10, fontWeight: '800', color: Colors.navy },
+  routeOverlayText: { color: '#FFF', fontSize: 11, fontWeight: '900' },
   strip: { maxHeight: 74, paddingHorizontal: 12, marginBottom: 10 },
   miniPeerCard: {
     backgroundColor: '#FFF',
@@ -437,7 +627,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   miniAmt: { fontSize: 14, fontWeight: '900', color: Colors.primaryDark },
-  miniDir: { fontSize: 11, fontWeight: '700', color: Colors.textMuted, maxWidth: 140 },
+  miniDir: { fontSize: 11, fontWeight: '700', color: Colors.textMuted, maxWidth: 145 },
   emptyPill: {
     backgroundColor: '#FFF',
     borderRadius: 16,
@@ -448,25 +638,6 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   emptyText: { fontSize: 11, fontWeight: '600', color: Colors.textMuted },
-  bottomCard: {
-    backgroundColor: '#FFF',
-    padding: 16,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderTopWidth: 1,
-    borderColor: '#EDE9FE',
-    gap: 12,
-  },
-  bottomHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  peerName: { fontSize: 16, fontWeight: '900', color: Colors.navy },
-  peerMeta: { fontSize: 12, color: Colors.textMuted, marginTop: 2 },
-  acceptBtn: {
-    backgroundColor: Colors.primary,
-    borderRadius: 14,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  acceptText: { color: '#FFF', fontWeight: '800', fontSize: 14 },
   floatingModes: {
     position: 'absolute',
     bottom: 12,
@@ -478,17 +649,17 @@ const styles = StyleSheet.create({
   },
   floatPill: {
     flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.95)',
+    backgroundColor: 'rgba(255,255,255,0.96)',
     paddingVertical: 9,
     borderRadius: 99,
     alignItems: 'center',
-    elevation: 3,
+    elevation: 4,
     shadowColor: '#000',
-    shadowOpacity: 0.12,
+    shadowOpacity: 0.14,
     shadowRadius: 4,
   },
   floatPillActive: { backgroundColor: Colors.primary },
-  floatPillText: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  floatPillText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
   nearbySheet: {
     backgroundColor: '#FFF',
     borderTopLeftRadius: 22,

@@ -48,10 +48,11 @@ export function VerificationGateScreen({
   const [emailSentMsg, setEmailSentMsg] = useState('');
 
   // KYC 3-Capture + 2-Step Liveness
-  const [fullName, setFullName] = useState('');
+  const [fullName, setFullName] = useState(user?.verifiedLegalName || user?.name || '');
   const [aadhaarNumber, setAadhaarNumber] = useState('');
   const [panNumber, setPanNumber] = useState('');
   const [primaryUpiId, setPrimaryUpiId] = useState(user?.boundUpiId || '');
+  const [consentAccepted, setConsentAccepted] = useState(true);
   const [aadhaarPhoto, setAadhaarPhoto] = useState<CapturedPhoto | null>(null);
   const [panPhoto, setPanPhoto] = useState<CapturedPhoto | null>(null);
   const [selfie1, setSelfie1] = useState<CapturedPhoto | null>(null);
@@ -240,8 +241,28 @@ export function VerificationGateScreen({
 
   const submitKyc = async () => {
     setErr('');
-    if (fullName.trim().length < 3) {
+    const cleanName = fullName.trim();
+    if (cleanName.length < 3 || !/^[A-Za-z][A-Za-z\s.]{2,99}$/.test(cleanName)) {
       setErr('Name galat hai — Aadhaar card par likha poora naam daalein.');
+      return;
+    }
+    const cleanAadhaar = aadhaarNumber.replace(/\D/g, '');
+    if (!/^\d{12}$/.test(cleanAadhaar)) {
+      setErr('Enter a valid 12-digit Aadhaar number.');
+      return;
+    }
+    const cleanPan = panNumber.trim().toUpperCase();
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      setErr('Enter a valid 10-character PAN (e.g. BNZAA2318J).');
+      return;
+    }
+    const cleanUpi = primaryUpiId.trim().toLowerCase();
+    if (cleanUpi && !/^[a-z0-9._-]{2,256}@[a-z]{2,64}$/.test(cleanUpi)) {
+      setErr('Enter a valid UPI ID (e.g. yourname@oksbi) or leave it blank.');
+      return;
+    }
+    if (!consentAccepted) {
+      setErr('Please accept the KYC verification consent before submitting.');
       return;
     }
     if (!aadhaarPhoto || !panPhoto || !selfie1 || !selfie2) {
@@ -605,6 +626,20 @@ export function VerificationGateScreen({
                 </Pressable>
               </View>
 
+              <Pressable
+                onPress={() => setConsentAccepted((p) => !p)}
+                style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 4 }}
+              >
+                <Ionicons
+                  name={consentAccepted ? 'checkbox' : 'square-outline'}
+                  size={18}
+                  color={Colors.primary}
+                />
+                <Text style={{ flex: 1, fontSize: 11, color: Colors.textMuted, lineHeight: 16 }}>
+                  I consent to FlipZo verifying my Aadhaar, PAN, and live selfie for account safety. Full Aadhaar numbers are masked &amp; never stored in plain text.
+                </Text>
+              </Pressable>
+
               <Pressable onPress={submitKyc} disabled={busy} style={styles.submitBtn}>
                 {busy ? (
                   <ActivityIndicator color="#FFF" />
@@ -630,8 +665,8 @@ export function VerificationGateScreen({
         {showHelp && (
           <View style={styles.helpBox}>
             <Text style={styles.helpLine}>• Enter full name matching your Aadhaar card.</Text>
-            <Text style={styles.helpLine}>• All 3 captures use live native camera (no gallery).</Text>
-            <Text style={styles.helpLine}>• FlipZo unlocks tabs automatically right after approval.</Text>
+            <Text style={styles.helpLine}>• Aadhaar &amp; PAN support Live Camera or Gallery; 2-Step Selfie is Live Camera only.</Text>
+            <Text style={styles.helpLine}>• FlipZo unlocks exchange matches automatically right after approval.</Text>
           </View>
         )}
       </ScrollView>
