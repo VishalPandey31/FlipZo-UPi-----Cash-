@@ -44,8 +44,15 @@ interface ComplaintItem {
 }
 
 export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () => void } }) {
-  const [tab, setTab] = useState<'kyc' | 'complaints'>('kyc');
-  const [overview, setOverview] = useState<{ totalUsers?: number; pendingKyc?: number } | null>(null);
+  const [tab, setTab] = useState<'overview' | 'kyc' | 'complaints'>('overview');
+  const [overview, setOverview] = useState<{
+    registeredUsers?: number;
+    activeUsers?: number;
+    pendingVerifications?: number;
+    reportedDisputes?: number;
+    openReports?: number;
+    activeMatches?: number;
+  } | null>(null);
   const [submissions, setSubmissions] = useState<KycSubmission[]>([]);
   const [complaints, setComplaints] = useState<ComplaintItem[]>([]);
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
@@ -65,7 +72,7 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
         api.get('/admin/verifications'),
         api.get('/admin/complaints'),
       ]);
-      setOverview(ovRes.data?.data?.stats || null);
+      setOverview(ovRes.data?.data?.metrics || null);
       setSubmissions(kycRes.data?.data?.submissions || []);
       setComplaints(compRes.data?.data?.complaints || []);
     } catch (e) {
@@ -146,10 +153,10 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
           <Ionicons name="arrow-back" size={20} color={Colors.navy} />
         </Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={styles.title}>Admin Verification Console</Text>
+          <Text style={styles.title}>Admin Dashboard</Text>
           {overview ? (
             <Text style={styles.sub}>
-              Users: {overview.totalUsers ?? 0} · Pending KYC: {overview.pendingKyc ?? 0}
+              Users: {overview.registeredUsers ?? 0} · Pending KYC: {overview.pendingVerifications ?? 0}
             </Text>
           ) : null}
         </View>
@@ -157,11 +164,17 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
 
       <View style={styles.tabRow}>
         <Pressable
+          onPress={() => setTab('overview')}
+          style={[styles.tabPill, tab === 'overview' && styles.tabPillActive]}
+        >
+          <Text style={[styles.tabText, tab === 'overview' && { color: '#FFF' }]}>Overview</Text>
+        </Pressable>
+        <Pressable
           onPress={() => setTab('kyc')}
           style={[styles.tabPill, tab === 'kyc' && styles.tabPillActive]}
         >
           <Text style={[styles.tabText, tab === 'kyc' && { color: '#FFF' }]}>
-            KYC Queue ({submissions.filter((s) => s.status === 'PENDING').length})
+            KYC ({submissions.filter((s) => s.status === 'PENDING').length})
           </Text>
         </Pressable>
         <Pressable
@@ -169,7 +182,7 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
           style={[styles.tabPill, tab === 'complaints' && styles.tabPillActive]}
         >
           <Text style={[styles.tabText, tab === 'complaints' && { color: '#FFF' }]}>
-            Fraud Reports ({complaints.length})
+            Reports ({complaints.length})
           </Text>
         </Pressable>
       </View>
@@ -183,6 +196,37 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
 
         {loading ? (
           <ActivityIndicator size="large" color={Colors.primary} style={{ marginTop: 40 }} />
+        ) : tab === 'overview' ? (
+          <View style={{ gap: 12 }}>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={[styles.kpiTile, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
+                <Text style={styles.kpiLabel}>Total Users</Text>
+                <Text style={styles.kpiValue}>{overview?.registeredUsers ?? 0}</Text>
+              </View>
+              <View style={[styles.kpiTile, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE' }]}>
+                <Text style={styles.kpiLabel}>Active Today</Text>
+                <Text style={styles.kpiValue}>{overview?.activeUsers ?? 0}</Text>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              {[
+                { label: 'Pending KYC', val: overview?.pendingVerifications ?? 0 },
+                { label: 'Disputes', val: overview?.reportedDisputes ?? 0 },
+                { label: 'Open Reports', val: overview?.openReports ?? 0 },
+                { label: 'Active Matches', val: overview?.activeMatches ?? 0 },
+              ].map((row, idx) => (
+                <View key={row.label} style={[styles.kpiRow, idx > 0 && styles.kpiRowBorder]}>
+                  <Text style={styles.cardTitle}>{row.label}</Text>
+                  <Text style={styles.kpiRowVal}>{row.val}</Text>
+                </View>
+              ))}
+            </View>
+
+            <Pressable onPress={() => setTab('kyc')} style={styles.reviewKycBtn}>
+              <Text style={styles.reviewKycText}>Review KYC →</Text>
+            </Pressable>
+          </View>
         ) : tab === 'kyc' ? (
           submissions.map((s) => (
             <View key={s._id} style={styles.card}>
@@ -355,4 +399,12 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.92)', justifyContent: 'center', alignItems: 'center', padding: 16 },
   modalClose: { position: 'absolute', top: 48, right: 20, zIndex: 10 },
   previewImg: { width: '100%', height: '75%' },
+  kpiTile: { flex: 1, borderRadius: 18, padding: 16, borderWidth: 1, gap: 4 },
+  kpiLabel: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },
+  kpiValue: { fontSize: 24, fontWeight: '900', color: Colors.navy },
+  kpiRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
+  kpiRowBorder: { borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  kpiRowVal: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  reviewKycBtn: { backgroundColor: Colors.primary, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
+  reviewKycText: { color: '#FFF', fontSize: 14, fontWeight: '900' },
 });

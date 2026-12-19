@@ -298,46 +298,34 @@ export function CreateRequestScreen({
         {step === 1 && (
           <View style={styles.card}>
             <Text style={styles.heading}>What do you have?</Text>
-            <Text style={styles.sub}>Choose your exchange direction so we only show opposite-side verified peers.</Text>
+            <Text style={styles.sub}>Choose what you hold so we match opposite-side verified peers nearby.</Text>
 
-            <Pressable
-              onPress={() => setDirection('CASH_TO_UPI')}
-              style={[styles.bigDirCard, direction === 'CASH_TO_UPI' && styles.bigDirActive]}
-            >
-              <View style={[styles.dirIcon, { backgroundColor: '#DCFCE7' }]}>
-                <Ionicons name="cash-outline" size={26} color="#059669" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.dirTitle}>I Have Cash → Need UPI</Text>
-                <Text style={styles.dirDesc}>Give physical cash notes &amp; receive instant UPI transfer.</Text>
-              </View>
-              <Ionicons
-                name={direction === 'CASH_TO_UPI' ? 'checkmark-circle' : 'ellipse-outline'}
-                size={22}
-                color={direction === 'CASH_TO_UPI' ? Colors.primary : '#CBD5E1'}
-              />
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 12, marginVertical: 4 }}>
+              <Pressable
+                onPress={() => setDirection('CASH_TO_UPI')}
+                style={[styles.squareDirCard, direction === 'CASH_TO_UPI' && styles.squareCashActive]}
+              >
+                <View style={[styles.dirIcon, { backgroundColor: '#DCFCE7' }]}>
+                  <Ionicons name="cash" size={28} color="#059669" />
+                </View>
+                <Text style={styles.squareDirTitle}>Cash</Text>
+                <Text style={styles.squareDirSub}>(Give Cash)</Text>
+              </Pressable>
 
-            <Pressable
-              onPress={() => setDirection('UPI_TO_CASH')}
-              style={[styles.bigDirCard, direction === 'UPI_TO_CASH' && styles.bigDirActive]}
-            >
-              <View style={[styles.dirIcon, { backgroundColor: '#EDE9FE' }]}>
-                <Ionicons name="phone-portrait-outline" size={26} color={Colors.primary} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.dirTitle}>I Have UPI → Need Cash</Text>
-                <Text style={styles.dirDesc}>Pay via UPI at meetup &amp; collect physical cash notes.</Text>
-              </View>
-              <Ionicons
-                name={direction === 'UPI_TO_CASH' ? 'checkmark-circle' : 'ellipse-outline'}
-                size={22}
-                color={direction === 'UPI_TO_CASH' ? Colors.primary : '#CBD5E1'}
-              />
-            </Pressable>
+              <Pressable
+                onPress={() => setDirection('UPI_TO_CASH')}
+                style={[styles.squareDirCard, direction === 'UPI_TO_CASH' && styles.bigDirActive]}
+              >
+                <View style={[styles.dirIcon, { backgroundColor: '#EDE9FE' }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: Colors.primary }}>UPI</Text>
+                </View>
+                <Text style={styles.squareDirTitle}>UPI</Text>
+                <Text style={styles.squareDirSub}>(Give UPI)</Text>
+              </Pressable>
+            </View>
 
             <Pressable onPress={() => setStep(2)} style={styles.primaryBtn}>
-              <Text style={styles.primaryBtnText}>Next: Enter Amount →</Text>
+              <Text style={styles.primaryBtnText}>Next →</Text>
             </Pressable>
           </View>
         )}
@@ -678,6 +666,21 @@ const styles = StyleSheet.create({
     backgroundColor: '#FAFAFF',
   },
   bigDirActive: { borderColor: Colors.primary, backgroundColor: Colors.primarySoft },
+  squareDirCard: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 22,
+    paddingHorizontal: 10,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    backgroundColor: '#FAFAFF',
+    gap: 6,
+  },
+  squareCashActive: { borderColor: '#10B981', backgroundColor: '#ECFDF5' },
+  squareDirTitle: { fontSize: 16, fontWeight: '900', color: Colors.navy },
+  squareDirSub: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },
   dirIcon: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   dirTitle: { fontSize: 14, fontWeight: '900', color: Colors.navy },
   dirDesc: { fontSize: 11, fontWeight: '600', color: Colors.textMuted, marginTop: 2 },

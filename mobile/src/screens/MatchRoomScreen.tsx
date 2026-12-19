@@ -66,6 +66,8 @@ export function MatchRoomScreen({
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
+  const [activeTab, setActiveTab] = useState<'details' | 'chat'>('details');
+  const [receiptOpen, setReceiptOpen] = useState(false);
 
   const loadRoom = useCallback(async () => {
     try {
@@ -446,10 +448,12 @@ export function MatchRoomScreen({
 
           {record?.completionStatus === 'COMPLETED' && (
             <View style={styles.receiptCard}>
-              <Ionicons name="checkmark-circle" size={32} color="#059669" />
-              <Text style={styles.receiptTitle}>Exchange Successful! ✓</Text>
+              <View style={styles.successCircle}>
+                <Ionicons name="checkmark" size={32} color="#FFF" />
+              </View>
+              <Text style={styles.receiptTitle}>Exchange Successful!</Text>
               <Text style={styles.receiptSub}>
-                Both parties verified &amp; confirmed {formatINR(match.agreedAmount)}.
+                Both parties confirmed {formatINR(match.agreedAmount)} ✅
               </Text>
               <View style={styles.receiptBox}>
                 <Text style={styles.receiptCode}>Receipt Code: {record.exchangeCode}</Text>
@@ -457,39 +461,32 @@ export function MatchRoomScreen({
                   <Text style={styles.receiptMeta}>UPI UTR: {upiRefInput.trim()}</Text>
                 ) : null}
               </View>
+              <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 4 }}>
+                <Pressable onPress={() => navigation.goBack()} style={[styles.confirmBtn, { flex: 1, paddingVertical: 11 }]}>
+                  <Text style={styles.confirmText}>Done</Text>
+                </Pressable>
+                <Pressable onPress={() => setReceiptOpen(true)} style={[styles.faceBtn, { flex: 1 }]}>
+                  <Text style={styles.faceBtnText}>View Receipt</Text>
+                </Pressable>
+              </View>
             </View>
           )}
 
-          {/* Verified Legal Name & Anti-Mule Box */}
-          <View style={styles.legalCard}>
-            <Text style={styles.legalTitle}>KYC-Verified Legal Name: {legalName}</Text>
-            {match.counterparty.boundUpiId ? (
-              <Text style={styles.legalUpi}>Bound UPI: {match.counterparty.boundUpiId}</Text>
-            ) : null}
-            <Text style={styles.legalWarn}>
-              Payment sirf {legalName} ke hi UPI/Bank account se lein ya bhejein — kisi 3rd person/dost ke QR par bilkul nahi.
-            </Text>
-            {!isTerminal && (
-              <Pressable
-                onPress={() =>
-                  cancelMatch('UPI/Bank holder name did not match KYC verified legal name')
-                }
-                style={styles.mismatchPill}
-              >
-                <Text style={styles.mismatchText}>Name Mismatch? Cancel Exchange</Text>
-              </Pressable>
-            )}
-          </View>
-
-          {/* 4-Digit Meetup OTP (with 200m native GPS geofence) */}
+          {/* 4-Digit Meetup OTP (Image 6 — 4 separate white digit boxes) */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Meetup Verification (200m Geofence)</Text>
+            <Text style={styles.cardTitle}>4-Digit OTP (200m Geofence)</Text>
             {match.meetupOtpVerified ? (
               <Text style={styles.verifiedOtp}>✓ 4-digit Meetup OTP Verified face-to-face</Text>
             ) : match.myRole === 'REQUESTER' ? (
               <View style={styles.otpShowBox}>
                 <Text style={styles.meta}>Share this OTP only when meeting {legalName} in person:</Text>
-                <Text style={styles.bigOtp}>{match.meetupOtpCode || '••••'}</Text>
+                <View style={styles.otpDigitsRow}>
+                  {(match.meetupOtpCode || '••••').split('').slice(0, 4).map((ch, idx) => (
+                    <View key={idx} style={styles.otpDigitTile}>
+                      <Text style={styles.otpDigitText}>{ch}</Text>
+                    </View>
+                  ))}
+                </View>
               </View>
             ) : (
               <View style={styles.otpFormRow}>
@@ -518,6 +515,47 @@ export function MatchRoomScreen({
               </Pressable>
             )}
           </View>
+
+          {/* Details | Chat Switcher matching Image 6 */}
+          <View style={styles.roomTabs}>
+            {[
+              { id: 'details' as const, label: 'Details & Proofs' },
+              { id: 'chat' as const, label: `Chat (${messages.length})` },
+            ].map((t) => (
+              <Pressable
+                key={t.id}
+                onPress={() => setActiveTab(t.id)}
+                style={[styles.roomTabBtn, activeTab === t.id && styles.roomTabActive]}
+              >
+                <Text style={[styles.roomTabText, activeTab === t.id && styles.roomTabTextActive]}>
+                  {t.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {activeTab === 'details' ? (
+            <>
+              {/* Verified Legal Name & Anti-Mule Box */}
+              <View style={styles.legalCard}>
+                <Text style={styles.legalTitle}>KYC-Verified Legal Name: {legalName}</Text>
+                {match.counterparty.boundUpiId ? (
+                  <Text style={styles.legalUpi}>Bound UPI: {match.counterparty.boundUpiId}</Text>
+                ) : null}
+                <Text style={styles.legalWarn}>
+                  Payment sirf {legalName} ke hi UPI/Bank account se lein ya bhejein — kisi 3rd person/dost ke QR par bilkul nahi.
+                </Text>
+                {!isTerminal && (
+                  <Pressable
+                    onPress={() =>
+                      cancelMatch('UPI/Bank holder name did not match KYC verified legal name')
+                    }
+                    style={styles.mismatchPill}
+                  >
+                    <Text style={styles.mismatchText}>Name Mismatch? Cancel Exchange</Text>
+                  </Pressable>
+                )}
+              </View>
 
           {/* AI Proof Guardian (Zero-Loophole Cross Capture) */}
           {!isTerminal && (
@@ -745,51 +783,71 @@ export function MatchRoomScreen({
               )}
             </View>
           ) : null}
-
-          {/* Real-time Chat */}
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Secure Room Chat</Text>
-            {messages.map((m) => {
-              const mine = m.senderId === user?.id && m.messageType !== 'SYSTEM';
-              return (
-                <View
-                  key={m.id}
-                  style={[
-                    styles.bubble,
-                    m.messageType === 'SYSTEM'
-                      ? styles.sysBubble
-                      : mine
-                        ? styles.myBubble
-                        : styles.peerBubble,
-                  ]}
-                >
-                  <Text style={[styles.bubbleText, mine && { color: '#FFF' }]}>{m.message}</Text>
-                </View>
-              );
-            })}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 4 }}>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {['On my way', 'Reached meetup spot', 'Where are you?', 'Done!'].map((q) => (
-                  <Pressable key={q} onPress={() => void sendChat(q)} style={styles.quickReplyPill}>
-                    <Text style={styles.quickReplyText}>{q}</Text>
-                  </Pressable>
-                ))}
+            </>
+          ) : (
+            <View style={styles.card}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={styles.cardTitle}>Chat with {legalName}</Text>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#059669' }}>● Online</Text>
               </View>
-            </ScrollView>
-            <View style={styles.chatInputRow}>
-              <TextInput
-                value={chatInput}
-                onChangeText={setChatInput}
-                placeholder="Coordinate public meetup spot..."
-                style={[styles.input, { flex: 1 }]}
-              />
-              <Pressable onPress={() => void sendChat()} style={styles.sendChatBtn}>
-                <Ionicons name="send" size={18} color="#FFF" />
-              </Pressable>
+              {messages.map((m) => {
+                const mine = m.senderId === user?.id && m.messageType !== 'SYSTEM';
+                return (
+                  <View
+                    key={m.id}
+                    style={[
+                      styles.bubble,
+                      m.messageType === 'SYSTEM'
+                        ? styles.sysBubble
+                        : mine
+                          ? styles.myBubble
+                          : styles.peerBubble,
+                    ]}
+                  >
+                    <Text style={[styles.bubbleText, mine && { color: '#FFF' }]}>{m.message}</Text>
+                  </View>
+                );
+              })}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 4 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {['👍 Done', 'On my way', 'Where?'].map((q) => (
+                    <Pressable key={q} onPress={() => void sendChat(q)} style={styles.quickReplyPill}>
+                      <Text style={styles.quickReplyText}>{q}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </ScrollView>
+              <View style={styles.chatInputRow}>
+                <TextInput
+                  value={chatInput}
+                  onChangeText={setChatInput}
+                  placeholder="Type a message..."
+                  style={[styles.input, { flex: 1, borderRadius: 99 }]}
+                />
+                <Pressable onPress={() => void sendChat()} style={[styles.sendChatBtn, { borderRadius: 22 }]}>
+                  <Ionicons name="send" size={18} color="#FFF" />
+                </Pressable>
+              </View>
             </View>
-          </View>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {receiptOpen && record ? (
+        <View style={styles.receiptModalBg}>
+          <View style={styles.receiptModalCard}>
+            <Text style={styles.receiptTitle}>FlipZo Exchange Receipt</Text>
+            <Text style={styles.receiptCode}>Code: {record.exchangeCode}</Text>
+            <Text style={styles.meta}>Counterparty: {legalName}</Text>
+            <Text style={styles.meta}>Amount: {formatINR(match.agreedAmount)}</Text>
+            <Text style={styles.meta}>Status: {record.completionStatus}</Text>
+            {upiRefInput.trim() ? <Text style={styles.meta}>UPI UTR: {upiRefInput.trim()}</Text> : null}
+            <Pressable onPress={() => setReceiptOpen(false)} style={[styles.confirmBtn, { width: '100%', paddingVertical: 11 }]}>
+              <Text style={styles.confirmText}>Close Receipt</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
 
       <NativeCameraModal
         visible={faceCameraOpen}
@@ -946,4 +1004,57 @@ const styles = StyleSheet.create({
   receiptMeta: { fontSize: 11, color: Colors.textMuted, marginTop: 2 },
   quickReplyPill: { backgroundColor: Colors.primarySoft, borderRadius: 99, paddingHorizontal: 11, paddingVertical: 6 },
   quickReplyText: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
+  otpDigitsRow: { flexDirection: 'row', gap: 10, justifyContent: 'center', marginTop: 4 },
+  otpDigitTile: {
+    width: 48,
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 2,
+  },
+  otpDigitText: { fontSize: 24, fontWeight: '900', color: Colors.navy },
+  roomTabs: {
+    flexDirection: 'row',
+    backgroundColor: '#FFF',
+    borderRadius: 14,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  roomTabBtn: { flex: 1, paddingVertical: 9, borderRadius: 10, alignItems: 'center' },
+  roomTabActive: { backgroundColor: Colors.primary },
+  roomTabText: { fontSize: 12, fontWeight: '800', color: Colors.textMuted },
+  roomTabTextActive: { color: '#FFF' },
+  successCircle: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#10B981',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  receiptModalBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15, 10, 40, 0.7)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  receiptModalCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: '#FFF',
+    borderRadius: 22,
+    padding: 20,
+    gap: 8,
+    alignItems: 'center',
+  },
 });

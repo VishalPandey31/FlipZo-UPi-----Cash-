@@ -191,6 +191,26 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
       >
+        {/* Top Brand Bar matching Screen 2 */}
+        <View style={styles.brandTopBar}>
+          <Text style={styles.brandWordmark}>
+            Flip<Text style={{ color: Colors.primary }}>Zo</Text>
+          </Text>
+          <View style={styles.availWrap}>
+            <Pressable onPress={() => navigation.navigate('AiConcierge')} style={styles.iconBtn}>
+              <Ionicons name="chatbubble-ellipses" size={18} color={Colors.primary} />
+            </Pressable>
+            <Pressable onPress={() => navigation.navigate('Notifications')} style={styles.iconBtn}>
+              <Ionicons name="notifications" size={18} color={Colors.navy} />
+              {unreadAlerts > 0 ? (
+                <View style={styles.badgeDot}>
+                  <Text style={styles.badgeDotText}>{unreadAlerts > 9 ? '9+' : unreadAlerts}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+          </View>
+        </View>
+
         <View style={styles.headerRow}>
           <View style={styles.avatarWrap}>
             {user?.profileImage ? (
@@ -204,7 +224,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           <View style={{ flex: 1 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <Text style={styles.hi} numberOfLines={1}>
-                Hi {user?.name?.split(' ')[0] || 'Peer'}!
+                Hi {user?.name?.split(' ')[0] || 'Peer'}! 👋
               </Text>
               <View style={styles.starPill}>
                 <Ionicons name="star" size={11} color="#D97706" />
@@ -212,27 +232,10 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               </View>
             </View>
             <Text style={styles.socketStatus}>
-              {connected ? `● Live Radar · ${nearbyCount || broadcasts.length} active nearby` : '○ Connecting live radar...'}
+              {connected
+                ? `Ready to Swap? · ${nearbyCount || broadcasts.length} active nearby`
+                : '○ Connecting live radar...'}
             </Text>
-          </View>
-          <View style={styles.availWrap}>
-            <Pressable onPress={() => navigation.navigate('AiConcierge')} style={styles.iconBtn}>
-              <Ionicons name="chatbubble-ellipses" size={18} color={Colors.primary} />
-            </Pressable>
-            <Pressable onPress={() => navigation.navigate('Notifications')} style={styles.iconBtn}>
-              <Ionicons name="notifications" size={18} color={Colors.navy} />
-              {unreadAlerts > 0 ? (
-                <View style={styles.badgeDot}>
-                  <Text style={styles.badgeDotText}>{unreadAlerts > 9 ? '9+' : unreadAlerts}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-            <Switch
-              value={Boolean(user?.isAvailable)}
-              onValueChange={toggleAvailability}
-              trackColor={{ false: '#CBD5E1', true: '#C4B5FD' }}
-              thumbColor={user?.isAvailable ? Colors.primary : '#F8FAFC'}
-            />
           </View>
         </View>
 
@@ -397,6 +400,27 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           )}
         </View>
 
+        {/* Online Toggle Row & Active Matches Summary Card matching Screen 2 */}
+        <View style={styles.onlineCardRow}>
+          <Text style={styles.onlineTitle}>Online</Text>
+          <Switch
+            value={Boolean(user?.isAvailable)}
+            onValueChange={toggleAvailability}
+            trackColor={{ false: '#CBD5E1', true: '#10B981' }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+
+        <Pressable onPress={() => navigation.navigate('Matches')} style={styles.activeCountCard}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={styles.onlineTitle}>Active Matches</Text>
+            <View style={styles.countBadge}>
+              <Text style={styles.countBadgeText}>{activeMatches.length}</Text>
+            </View>
+          </View>
+          <Text style={styles.mapLink}>View All ›</Text>
+        </Pressable>
+
         {/* Nearby Live Broadcasts */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Nearby Requests ({broadcasts.length})</Text>
@@ -461,6 +485,38 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.bg },
   scroll: { padding: 16, gap: 12, paddingBottom: 32 },
+  brandTopBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  brandWordmark: { fontSize: 22, fontWeight: '900', fontStyle: 'italic', color: Colors.navy },
+  onlineCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFF',
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  onlineTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  activeCountCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFF',
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  countBadge: {
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 99,
+  },
+  countBadgeText: { fontSize: 12, fontWeight: '900', color: Colors.primaryDark },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatarWrap: { width: 42, height: 42, borderRadius: 21, overflow: 'hidden' },
   avatarImg: { width: 42, height: 42, borderRadius: 21 },

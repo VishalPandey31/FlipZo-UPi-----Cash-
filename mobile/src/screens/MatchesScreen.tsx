@@ -122,7 +122,12 @@ export function MatchesScreen({
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.topBar}>
-        <Text style={styles.title}>Requests, Matches &amp; History</Text>
+        <Text style={styles.title}>Incoming &amp; Matches</Text>
+        {invitations.length + broadcasts.length > 0 ? (
+          <View style={styles.redBadge}>
+            <Text style={styles.redBadgeText}>{invitations.length + broadcasts.length}</Text>
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.segRow}>
@@ -164,30 +169,37 @@ export function MatchesScreen({
                   <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Direct Match Invitations ({invitations.length})</Text>
                     {invitations.map((inv) => (
-                      <View key={inv.id} style={styles.card}>
-                        <Text style={styles.name}>
-                          {inv.requester.verifiedLegalName || inv.requester.name} · {formatINR(inv.agreedAmount)}
-                        </Text>
-                        <Text style={styles.meta}>
-                          {inv.direction} · {inv.distanceKm.toFixed(1)} km away
-                        </Text>
+                      <View key={inv.id} style={styles.reqRowCard}>
+                        <View style={styles.peerAvatar}>
+                          <Text style={styles.peerAvatarText}>
+                            {(inv.requester.verifiedLegalName || inv.requester.name || 'P')[0].toUpperCase()}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.name}>
+                            {inv.requester.verifiedLegalName || inv.requester.name} · {formatINR(inv.agreedAmount)}
+                          </Text>
+                          <Text style={styles.meta}>
+                            {inv.direction === 'CASH_TO_UPI' ? 'Has Cash (Needs UPI)' : 'Has UPI (Needs Cash)'} · {inv.distanceKm.toFixed(1)} km
+                          </Text>
+                        </View>
                         {inv.role === 'RECEIVER' ? (
-                          <View style={styles.actionRow}>
+                          <View style={{ gap: 6, width: 84 }}>
                             <Pressable
                               onPress={() => respondInvite(inv.id, 'accept')}
-                              style={styles.acceptBtn}
+                              style={styles.pillAccept}
                             >
-                              <Text style={styles.acceptText}>Accept</Text>
+                              <Text style={styles.pillAcceptText}>Accept</Text>
                             </Pressable>
                             <Pressable
                               onPress={() => respondInvite(inv.id, 'reject')}
-                              style={styles.rejectBtn}
+                              style={styles.pillDecline}
                             >
-                              <Text style={styles.rejectText}>Decline</Text>
+                              <Text style={styles.pillDeclineText}>Decline</Text>
                             </Pressable>
                           </View>
                         ) : (
-                          <Text style={styles.meta}>Sent by you — waiting for counterparty response</Text>
+                          <Text style={styles.meta}>Sent</Text>
                         )}
                       </View>
                     ))}
@@ -295,6 +307,9 @@ export function MatchesScreen({
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.bg },
   topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 12,
     backgroundColor: '#FFF',
@@ -302,6 +317,39 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.border,
   },
   title: { fontSize: 18, fontWeight: '900', color: Colors.navy },
+  redBadge: {
+    backgroundColor: '#EF4444',
+    minWidth: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  redBadgeText: { color: '#FFF', fontSize: 12, fontWeight: '900' },
+  reqRowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#FFF',
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  peerAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: Colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  peerAvatarText: { fontSize: 16, fontWeight: '900', color: Colors.primaryDark },
+  pillAccept: { backgroundColor: '#DCFCE7', paddingVertical: 6, borderRadius: 99, alignItems: 'center' },
+  pillAcceptText: { color: '#065F46', fontWeight: '900', fontSize: 12 },
+  pillDecline: { backgroundColor: '#FEE2E2', paddingVertical: 6, borderRadius: 99, alignItems: 'center' },
+  pillDeclineText: { color: '#991B1B', fontWeight: '900', fontSize: 12 },
   segRow: {
     flexDirection: 'row',
     gap: 6,

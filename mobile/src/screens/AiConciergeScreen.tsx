@@ -25,9 +25,9 @@ interface ChatTurn {
 }
 
 const QUICK_PROMPTS = [
-  'Find nearby ₹1,000 Cash ↔ UPI peer',
-  'How does KYC & 4-digit Meetup OTP work?',
-  'Counterparty paid less / partial cash issue',
+  'Find nearby users',
+  'Check match status',
+  'Talk to support agent',
 ];
 
 export function AiConciergeScreen({
@@ -156,6 +156,37 @@ export function AiConciergeScreen({
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {err ? <Text style={styles.errText}>{err}</Text> : null}
           {callNotice ? <Text style={styles.okText}>{callNotice}</Text> : null}
+
+          {/* Image 10 Hero Bot + Action List + Start Voice Call CTA */}
+          <View style={styles.botHeroCard}>
+            <View style={styles.botHeadCircle}>
+              <Ionicons name="hardware-chip" size={34} color="#FFF" />
+            </View>
+            <Text style={styles.botHeroTitle}>How can I help you?</Text>
+            <View style={styles.promptListBox}>
+              {QUICK_PROMPTS.map((q, idx) => (
+                <Pressable
+                  key={q}
+                  onPress={() => void sendMessage(q)}
+                  style={[styles.promptRowItem, idx > 0 && styles.promptRowBorder]}
+                >
+                  <Ionicons name="sparkles-outline" size={16} color={Colors.primary} />
+                  <Text style={styles.promptRowText}>{q}</Text>
+                  <Ionicons name="chevron-forward" size={15} color="#94A3B8" />
+                </Pressable>
+              ))}
+            </View>
+            <Pressable onPress={requestCallback} disabled={calling} style={styles.voiceHeroBtn}>
+              {calling ? (
+                <ActivityIndicator color="#FFF" />
+              ) : (
+                <>
+                  <Ionicons name="call" size={17} color="#FFF" />
+                  <Text style={styles.voiceHeroText}>Start Voice Call</Text>
+                </>
+              )}
+            </Pressable>
+          </View>
 
           {/* Request Outbound Phone AI Call Card */}
           <View style={styles.callCard}>
@@ -342,4 +373,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  botHeroCard: {
+    backgroundColor: '#FFF',
+    borderRadius: 22,
+    padding: 16,
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  botHeadCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 22,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  botHeroTitle: { fontSize: 18, fontWeight: '900', color: Colors.navy },
+  promptListBox: {
+    width: '100%',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+    backgroundColor: '#FAFAFF',
+    overflow: 'hidden',
+  },
+  promptRowItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  promptRowBorder: { borderTopWidth: 1, borderTopColor: '#EDE9FE' },
+  promptRowText: { flex: 1, fontSize: 13, fontWeight: '700', color: Colors.navy },
+  voiceHeroBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 8,
+    backgroundColor: Colors.primary,
+    borderRadius: 99,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceHeroText: { color: '#FFF', fontSize: 14, fontWeight: '900' },
 });

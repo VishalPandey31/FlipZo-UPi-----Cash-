@@ -52,6 +52,7 @@ export function LiveMapScreen({
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [radiusKm, setRadiusKm] = useState<number>(5);
   const [mapStyle, setMapStyle] = useState<'streets-v12' | 'dark-v11' | 'satellite-streets-v12'>('streets-v12');
+  const [mapMode, setMapMode] = useState<'radar' | 'satellite'>('radar');
   const [peers, setPeers] = useState<RapidoBroadcastItem[]>([]);
   const [onlinePeersCount, setOnlinePeersCount] = useState(0);
   const [selected, setSelected] = useState<RapidoBroadcastItem | null>(null);
@@ -161,11 +162,9 @@ export function LiveMapScreen({
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.topBar}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.topTitle}>
-            Live Nearby Radar ({visiblePeers.length}{onlinePeersCount ? ` · ${onlinePeersCount} online` : ''})
-          </Text>
+          <Text style={styles.topTitle}>Nearby Map</Text>
           <Text style={styles.topSub} numberOfLines={1}>
-            {areaName} · Approximate privacy zones
+            {areaName} · {visiblePeers.length} requests · {onlinePeersCount} online
           </Text>
         </View>
         <Pressable onPress={recenterGps} style={styles.gpsBtn}>
@@ -184,34 +183,6 @@ export function LiveMapScreen({
             <Text style={[styles.radChipText, radiusKm === r && { color: '#FFF' }]}>
               {r} km
             </Text>
-          </Pressable>
-        ))}
-        <Pressable
-          onPress={() =>
-            void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${myCoords.lat},${myCoords.lng}`)
-          }
-          style={styles.gmapBtn}
-        >
-          <Ionicons name="navigate-outline" size={14} color={Colors.primaryDark} />
-          <Text style={styles.gmapText}>Maps</Text>
-        </Pressable>
-      </View>
-
-      <View style={[styles.radiusBar, { paddingVertical: 6 }]}>
-        {[
-          { id: 'dark-v11' as const, label: 'Radar' },
-          { id: 'streets-v12' as const, label: 'Streets' },
-          { id: 'satellite-streets-v12' as const, label: 'Satellite' },
-        ].map((s) => (
-          <Pressable
-            key={s.id}
-            onPress={() => {
-              setMapStyle(s.id);
-              setMapImgFailed(false);
-            }}
-            style={[styles.radChip, mapStyle === s.id && { backgroundColor: '#1E1B4B' }]}
-          >
-            <Text style={[styles.radChipText, mapStyle === s.id && { color: '#FFF' }]}>{s.label}</Text>
           </Pressable>
         ))}
         <Pressable
@@ -275,15 +246,37 @@ export function LiveMapScreen({
               );
             })}
 
-            <View style={styles.legend}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: '#059669' }]} />
-                <Text style={styles.legendText}>Has Cash</Text>
-              </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: Colors.primary }]} />
-                <Text style={styles.legendText}>Has UPI</Text>
-              </View>
+            {/* Floating Radar | Satellite | Google pills matching Screen 4 */}
+            <View style={styles.floatingModes}>
+              <Pressable
+                onPress={() => {
+                  const nextStyle = mapMode === 'radar' && mapStyle === 'streets-v12' ? 'dark-v11' : 'streets-v12';
+                  setMapMode('radar');
+                  setMapStyle(nextStyle);
+                  setMapImgFailed(false);
+                }}
+                style={[styles.floatPill, mapMode === 'radar' && styles.floatPillActive]}
+              >
+                <Text style={[styles.floatPillText, mapMode === 'radar' && { color: '#FFF' }]}>Radar</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMapMode('satellite');
+                  setMapStyle('satellite-streets-v12');
+                  setMapImgFailed(false);
+                }}
+                style={[styles.floatPill, mapMode === 'satellite' && styles.floatPillActive]}
+              >
+                <Text style={[styles.floatPillText, mapMode === 'satellite' && { color: '#FFF' }]}>Satellite</Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${myCoords.lat},${myCoords.lng}`)
+                }
+                style={styles.floatPill}
+              >
+                <Text style={styles.floatPillText}>Google</Text>
+              </Pressable>
             </View>
           </View>
         )}
@@ -310,7 +303,24 @@ export function LiveMapScreen({
           </Pressable>
         </View>
       ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.strip}>
+        <View style={styles.nearbySheet}>
+          <Pressable onPress={() => navigation.navigate('CreateRequest')} style={styles.nearbySheetHead}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={styles.stackAvatars}>
+                {['R', 'P', 'A'].map((ch, idx) => (
+                  <View key={ch} style={[styles.stackDot, idx > 0 && { marginLeft: -8 }]}>
+                    <Text style={styles.stackDotText}>{ch}</Text>
+                  </View>
+                ))}
+              </View>
+              <View>
+                <Text style={styles.nearbyTitle}>Nearby Users</Text>
+                <Text style={styles.nearbySub}>{onlinePeersCount || visiblePeers.length} active nearby</Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+          </Pressable>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.strip}>
           {visiblePeers.length === 0 ? (
             <View style={styles.emptyPill}>
               <Text style={styles.emptyText}>
@@ -335,7 +345,8 @@ export function LiveMapScreen({
               );
             })
           )}
-        </ScrollView>
+          </ScrollView>
+        </View>
       )}
     </SafeAreaView>
   );
@@ -517,4 +528,55 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   acceptText: { color: '#FFF', fontWeight: '800', fontSize: 14 },
+  floatingModes: {
+    position: 'absolute',
+    bottom: 12,
+    left: 12,
+    right: 12,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  floatPill: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    paddingVertical: 9,
+    borderRadius: 99,
+    alignItems: 'center',
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+  },
+  floatPillActive: { backgroundColor: Colors.primary },
+  floatPillText: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  nearbySheet: {
+    backgroundColor: '#FFF',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  nearbySheetHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+  },
+  stackAvatars: { flexDirection: 'row', alignItems: 'center' },
+  stackDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: Colors.primary,
+    borderWidth: 2,
+    borderColor: '#FFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stackDotText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
+  nearbyTitle: { fontSize: 13, fontWeight: '900', color: Colors.navy },
+  nearbySub: { fontSize: 11, fontWeight: '600', color: Colors.textMuted },
 });

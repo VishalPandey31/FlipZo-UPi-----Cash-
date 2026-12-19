@@ -95,6 +95,7 @@ export function ProfileScreen({
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
       >
+        <Text style={styles.pageHeader}>My Profile</Text>
         <View style={styles.profileCard}>
           <Pressable onPress={pickProfileAvatar} disabled={avatarBusy} style={styles.avatar}>
             {avatarBusy ? (
@@ -105,12 +106,12 @@ export function ProfileScreen({
               <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
             )}
             <View style={styles.camBadge}>
-              <Ionicons name="camera" size={11} color="#FFF" />
+              <Ionicons name="camera" size={12} color="#FFF" />
             </View>
           </Pressable>
-          <View style={{ flex: 1 }}>
+          <View style={{ alignItems: 'center' }}>
             <Text style={styles.name}>{user?.verifiedLegalName || user?.name}</Text>
-            <Text style={styles.sub}>{user?.phone} · {user?.email || 'Email pending'}</Text>
+            <Text style={styles.sub}>{user?.email || user?.phone}</Text>
             <View style={styles.badgeRow}>
               <View
                 style={[
@@ -246,25 +247,25 @@ export function ProfileScreen({
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: Colors.bg },
   scroll: { padding: 16, gap: 14, paddingBottom: 32 },
+  pageHeader: { fontSize: 19, fontWeight: '900', color: Colors.navy, textAlign: 'center' },
   profileCard: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 10,
     backgroundColor: '#FFF',
     borderRadius: 22,
-    padding: 16,
+    padding: 20,
     borderWidth: 1,
     borderColor: '#EDE9FE',
   },
   avatar: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
+    width: 78,
+    height: 78,
+    borderRadius: 39,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarImg: { width: 58, height: 58, borderRadius: 29 },
+  avatarImg: { width: 78, height: 78, borderRadius: 39 },
   camBadge: {
     position: 'absolute',
     right: -2,

@@ -19,7 +19,7 @@ import { Colors } from '../theme/colors';
 
 export function AuthScreen() {
   const { sendPhoneOtp, verifyPhoneOtpLogin, sendEmailOtp, verifyEmailOtpLogin, loginWithPassword } = useAuth();
-  const [tab, setTab] = useState<'email_otp' | 'otp' | 'password'>('email_otp');
+  const [tab, setTab] = useState<'choose' | 'email_otp' | 'otp' | 'password'>('choose');
 
   // Gmail / Email OTP (Signup + Login without password)
   const [emailInput, setEmailInput] = useState('');
@@ -195,31 +195,96 @@ export function AuthScreen() {
           </View>
 
           <View style={styles.card}>
-            <Text style={styles.heading}>Welcome to FlipZo</Text>
-            <Text style={styles.subheading}>
-              Passwordless OTP Signup &amp; Login — enter your Gmail to receive a 6-digit OTP.
+            {tab !== 'choose' ? (
+              <Pressable
+                onPress={() => {
+                  setTab('choose');
+                  setErr('');
+                  setNotice('');
+                }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}
+              >
+                <Ionicons name="chevron-back" size={18} color={Colors.navy} />
+                <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.navy }}>Back</Text>
+              </Pressable>
+            ) : null}
+
+            <Text style={[styles.heading, tab === 'choose' && { textAlign: 'center', fontSize: 24 }]}>
+              Welcome to FlipZo 👋
+            </Text>
+            <Text style={[styles.subheading, tab === 'choose' && { textAlign: 'center' }]}>
+              {tab === 'choose'
+                ? 'Sign in to continue'
+                : 'Passwordless OTP Signup & Login — receive a 6-digit OTP.'}
             </Text>
 
-            <View style={styles.tabRow}>
-              {[
-                { id: 'email_otp' as const, label: 'Gmail OTP' },
-                { id: 'otp' as const, label: 'Phone OTP' },
-              ].map((t) => (
+            {tab === 'choose' ? (
+              <View style={{ marginTop: 20, gap: 12 }}>
                 <Pressable
-                  key={t.id}
                   onPress={() => {
-                    setTab(t.id);
+                    setTab('otp');
                     setErr('');
                     setNotice('');
                   }}
-                  style={[styles.tabPill, tab === t.id && styles.tabPillActive]}
+                  style={styles.choiceBtn}
                 >
-                  <Text style={[styles.tabText, tab === t.id && styles.tabTextActive]}>
-                    {t.label}
+                  <Ionicons name="call" size={18} color={Colors.primaryDark} />
+                  <Text style={styles.choiceBtnText}>Continue with Phone (OTP)</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setTab('email_otp');
+                    setErr('');
+                    setNotice('');
+                  }}
+                  style={styles.choiceBtn}
+                >
+                  <Ionicons name="mail" size={18} color={Colors.primaryDark} />
+                  <Text style={styles.choiceBtnText}>Continue with Email</Text>
+                </Pressable>
+
+                <View style={styles.orRow}>
+                  <View style={styles.orLine} />
+                  <Text style={styles.orText}>or</Text>
+                  <View style={styles.orLine} />
+                </View>
+
+                <Pressable
+                  onPress={() => {
+                    setTab('email_otp');
+                    setErr('');
+                    setNotice('Enter your Gmail below to create your new FlipZo account with OTP.');
+                  }}
+                  style={{ alignItems: 'center', paddingVertical: 4 }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textMuted }}>
+                    New here? <Text style={{ color: Colors.primary, fontWeight: '900' }}>Sign Up</Text>
                   </Text>
                 </Pressable>
-              ))}
-            </View>
+              </View>
+            ) : (
+              <View style={styles.tabRow}>
+                {[
+                  { id: 'email_otp' as const, label: 'Gmail OTP' },
+                  { id: 'otp' as const, label: 'Phone OTP' },
+                ].map((t) => (
+                  <Pressable
+                    key={t.id}
+                    onPress={() => {
+                      setTab(t.id);
+                      setErr('');
+                      setNotice('');
+                    }}
+                    style={[styles.tabPill, tab === t.id && styles.tabPillActive]}
+                  >
+                    <Text style={[styles.tabText, tab === t.id && styles.tabTextActive]}>
+                      {t.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
 
             {err ? (
               <View style={styles.errBox}>
@@ -574,4 +639,24 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   securityText: { flex: 1, fontSize: 12, fontWeight: '600', color: Colors.navy, lineHeight: 17 },
+  choiceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+    shadowColor: '#5B21B6',
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  choiceBtnText: { fontSize: 14, fontWeight: '800', color: Colors.navy },
+  orRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 4 },
+  orLine: { flex: 1, height: 1, backgroundColor: '#E2E8F0' },
+  orText: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },
 });
