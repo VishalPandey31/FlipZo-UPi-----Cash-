@@ -27,13 +27,17 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     }
 
     (async () => {
+      // Pre-warm Render backend immediately so Socket handshake completes cleanly
+      await fetch(`${SERVER_ORIGIN}/api/health`).catch(() => undefined);
       const token = await getAccessToken();
       if (!token || !active) return;
 
       instance = io(SERVER_ORIGIN, {
         auth: { token },
-        transports: ['websocket', 'polling'],
+        transports: ['polling', 'websocket'],
         reconnection: true,
+        reconnectionDelay: 1200,
+        timeout: 15000,
       });
 
       instance.on('connect', () => {

@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   Image,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -64,7 +63,6 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [homeMapMode, setHomeMapMode] = useState<NativeMapMode>('google');
   const [busy, setBusy] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
@@ -172,11 +170,12 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     };
   }, [loadDashboardAndBroadcasts, socket]);
 
-  const onRefresh = async () => {
-    setRefreshing(true);
-    await Promise.all([syncGps(), loadDashboardAndBroadcasts(), refreshUser()]);
-    setRefreshing(false);
-  };
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void loadDashboardAndBroadcasts();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [loadDashboardAndBroadcasts]);
 
   const toggleAvailability = async (val: boolean) => {
     try {
@@ -299,10 +298,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScrollView
-        contentContainerStyle={styles.scroll}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primary} />}
-      >
+      <ScrollView contentContainerStyle={styles.scroll}>
         {/* Top Brand Bar matching Screen 2 */}
         <View style={styles.brandTopBar}>
           <Text style={styles.brandWordmark}>
@@ -345,8 +341,8 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             </View>
             <Text style={styles.socketStatus}>
               {connected
-                ? `Ready to Swap? · ${nearbyCount || broadcasts.length} active nearby`
-                : '○ Connecting live radar...'}
+                ? `● Live Radar Active · ${nearbyCount || broadcasts.length} active nearby`
+                : '● Syncing live radar...'}
             </Text>
           </View>
         </View>
@@ -643,7 +639,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         {broadcasts.length === 0 ? (
           <View style={styles.emptyCard}>
             <Ionicons name="radio-outline" size={28} color="#94A3B8" />
-            <Text style={styles.emptyText}>No nearby peer requests right now. Pull down to refresh.</Text>
+            <Text style={styles.emptyText}>No nearby peer requests right now — live radar auto-updates every 10s.</Text>
           </View>
         ) : (
           broadcasts.map((b) => (
