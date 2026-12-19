@@ -20,6 +20,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FraudShieldChecklist } from '../components/FraudShieldChecklist';
 import { CapturedPhoto, NativeCameraModal } from '../components/NativeCameraModal';
+import { NativeInteractiveMap } from '../components/NativeInteractiveMap';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { API_BASE_URL } from '../config/env';
@@ -68,6 +69,14 @@ export function MatchRoomScreen({
   const [notice, setNotice] = useState('');
   const [activeTab, setActiveTab] = useState<'details' | 'chat'>('details');
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [safeSpots, setSafeSpots] = useState<Array<{ label: string; category?: string; distanceMeters?: number; coordinates: [number, number] }>>([]);
+  const [spotsOpen, setSpotsOpen] = useState(false);
+  const [arrivedSent, setArrivedSent] = useState(false);
+  const [postUtrInput, setPostUtrInput] = useState('');
+  const [utrSaving, setUtrSaving] = useState(false);
+  const [meetupMapOpen, setMeetupMapOpen] = useState(false);
+  const [myGps, setMyGps] = useState<{ lat: number; lng: number } | null>(null);
+  const [meetupRoute, setMeetupRoute] = useState<Array<[number, number]>>([]);
 
   const loadRoom = useCallback(async () => {
     try {
@@ -78,12 +87,89 @@ export function MatchRoomScreen({
       setMatch(mRes.data.data.match);
       setRecord(mRes.data.data.exchangeRecord);
       setMessages(cRes.data.data.messages || []);
+      const existingUtr = mRes.data.data.exchangeRecord?.upiReference as string | undefined;
+      if (existingUtr) setPostUtrInput(existingUtr);
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
       setLoading(false);
     }
   }, [matchId]);
+
+  const loadSafeSpots = async () => {
+    setErr('');
+    try {
+      const res = await api.get(`/matches/${matchId}/safe-spots`);
+      setSafeSpots(res.data?.data?.spots || []);
+      setSpotsOpen((prev) => !prev);
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const selectMeetupSpot = async (spot: { label: string; coordinates: [number, number] }) => {
+    setErr('');
+    try {
+      await api.patch(`/matches/${matchId}/meetup`, {
+        label: spot.label,
+        coordinates: spot.coordinates,
+      });
+      setSpotsOpen(false);
+      setNotice(`Meetup spot updated to ${spot.label}`);
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const markArrivedAtMeetup = async () => {
+    setErr('');
+    try {
+      const gps = await getFreshGps();
+      await api.post(`/exchanges/${matchId}/stage`, { stage: 'ARRIVED', ...gps });
+      setArrivedSent(true);
+      setNotice('Arrival alert sent to counterparty!');
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
+  const savePostUtr = async () => {
+    if (!postUtrInput.trim() || utrSaving) return;
+    setUtrSaving(true);
+    setErr('');
+    try {
+      await api.patch(`/exchanges/${matchId}/utr`, { upiReference: postUtrInput.trim() });
+      setNotice('UPI UTR reference saved to receipt!');
+      await loadRoom();
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setUtrSaving(false);
+    }
+  };
+
+  const toggleMeetupMap = async () => {
+    const next = !meetupMapOpen;
+    setMeetupMapOpen(next);
+    if (!next) return;
+    const gps = await getFreshGps();
+    if (gps.latitude !== undefined && gps.longitude !== undefined) {
+      setMyGps({ lat: gps.latitude, lng: gps.longitude });
+      if (meetupCoords?.length === 2) {
+        try {
+          const r = await api.get(
+            `/maps/route?fromLat=${gps.latitude}&fromLng=${gps.longitude}&toLat=${meetupCoords[1]}&toLng=${meetupCoords[0]}&profile=walking`
+          );
+          setMeetupRoute(r.data?.data?.routeCoordinates || []);
+        } catch {
+          // Ignore optional route error
+        }
+      }
+    }
+  };
 
   useEffect(() => {
     void loadRoom();
@@ -431,19 +517,67 @@ export function MatchRoomScreen({
                   {match.meetupPoint?.label || 'Public Meetup Point (Coordinate in chat)'}
                 </Text>
               </View>
-              <Pressable
-                onPress={() => {
-                  const q = meetupCoords?.length === 2
-                    ? `${meetupCoords[1]},${meetupCoords[0]}`
-                    : encodeURIComponent(match.meetupPoint?.label || 'Nearest Metro Station');
-                  void Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${q}`);
-                }}
-                style={styles.dirMapBtn}
-              >
-                <Ionicons name="navigate" size={14} color="#FFF" />
-                <Text style={styles.dirMapText}>Directions</Text>
+              <Pressable onPress={() => void loadSafeSpots()} style={styles.safeSpotBtn}>
+                <Text style={styles.safeSpotText}>Safe Spots</Text>
+              </Pressable>
+              <Pressable onPress={() => void toggleMeetupMap()} style={styles.dirMapBtn}>
+                <Ionicons name="map" size={14} color="#FFF" />
+                <Text style={styles.dirMapText}>{meetupMapOpen ? 'Hide' : 'Map'}</Text>
               </Pressable>
             </View>
+
+            {spotsOpen && safeSpots.length > 0 ? (
+              <View style={styles.spotsList}>
+                {safeSpots.slice(0, 5).map((sp) => (
+                  <Pressable key={sp.label} onPress={() => void selectMeetupSpot(sp)} style={styles.spotChip}>
+                    <Ionicons name="shield-checkmark" size={14} color={Colors.primary} />
+                    <Text style={styles.spotChipText} numberOfLines={1}>
+                      {sp.label}
+                      {sp.distanceMeters ? ` · ${(sp.distanceMeters / 1000).toFixed(1)} km` : ''}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
+            {meetupMapOpen && meetupCoords?.length === 2 ? (
+              <NativeInteractiveMap
+                center={myGps || { lat: meetupCoords[1], lng: meetupCoords[0] }}
+                radiusKm={Math.max(2, Math.ceil(match.distanceKm || 2))}
+                height={200}
+                routeCoordinates={meetupRoute}
+                broadcasts={[
+                  {
+                    requestId: matchId,
+                    direction: match.direction,
+                    amount: match.agreedAmount,
+                    areaLabel: match.meetupPoint?.label || 'Meetup Spot',
+                    distanceKm: match.distanceKm,
+                    etaMinutes: Math.max(2, Math.round((match.distanceKm || 1) * 10)),
+                    approximateLocation: meetupCoords,
+                    expiresAt: new Date(Date.now() + 3600000).toISOString(),
+                    requester: {
+                      ...match.counterparty,
+                      name: legalName,
+                      verifiedLegalName: legalName,
+                    },
+                  },
+                ]}
+              />
+            ) : null}
+
+            {!isTerminal && !match.meetupOtpVerified ? (
+              <Pressable
+                onPress={() => void markArrivedAtMeetup()}
+                disabled={arrivedSent}
+                style={[styles.arrivedBtn, arrivedSent && { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}
+              >
+                <Ionicons name="walk" size={15} color={arrivedSent ? '#059669' : Colors.primaryDark} />
+                <Text style={[styles.arrivedBtnText, arrivedSent && { color: '#059669' }]}>
+                  {arrivedSent ? '✓ Marked Arrived at Meetup Spot' : 'I Have Arrived at Meetup Spot'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
 
           {record?.completionStatus === 'COMPLETED' && (
@@ -457,9 +591,20 @@ export function MatchRoomScreen({
               </Text>
               <View style={styles.receiptBox}>
                 <Text style={styles.receiptCode}>Receipt Code: {record.exchangeCode}</Text>
-                {upiRefInput.trim() ? (
-                  <Text style={styles.receiptMeta}>UPI UTR: {upiRefInput.trim()}</Text>
+                {(postUtrInput.trim() || upiRefInput.trim()) ? (
+                  <Text style={styles.receiptMeta}>UPI UTR: {postUtrInput.trim() || upiRefInput.trim()}</Text>
                 ) : null}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, width: '100%', marginTop: 4 }}>
+                <TextInput
+                  value={postUtrInput}
+                  onChangeText={setPostUtrInput}
+                  placeholder="Update 12-digit UTR..."
+                  style={[styles.input, { flex: 1, backgroundColor: '#FFF' }]}
+                />
+                <Pressable onPress={() => void savePostUtr()} disabled={utrSaving} style={styles.otpBtn}>
+                  <Text style={styles.otpBtnText}>{utrSaving ? '...' : 'Save UTR'}</Text>
+                </Pressable>
               </View>
               <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 4 }}>
                 <Pressable onPress={() => navigation.goBack()} style={[styles.confirmBtn, { flex: 1, paddingVertical: 11 }]}>
@@ -1057,4 +1202,36 @@ const styles = StyleSheet.create({
     gap: 8,
     alignItems: 'center',
   },
+  safeSpotBtn: {
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  safeSpotText: { color: Colors.primaryDark, fontSize: 11, fontWeight: '800' },
+  spotsList: { gap: 6, marginTop: 4 },
+  spotChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8F7FF',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+  },
+  spotChipText: { flex: 1, fontSize: 12, fontWeight: '700', color: Colors.navy },
+  arrivedBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.primaryLight,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 12,
+    paddingVertical: 9,
+  },
+  arrivedBtnText: { fontSize: 12, fontWeight: '800', color: Colors.primaryDark },
 });

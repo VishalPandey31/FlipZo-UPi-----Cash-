@@ -13,6 +13,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { NativeInteractiveMap } from '../components/NativeInteractiveMap';
+import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -65,6 +67,9 @@ export function CreateRequestScreen({
   const [candidates, setCandidates] = useState<CandidateMatch[]>([]);
   const [nearbyPeers, setNearbyPeers] = useState<NearbyOnlinePeer[]>([]);
   const [invitedIds, setInvitedIds] = useState<string[]>([]);
+  const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
+  const [selectedCandId, setSelectedCandId] = useState<string | null>(null);
+  const [routeCoords, setRouteCoords] = useState<Array<[number, number]>>([]);
 
   const [busy, setBusy] = useState(false);
   const [gpsBusy, setGpsBusy] = useState(false);
@@ -121,6 +126,15 @@ export function CreateRequestScreen({
 
   useEffect(() => {
     void (async () => {
+      if (!mapboxToken) {
+        void api
+          .get('/maps/tile-config')
+          .then((res) => {
+            const tok = res.data?.data?.mapboxToken as string | undefined;
+            if (tok) setMapboxToken(tok);
+          })
+          .catch(() => undefined);
+      }
       if (!coords) await detectGps();
       const res = await api.get('/requests/active').catch(() => null);
       const data = res?.data?.data;
@@ -131,7 +145,7 @@ export function CreateRequestScreen({
         setStep(5);
       }
     })();
-  }, [coords, detectGps]);
+  }, [coords, detectGps, mapboxToken]);
 
   useEffect(() => {
     if (!socket || step !== 5) return;
@@ -234,6 +248,21 @@ export function CreateRequestScreen({
       setErr(getApiErrorMessage(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const selectCandidateOnMap = async (cand: CandidateMatch) => {
+    setSelectedCandId(cand.requestId);
+    if (!coords) return;
+    const toLat = cand.approximateLocation?.[1] ?? coords.lat;
+    const toLng = cand.approximateLocation?.[0] ?? coords.lng;
+    try {
+      const res = await api.get(
+        `/maps/route?fromLat=${coords.lat}&fromLng=${coords.lng}&toLat=${toLat}&toLng=${toLng}&profile=walking`
+      );
+      setRouteCoords(res.data?.data?.routeCoordinates || []);
+    } catch {
+      setRouteCoords([]);
     }
   };
 
@@ -527,6 +556,24 @@ export function CreateRequestScreen({
 
         {step === 5 && (
           <View style={{ gap: 12 }}>
+            {coords ? (
+              <NativeInteractiveMap
+                center={coords}
+                radiusKm={radiusKm}
+                mapboxToken={mapboxToken}
+                candidates={candidates}
+                onlinePeers={nearbyPeers}
+                routeCoordinates={routeCoords}
+                selectedId={selectedCandId}
+                height={270}
+                onSelectBroadcast={(id) => {
+                  const found = candidates.find((c) => c.requestId === id);
+                  if (found) void selectCandidateOnMap(found);
+                }}
+                onRecenterGps={() => void detectGps()}
+              />
+            ) : null}
+
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <Text style={styles.heading}>Live Ranked Matches ({candidates.length})</Text>
