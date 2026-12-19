@@ -96,9 +96,9 @@ const envSchema = z.object({
   GOOGLE_MAPS_API_KEY: z.string().optional().default(''),
   OWNER_ALERT_EMAIL: z.string().optional().default(''),
   OWNER_ALERT_PHONE: z.string().optional().default(''),
-  APP_LATEST_VERSION: z.string().optional().default('1.4.0'),
+  APP_LATEST_VERSION: z.string().optional().default('1.3.0'),
   APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(6),
-  APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(5),
+  APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(4),
   APP_FORCE_UPDATE: z
     .string()
     .optional()
@@ -106,11 +106,11 @@ const envSchema = z.object({
   APP_APK_URL: z
     .string()
     .optional()
-    .default('https://expo.dev/artifacts/eas/_IOg9HXzny8WyXpwEyuZ1MFMa-8BmAMJ9DOF72hHxkM.apk'),
+    .default('https://expo.dev/artifacts/eas/nb9HQWTKBZNwhFntNicwtpYENidoyv7UFBhQ7GrpRec.apk'),
   APP_RELEASE_NOTES: z
     .string()
     .optional()
-    .default('v1.4.0: In-app Rapido & Google Maps with km distance & walking routes, AI spoken voice chat + match invites, full KYC parity & faster Render socket/API reconnect.'),
+    .default('In-app instant OTA updates, 5-step request flow, Safety First & Legal pages.'),
 });
 
 const parsed = envSchema.safeParse(process.env);
