@@ -168,9 +168,6 @@ export function NearbyMap({
 }) {
   const [mapLayer, setMapLayer] = useState<'street' | 'satellite' | 'google'>(defaultLayer);
   const [expanded, setExpanded] = useState(false);
-  const [googleZoomOffset, setGoogleZoomOffset] = useState(0);
-  const [googleLoaded, setGoogleLoaded] = useState(false);
-  const [googleTimedOut, setGoogleTimedOut] = useState(false);
   const leafletMapRef = useRef<L.Map | null>(null);
   const userIcon = createBlueDotIcon();
   const selectedCand = candidates.find((c) => c.requestId === selectedRequestId);
@@ -180,37 +177,21 @@ export function NearbyMap({
     : selectedPeer?.approximateLocation;
   const totalNearbyCount = candidates.length + nearbyPeers.length;
   const zoomLevel = radiusKm <= 2 ? 14 : radiusKm <= 5 ? 13 : 12;
-  const googleEmbedZoom = Math.min(20, Math.max(10, zoomLevel + 1 + googleZoomOffset));
-
-  const googleEmbedSrc = activeTargetCoords
-    ? `https://maps.google.com/maps?saddr=${center[0]},${center[1]}&daddr=${activeTargetCoords[1]},${activeTargetCoords[0]}&hl=en&output=embed`
-    : `https://maps.google.com/maps?ll=${center[0]},${center[1]}&q=${center[0]},${center[1]}&z=${googleEmbedZoom}&hl=en&output=embed`;
-
-  useEffect(() => {
-    if (mapLayer !== 'google' || HAS_REAL_GOOGLE_MAPS_KEY) {
-      setGoogleLoaded(false);
-      setGoogleTimedOut(false);
-      return;
-    }
-    setGoogleLoaded(false);
-    setGoogleTimedOut(false);
-    const t = setTimeout(() => setGoogleTimedOut(true), 6000);
-    return () => clearTimeout(t);
-  }, [mapLayer, googleEmbedSrc]);
 
   const googleExternalUrl = activeTargetCoords
     ? `https://www.google.com/maps/dir/?api=1&origin=${center[0]},${center[1]}&destination=${activeTargetCoords[1]},${activeTargetCoords[0]}&travelmode=walking`
     : `https://www.google.com/maps/search/?api=1&query=${center[0]},${center[1]}`;
 
-  // Rapido/Uber clean pastel street tiles using configured Mapbox token (with OSM fallback)
   const activeTileUrl =
-    mapLayer === 'satellite'
-      ? MAPBOX_TOKEN
-        ? `https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=${MAPBOX_TOKEN}`
-        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-      : MAPBOX_TOKEN
-        ? `https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=${MAPBOX_TOKEN}`
-        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    mapLayer === 'google'
+      ? 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}'
+      : mapLayer === 'satellite'
+        ? MAPBOX_TOKEN
+          ? `https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=${MAPBOX_TOKEN}`
+          : 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
+        : MAPBOX_TOKEN
+          ? `https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=${MAPBOX_TOKEN}`
+          : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
   return (
     <div
@@ -251,10 +232,7 @@ export function NearbyMap({
               <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 shadow-lg backdrop-blur">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (mapLayer === 'google') setGoogleZoomOffset((z) => Math.min(5, z + 1));
-                    else leafletMapRef.current?.zoomIn();
-                  }}
+                  onClick={() => leafletMapRef.current?.zoomIn()}
                   aria-label="Zoom in map"
                   className="flex h-9 w-9 items-center justify-center text-base font-extrabold text-navy-900 hover:bg-slate-100"
                 >
@@ -262,10 +240,7 @@ export function NearbyMap({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (mapLayer === 'google') setGoogleZoomOffset((z) => Math.max(-4, z - 1));
-                    else leafletMapRef.current?.zoomOut();
-                  }}
+                  onClick={() => leafletMapRef.current?.zoomOut()}
                   aria-label="Zoom out map"
                   className="flex h-9 w-9 items-center justify-center border-t border-slate-200 text-base font-extrabold text-navy-900 hover:bg-slate-100"
                 >
@@ -334,70 +309,23 @@ export function NearbyMap({
           </button>
         </div>
 
-        {mapLayer === 'google' ? (
-          HAS_REAL_GOOGLE_MAPS_KEY ? (
-            <GoogleInteractiveMap
-              apiKey={GOOGLE_MAPS_KEY}
-              center={center}
-              radiusKm={radiusKm}
-              candidates={candidates}
-              nearbyPeers={nearbyPeers}
-              routeCoordinates={routeCoordinates}
-              selectedRequestId={selectedRequestId}
-              selectedPeerId={selectedPeerId}
-              onSelectCandidate={onSelectCandidate}
-              onSelectPeer={onSelectPeer}
-              onSelectLocation={onSelectLocation}
-              onRequestCurrentLocation={onRequestCurrentLocation}
-              locating={locating}
-              heightClass={expanded ? 'h-[65vh]' : heightClass}
-            />
-          ) : (
-            <div className="relative h-full w-full bg-slate-100">
-              <iframe
-                key={googleEmbedSrc}
-                title="FlipZo Google Maps Live View"
-                src={googleEmbedSrc}
-                onLoad={() => {
-                  setGoogleLoaded(true);
-                  setGoogleTimedOut(false);
-                }}
-                allow="geolocation *"
-                className="h-full w-full border-0"
-                referrerPolicy="no-referrer-when-downgrade"
-                allowFullScreen
-              />
-              {areaLabel && (
-                <div className="pointer-events-none absolute left-3 top-3 z-[450] max-w-[44%] truncate rounded-full border border-slate-200/90 bg-white/95 px-3 py-1 text-[11px] font-bold text-navy-900 shadow-md backdrop-blur">
-                  {areaLabel}
-                </div>
-              )}
-              {googleTimedOut && !googleLoaded && (
-                <div className="pointer-events-auto absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-[11px] shadow-md backdrop-blur">
-                  <span className="font-medium text-slate-600">
-                    Google Maps preview slow or blocked by browser?
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMapLayer('satellite')}
-                      className="rounded-lg bg-navy-900 px-2.5 py-1 font-bold text-white"
-                    >
-                      Use Satellite
-                    </button>
-                    <a
-                      href={googleExternalUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-lg bg-electric-600 px-2.5 py-1 font-bold text-white"
-                    >
-                      Open App
-                    </a>
-                  </div>
-                </div>
-              )}
-            </div>
-          )
+        {mapLayer === 'google' && HAS_REAL_GOOGLE_MAPS_KEY ? (
+          <GoogleInteractiveMap
+            apiKey={GOOGLE_MAPS_KEY}
+            center={center}
+            radiusKm={radiusKm}
+            candidates={candidates}
+            nearbyPeers={nearbyPeers}
+            routeCoordinates={routeCoordinates}
+            selectedRequestId={selectedRequestId}
+            selectedPeerId={selectedPeerId}
+            onSelectCandidate={onSelectCandidate}
+            onSelectPeer={onSelectPeer}
+            onSelectLocation={onSelectLocation}
+            onRequestCurrentLocation={onRequestCurrentLocation}
+            locating={locating}
+            heightClass={expanded ? 'h-[65vh]' : heightClass}
+          />
         ) : (
           <>
             {scanning && totalNearbyCount === 0 && (

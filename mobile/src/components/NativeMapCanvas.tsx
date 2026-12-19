@@ -46,10 +46,10 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #map { width: 100%; height: 100%; background: #EEF2FF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    html, body, #map { width: 100%; height: 100%; background: transparent; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
     .leaflet-control-attribution { font-size: 9px !important; opacity: 0.7; }
     @keyframes pulseRing {
       0% { transform: scale(0.75); opacity: 0.85; }
@@ -68,7 +68,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
 </head>
 <body>
   <div id="map"></div>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'"></script>
   <script>
     (function () {
       function post(msg) {
@@ -107,17 +107,29 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
       }
 
       var activeMode = '';
+      var tileErrCount = 0;
       window.updateFlipZoMap = function (state) {
         if (!state) return;
         var modeKey = state.mode + '::' + (state.mapboxToken || '');
         if (activeMode !== modeKey) {
           activeMode = modeKey;
+          tileErrCount = 0;
           if (tileLayer) map.removeLayer(tileLayer);
           tileLayer = L.tileLayer(getLayerUrl(state.mode, state.mapboxToken), {
             maxZoom: 19,
             tileSize: 256,
             attribution: state.mode === 'google' || state.mode === 'satellite' ? 'Google Maps' : 'FlipZo Radar'
           }).addTo(map);
+          tileLayer.on('tileerror', function () {
+            tileErrCount++;
+            if (tileErrCount === 3 && tileLayer) {
+              tileLayer.setUrl(
+                state.mode === 'radar'
+                  ? 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'
+                  : 'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png'
+              );
+            }
+          });
         }
 
         var zoom = state.radiusKm <= 2 ? 14 : state.radiusKm <= 5 ? 13 : state.radiusKm <= 10 ? 12 : 11;
@@ -319,7 +331,7 @@ export function NativeMapCanvas({
     if (!interactive || webMapReady) return;
     const t = setTimeout(() => {
       if (!webMapReady) setWebMapFailed(true);
-    }, 6500);
+    }, 3500);
     return () => clearTimeout(t);
   }, [interactive, webMapReady]);
 
@@ -445,11 +457,12 @@ export function NativeMapCanvas({
       {showInteractiveWebView && (
         <MapWebView
           ref={webViewRef}
-          source={{ html: INTERACTIVE_MAP_HTML, baseUrl: 'https://flipzo.app' }}
-          style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent', opacity: webMapReady ? 1 : 0.02 }]}
+          source={{ html: INTERACTIVE_MAP_HTML }}
+          style={[StyleSheet.absoluteFill, { backgroundColor: 'transparent', opacity: webMapReady ? 1 : 0.01 }]}
           originWhitelist={['*']}
           javaScriptEnabled
           domStorageEnabled
+          mixedContentMode="always"
           nestedScrollEnabled
           onMessage={handleWebMessage}
           onError={() => setWebMapFailed(true)}
