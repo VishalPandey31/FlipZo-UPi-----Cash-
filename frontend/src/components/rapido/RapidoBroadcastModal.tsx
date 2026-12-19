@@ -139,22 +139,36 @@ export function RapidoBroadcastModal() {
         <h3 className="mt-3 text-lg font-extrabold text-navy-900">{activeAlert.headline}</h3>
         <p className="mt-0.5 text-sm font-medium text-slate-600">{activeAlert.message}</p>
 
-        <div className="mt-3 flex items-center justify-between rounded-2xl bg-slate-50 p-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-navy-900">
-                {activeAlert.requester.name}
-              </span>
-              <VerificationBadge status={activeAlert.requester.verificationStatus} />
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-slate-50 p-3">
+          <div className="flex min-w-0 items-center gap-3">
+            {activeAlert.requester.profileImage ? (
+              <img
+                src={activeAlert.requester.profileImage}
+                alt={activeAlert.requester.name}
+                className="h-12 w-12 shrink-0 rounded-full border-2 border-electric-200 object-cover"
+              />
+            ) : (
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#8B5CF6] to-[#6D28D9] text-base font-extrabold text-white">
+                {activeAlert.requester.name.charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-sm font-bold text-navy-900">
+                  {activeAlert.requester.verifiedLegalName || activeAlert.requester.name}
+                </span>
+                <VerificationBadge status={activeAlert.requester.verificationStatus} />
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                <MapPin className="inline h-3 w-3 text-electric-600" /> ~{activeAlert.distanceKm} km
+                away · {activeAlert.areaLabel} ·{' '}
+                <Star className="inline h-3 w-3 text-amber-500" />{' '}
+                {activeAlert.requester.reputation.score.toFixed(1)} ·{' '}
+                {activeAlert.requester.reputation.completedExchanges} swaps
+              </p>
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              <MapPin className="inline h-3 w-3 text-electric-600" /> ~{activeAlert.distanceKm} km
-              away · {activeAlert.areaLabel} ·{' '}
-              <Star className="inline h-3 w-3 text-amber-500" />{' '}
-              {activeAlert.requester.reputation.score.toFixed(1)}
-            </p>
           </div>
-          <div className="text-right">
+          <div className="shrink-0 text-right">
             <p className="text-lg font-extrabold text-navy-900">
               {formatINR(activeAlert.amount)}
             </p>

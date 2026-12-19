@@ -191,6 +191,7 @@ export function LiveMatchPopupModal() {
         direction: d.direction,
         amount: d.agreedAmount,
         distanceKm: d.distanceKm,
+        etaMinutes: d.etaMinutes,
         matchScore: d.matchScore,
         areaLabel: d.areaLabel,
       });
@@ -232,15 +233,16 @@ export function LiveMatchPopupModal() {
     };
   }, [isAuthenticated, showPopup, socket, user?.id]);
 
-  // 6s Smart Background Dispatch Fallback (catches matches/invitations even if socket reconnects)
+  // 5s Smart Background Dispatch Fallback (catches invitations, compatible matches & nearby broadcasts on both phones)
   useEffect(() => {
     if (!isAuthenticated) return;
     const poll = async () => {
       if (popup) return;
       try {
-        const [invRes, reqRes] = await Promise.all([
+        const [invRes, reqRes, bcRes] = await Promise.all([
           api.get('/matches/invitations').catch(() => null),
           api.get('/requests/active').catch(() => null),
+          user?.isAvailable ? api.get('/requests/nearby-broadcasts').catch(() => null) : Promise.resolve(null),
         ]);
         const invites = (invRes?.data?.data?.invitations || []) as Array<{
           id: string;
@@ -281,15 +283,44 @@ export function LiveMatchPopupModal() {
             matchScore: best.matchScore,
             areaLabel: best.areaLabel,
           });
+          return;
+        }
+
+        const broadcasts = (bcRes?.data?.data?.broadcasts || []) as Array<{
+          requestId: string;
+          requester: PublicUser;
+          direction: ExchangeDirection;
+          amount: number;
+          distanceKm: number;
+          etaMinutes?: number;
+          areaLabel?: string;
+          note?: string;
+        }>;
+        if (broadcasts.length > 0) {
+          const b = broadcasts[0];
+          if (b.requester?.id && b.requester.id !== user?.id) {
+            showPopup({
+              kind: 'BROADCAST_REQUEST',
+              requestId: b.requestId,
+              peer: b.requester,
+              direction: b.direction,
+              amount: b.amount,
+              distanceKm: b.distanceKm,
+              etaMinutes: b.etaMinutes,
+              areaLabel: b.areaLabel,
+              note: b.note,
+            });
+          }
         }
       } catch {
         // Ignore transient poll errors
       }
     };
 
-    const timer = setInterval(() => void poll(), 6000);
+    void poll();
+    const timer = setInterval(() => void poll(), 5000);
     return () => clearInterval(timer);
-  }, [isAuthenticated, popup, showPopup]);
+  }, [isAuthenticated, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {
     const key =
@@ -352,14 +383,19 @@ export function LiveMatchPopupModal() {
           navigationRef.navigate('MatchRoom', { matchId });
         }
       } else if (popup.kind === 'COMPATIBLE_MATCH') {
-        await api.post('/matching/invite', {
+        const res = await api.post('/matching/invite', {
           requesterRequestId: popup.requesterRequestId,
           targetRequestId: popup.targetRequestId,
         });
+        const matchObj = res.data?.data?.match as { id?: string; status?: string } | undefined;
         dismissKey(popup);
         setPopup(null);
         if (navigationRef.isReady()) {
-          navigationRef.navigate('MainTabs');
+          if (matchObj?.id && matchObj?.status === 'ACCEPTED') {
+            navigationRef.navigate('MatchRoom', { matchId: matchObj.id });
+          } else {
+            navigationRef.navigate('CreateRequest');
+          }
         }
       } else if (popup.kind === 'MATCH_INVITATION') {
         await api.post(`/matches/${popup.matchId}/accept`);
@@ -389,7 +425,11 @@ export function LiveMatchPopupModal() {
   const peer = popup.peer;
   const peerName = peer?.verifiedLegalName || peer?.name || 'Verified FlipZo Peer';
   const kycOk = Boolean(peer?.verificationStatus?.identityVerified);
-  const rating = peer?.reputation?.score?.toFixed(1) || '5.0';
+  const kycLevel = peer?.verificationStatus?.level || (kycOk ? 'VERIFIED' : 'BASIC');
+  const matchScoreText =
+    'matchScore' in popup && typeof popup.matchScore === 'number'
+      ? `${Math.round(popup.matchScore)}% Match`
+      : null;
   const completedSwaps = peer?.reputation?.completedExchanges ?? 0;
   const distText =
     popup.distanceKm !== undefined ? `${popup.distanceKm.toFixed(1)} km away` : 'Nearby verified zone';
@@ -440,18 +480,28 @@ export function LiveMatchPopupModal() {
               </View>
             )}
             <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <Text style={styles.peerName} numberOfLines={1}>
                   {peerName}
                 </Text>
                 {kycOk ? <Ionicons name="shield-checkmark" size={16} color="#059669" /> : null}
+                <View style={[styles.kycPill, !kycOk && { backgroundColor: '#FEF3C7' }]}>
+                  <Text style={[styles.kycPillText, !kycOk && { color: '#92400E' }]}>
+                    {kycOk ? 'KYC Verified' : kycLevel}
+                  </Text>
+                </View>
               </View>
               <View style={styles.statsRow}>
                 <View style={styles.starChip}>
                   <Ionicons name="star" size={12} color="#D97706" />
-                  <Text style={styles.starText}>{rating}</Text>
+                  <Text style={styles.starText}>{peer?.reputation?.score?.toFixed(1) || '5.0'}</Text>
                 </View>
                 <Text style={styles.statText}>{completedSwaps} swaps completed</Text>
+                {matchScoreText ? (
+                  <View style={styles.scoreBadge}>
+                    <Text style={styles.scoreBadgeText}>{matchScoreText}</Text>
+                  </View>
+                ) : null}
               </View>
             </View>
           </View>
@@ -528,17 +578,31 @@ const styles = StyleSheet.create({
   },
   badgeText: { fontSize: 11, fontWeight: '900', color: '#065F46' },
   peerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  avatarImg: { width: 54, height: 54, borderRadius: 27 },
+  avatarImg: { width: 58, height: 58, borderRadius: 29, borderWidth: 2, borderColor: '#DDD6FE' },
   avatarFallback: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInitial: { color: '#FFF', fontSize: 22, fontWeight: '900' },
-  peerName: { fontSize: 18, fontWeight: '900', color: Colors.navy },
+  peerName: { fontSize: 17, fontWeight: '900', color: Colors.navy },
+  kycPill: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+  },
+  kycPillText: { fontSize: 10, fontWeight: '800', color: '#065F46' },
+  scoreBadge: {
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+  },
+  scoreBadgeText: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark },
   statsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 },
   starChip: {
     flexDirection: 'row',

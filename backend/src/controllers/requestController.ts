@@ -482,6 +482,7 @@ export async function expandRequestRadius(req: Request, res: Response): Promise<
   }
 
   const candidates = await findCompatibleMatchesForRequest(request, req.user!);
+  void notifyNearbyCompatibleUsers(request, req.user!).catch(() => undefined);
 
   res.json({
     success: true,
@@ -530,6 +531,7 @@ export async function updateRequestLocation(req: Request, res: Response): Promis
   }
 
   const candidates = await findCompatibleMatchesForRequest(request, req.user!);
+  void notifyNearbyCompatibleUsers(request, req.user!).catch(() => undefined);
   void notifyNearbyCompatibleUsers(request, req.user!).catch(() => undefined);
   void broadcastLiveUserLocation({
     userId: req.user!._id.toString(),
