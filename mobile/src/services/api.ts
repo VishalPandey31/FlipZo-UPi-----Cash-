@@ -109,6 +109,7 @@ api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  config.headers.Accept = 'application/json';
   config.headers['x-client-platform'] = 'mobile';
   config.headers['x-device-fingerprint'] = fp;
   return config;
@@ -157,23 +158,32 @@ export async function refreshMobileAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
+function isRenderSuspendedResponse(error: AxiosError): boolean {
+  const headers = (error.response?.headers || {}) as Record<string, string | undefined>;
+  if (headers['x-render-routing'] === 'suspend') return true;
+  const data = error.response?.data;
+  return typeof data === 'string' && data.toLowerCase().includes('service has been suspended');
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<{ error?: { message?: string; code?: string } }>) => {
     const original = error.config as
-      | (InternalAxiosRequestConfig & { _retry?: boolean; _netRetry?: boolean })
+      | (InternalAxiosRequestConfig & { _retry?: boolean; _netRetryCount?: number })
       | undefined;
     if (error.response?.status === 403 && error.response.data?.error?.code === 'KYC_GATE_INCOMPLETE') {
       onKycRequiredCallback?.();
     }
-    if (
-      original &&
-      !original._netRetry &&
-      (!error.response || error.response.status === 502 || error.response.status === 503 || error.response.status === 504)
-    ) {
-      original._netRetry = true;
-      await new Promise((r) => setTimeout(r, 1800));
-      return api(original);
+    const status = error.response?.status;
+    const isTransientWakeup = !error.response || status === 502 || status === 503 || status === 504;
+    if (original && isTransientWakeup && !isRenderSuspendedResponse(error)) {
+      const attempt = original._netRetryCount ?? 0;
+      const retryDelaysMs = [1500, 3500, 6000];
+      if (attempt < retryDelaysMs.length) {
+        original._netRetryCount = attempt + 1;
+        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+        return api(original);
+      }
     }
     if (
       error.response?.status === 401 &&
@@ -181,7 +191,8 @@ api.interceptors.response.use(
       !original._retry &&
       !original.url?.includes('/auth/login') &&
       !original.url?.includes('/auth/refresh') &&
-      !original.url?.includes('/auth/otp')
+      !original.url?.includes('/auth/otp') &&
+      !original.url?.includes('/auth/email-otp')
     ) {
       original._retry = true;
       const refreshed = await refreshMobileAccessToken();
@@ -196,12 +207,27 @@ api.interceptors.response.use(
 
 export function getApiErrorMessage(err: unknown): string {
   const axiosErr = err as AxiosError<{ error?: { message?: string }; message?: string }>;
-  const raw =
-    axiosErr.response?.data?.error?.message ||
-    axiosErr.response?.data?.message ||
-    (err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+  const status = axiosErr.response?.status;
+  if (isRenderSuspendedResponse(axiosErr)) {
+    return 'FlipZo backend server on Render is paused/suspended (503). Ask Admin to un-suspend it on Render Dashboard.';
+  }
+  const dataObj =
+    axiosErr.response?.data && typeof axiosErr.response.data === 'object'
+      ? axiosErr.response.data
+      : undefined;
+  const serverMsg = dataObj?.error?.message || dataObj?.message;
+  if (serverMsg) {
+    return serverMsg;
+  }
+  if (status === 429) {
+    return 'Too many quick requests (429). Please wait 15 seconds and tap again.';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Server is waking up right now (503). Please wait 5 seconds and tap again.';
+  }
+  const raw = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
   if (raw === 'Network Error' || raw.includes('timeout')) {
-    return 'Server is waking up or connection is slow — tap again in 2 seconds.';
+    return 'Server is waking up or connection is slow — tap again in a few seconds.';
   }
   return raw;
 }

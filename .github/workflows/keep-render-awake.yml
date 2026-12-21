@@ -1,15 +1,15 @@
-name: Keep Render Backend Awake
+name: Wake Render Backend Manually
 
+# Scheduled 24/7 cron removed so Render Free Tier monthly instance hours (750h/mo)
+# are never exhausted into "Service Suspended" (503). Run manually via Actions if needed.
 on:
-  schedule:
-    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 jobs:
   ping-render:
     runs-on: ubuntu-latest
     steps:
-      - name: Wake or keep FlipZo API warm
+      - name: Wake FlipZo API manually
         run: |
           echo "Pinging https://flipzo-upi-cash.onrender.com/api/health ..."
           curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://flipzo-upi-cash.onrender.com/api/health

@@ -139,7 +139,7 @@ export function LiveMapScreen({
     socket.on('request:expired', onPeerMoved);
     const heartbeat = setInterval(() => {
       void fetchRadar(myCoords.lat, myCoords.lng);
-    }, 10000);
+    }, 20000);
     return () => {
       clearInterval(heartbeat);
       socket.off('peer:location_updated', onPeerMoved);

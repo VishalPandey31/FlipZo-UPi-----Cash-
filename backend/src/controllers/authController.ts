@@ -651,15 +651,7 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
       isAvailable: true,
     });
   } else {
-    if (env.OTP_ONLY_USER_LOGIN && env.NODE_ENV !== 'test' && user.role !== 'ADMIN') {
-    throw new AppError(
-      'FlipZo accounts use OTP-only login. Please sign in with Gmail OTP or Mobile OTP.',
-      403,
-      'OTP_ONLY_LOGIN_REQUIRED'
-    );
-  }
-
-  if (user.accountStatus !== 'ACTIVE') {
+    if (user.accountStatus !== 'ACTIVE') {
       throw new AppError(
         `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
         403,
@@ -811,15 +803,7 @@ export async function verifyEmailLoginOtp(req: Request, res: Response): Promise<
       isAvailable: true,
     });
   } else {
-    if (env.OTP_ONLY_USER_LOGIN && env.NODE_ENV !== 'test' && user.role !== 'ADMIN') {
-    throw new AppError(
-      'FlipZo accounts use OTP-only login. Please sign in with Gmail OTP or Mobile OTP.',
-      403,
-      'OTP_ONLY_LOGIN_REQUIRED'
-    );
-  }
-
-  if (user.accountStatus !== 'ACTIVE') {
+    if (user.accountStatus !== 'ACTIVE') {
       throw new AppError(
         `Account is ${user.accountStatus.toLowerCase()}. Contact support.`,
         403,

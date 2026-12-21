@@ -318,7 +318,7 @@ export function LiveMatchPopupModal() {
     };
 
     void poll();
-    const timer = setInterval(() => void poll(), 5000);
+    const timer = setInterval(() => void poll(), 15000);
     return () => clearInterval(timer);
   }, [isAuthenticated, popup, showPopup, user?.id, user?.isAvailable]);
 

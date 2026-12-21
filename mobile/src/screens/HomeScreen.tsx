@@ -164,7 +164,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboardAndBroadcasts();
-    }, 10000);
+    }, 20000);
     return () => clearInterval(timer);
   }, [loadDashboardAndBroadcasts]);
 
