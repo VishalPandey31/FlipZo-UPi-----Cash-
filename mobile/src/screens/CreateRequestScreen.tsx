@@ -18,6 +18,7 @@ import { NativeMapCanvas } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
@@ -35,6 +36,7 @@ export function CreateRequestScreen({
   navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const { user } = useAuth();
+  const { coords: globalCoords, areaLabel: globalAreaLabel } = useLiveLocation();
   const { socket } = useSocket();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
@@ -50,14 +52,22 @@ export function CreateRequestScreen({
 
   const [radiusKm, setRadiusKm] = useState(5);
   const [expiryMinutes, setExpiryMinutes] = useState(30);
-  const [areaLabel, setAreaLabel] = useState(user?.currentAreaLabel || 'Live GPS Spot');
+  const [areaLabel, setAreaLabel] = useState(globalAreaLabel || user?.currentAreaLabel || 'Live GPS Spot');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    if (globalCoords) return globalCoords;
     const c = user?.currentLocation?.coordinates;
     if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) {
       return { lat: c[1], lng: c[0] };
     }
     return null;
   });
+
+  useEffect(() => {
+    if (globalCoords && !coords) {
+      setCoords(globalCoords);
+      if (globalAreaLabel) setAreaLabel(globalAreaLabel);
+    }
+  }, [coords, globalAreaLabel, globalCoords]);
 
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeSuggestions, setPlaceSuggestions] = useState<

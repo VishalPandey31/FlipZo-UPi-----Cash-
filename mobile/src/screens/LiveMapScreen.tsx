@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -17,7 +17,7 @@ import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { SelectedPeerSheet } from '../components/SelectedPeerSheet';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
-import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
@@ -30,16 +30,15 @@ export function LiveMapScreen({
   route?: { params?: { focusActiveSearch?: boolean; preferredMode?: NativeMapMode } };
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
-  const { user } = useAuth();
+  const {
+    coords: liveCoords,
+    areaLabel: liveAreaLabel,
+    locating,
+    gpsError,
+    refreshCurrentGps,
+    setManualLocation,
+  } = useLiveLocation();
   const { socket } = useSocket();
-  const [myCoords, setMyCoords] = useState<{ lat: number; lng: number }>(() => {
-    const c = user?.currentLocation?.coordinates;
-    if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) {
-      return { lat: c[1], lng: c[0] };
-    }
-    return { lat: 19.076, lng: 72.8777 };
-  });
-  const [areaName, setAreaName] = useState(user?.currentAreaLabel || 'Detecting GPS...');
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [radiusKm, setRadiusKm] = useState<number>(5);
   const [mapMode, setMapMode] = useState<NativeMapMode>(route?.params?.preferredMode || 'google');
@@ -62,8 +61,10 @@ export function LiveMapScreen({
   >([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
+
+  const myCoords = liveCoords;
+  const areaName = liveAreaLabel;
 
   const fetchRadar = useCallback(async (lat?: number, lng?: number) => {
     try {
@@ -84,52 +85,38 @@ export function LiveMapScreen({
       }
     } catch {
       // Ignore transient poll errors
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   const updateMyPosition = useCallback(
     async (lat: number, lng: number, explicitLabel?: string) => {
-      setMyCoords({ lat, lng });
-      let resolved = explicitLabel;
-      if (!resolved) {
-        try {
-          const rev = await api.get(`/maps/reverse?lat=${lat}&lng=${lng}`);
-          resolved = (rev.data?.data?.areaLabel as string | undefined) || 'Live GPS Active';
-        } catch {
-          resolved = 'Live GPS Active';
-        }
-      }
-      setAreaName(resolved);
-      socket?.emit('location:update', { latitude: lat, longitude: lng, areaLabel: resolved });
-      await api
-        .post('/users/location', { latitude: lat, longitude: lng, areaLabel: resolved })
-        .catch(() => undefined);
+      await setManualLocation(lat, lng, explicitLabel);
       await fetchRadar(lat, lng);
     },
-    [fetchRadar, socket]
+    [fetchRadar, setManualLocation]
   );
 
   const recenterGps = useCallback(async () => {
     setErr('');
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setErr('Location permission required for live map radar.');
-        setLoading(false);
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      await updateMyPosition(pos.coords.latitude, pos.coords.longitude);
-    } catch (e) {
-      setErr(getApiErrorMessage(e));
-      setLoading(false);
+    const next = await refreshCurrentGps(true);
+    if (next) {
+      await fetchRadar(next.lat, next.lng);
     }
-  }, [updateMyPosition]);
+  }, [fetchRadar, refreshCurrentGps]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void recenterGps();
+    }, [recenterGps])
+  );
 
   useEffect(() => {
-    void recenterGps();
+    if (liveCoords) {
+      void fetchRadar(liveCoords.lat, liveCoords.lng);
+    }
+  }, [fetchRadar, liveCoords?.lat, liveCoords?.lng]);
+
+  useEffect(() => {
     if (!mapboxToken) {
       void api
         .get('/maps/tile-config')
@@ -139,11 +126,11 @@ export function LiveMapScreen({
         })
         .catch(() => undefined);
     }
-  }, [mapboxToken, recenterGps]);
+  }, [mapboxToken]);
 
-  // Real-time two-way Socket.IO radar + 10s GPS broadcast
+  // Real-time two-way Socket.IO radar + 10s sync
   useEffect(() => {
-    if (!socket) return;
+    if (!socket || !myCoords) return;
     const onPeerMoved = () => void fetchRadar(myCoords.lat, myCoords.lng);
     socket.on('peer:location_updated', onPeerMoved);
     socket.on('rapido:broadcast_request', onPeerMoved);
@@ -152,11 +139,6 @@ export function LiveMapScreen({
     socket.on('request:expired', onPeerMoved);
     const heartbeat = setInterval(() => {
       void fetchRadar(myCoords.lat, myCoords.lng);
-      socket.emit('location:update', {
-        latitude: myCoords.lat,
-        longitude: myCoords.lng,
-        areaLabel: areaName,
-      });
     }, 10000);
     return () => {
       clearInterval(heartbeat);
@@ -166,12 +148,12 @@ export function LiveMapScreen({
       socket.off('match:accepted', onPeerMoved);
       socket.off('request:expired', onPeerMoved);
     };
-  }, [areaName, fetchRadar, myCoords.lat, myCoords.lng, socket]);
+  }, [fetchRadar, myCoords, socket]);
 
   // Walking route polyline fetch whenever a peer pin is tapped (Rapido-style path)
   useEffect(() => {
     const coords = selected?.approximateLocation || selectedOnline?.approximateLocation;
-    if (!Array.isArray(coords) || coords.length !== 2) {
+    if (!myCoords || !Array.isArray(coords) || coords.length !== 2) {
       setRouteCoords([]);
       setRouteSummary(null);
       return;
@@ -199,7 +181,7 @@ export function LiveMapScreen({
     return () => {
       active = false;
     };
-  }, [myCoords.lat, myCoords.lng, selected, selectedOnline]);
+  }, [myCoords, selected, selectedOnline]);
 
   const handlePlaceSearch = async (text: string) => {
     setPlaceQuery(text);
@@ -210,7 +192,8 @@ export function LiveMapScreen({
     setSearchingPlaces(true);
     try {
       const q = encodeURIComponent(text.trim());
-      const res = await api.get(`/maps/search?q=${q}&lat=${myCoords.lat}&lng=${myCoords.lng}`);
+      const geo = myCoords ? `&lat=${myCoords.lat}&lng=${myCoords.lng}` : '';
+      const res = await api.get(`/maps/search?q=${q}${geo}`);
       setPlaceSuggestions(res.data?.data?.places || []);
     } catch {
       setPlaceSuggestions([]);
@@ -224,8 +207,7 @@ export function LiveMapScreen({
     setBusyAction(true);
     try {
       const res = await api.post(`/requests/${reqId}/accept-broadcast`, {
-        latitude: myCoords.lat,
-        longitude: myCoords.lng,
+        ...(myCoords ? { latitude: myCoords.lat, longitude: myCoords.lng } : {}),
         areaLabel: areaName,
       });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -244,7 +226,7 @@ export function LiveMapScreen({
     setRadiusKm(nextKm);
     if (!activeRequest) return;
     await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: nextKm }).catch(() => undefined);
-    await fetchRadar(myCoords.lat, myCoords.lng);
+    await fetchRadar(myCoords?.lat, myCoords?.lng);
   };
 
   const handleCancelActive = async () => {
@@ -351,11 +333,22 @@ export function LiveMapScreen({
         </View>
       )}
 
-      {err ? <Text style={styles.errText}>{err}</Text> : null}
+      {err || gpsError ? <Text style={styles.errText}>{err || gpsError}</Text> : null}
 
       <View style={styles.mapWrap}>
-        {loading ? (
-          <ActivityIndicator size="large" color={Colors.primary} style={{ marginTop: 80 }} />
+        {!myCoords ? (
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 }}>
+            <ActivityIndicator size="large" color={Colors.primary} />
+            <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.navy }}>
+              {locating ? 'Locking your current GPS location...' : 'Enable GPS to load your live area map'}
+            </Text>
+            <Pressable
+              onPress={() => void recenterGps()}
+              style={{ backgroundColor: Colors.primary, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12 }}
+            >
+              <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '800' }}>Detect GPS Location</Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={{ flex: 1 }}>
             <NativeMapCanvas
@@ -427,7 +420,7 @@ export function LiveMapScreen({
         )}
       </View>
 
-      {selected || selectedOnline ? (
+      {myCoords && (selected || selectedOnline) ? (
         <SelectedPeerSheet
           userLat={myCoords.lat}
           userLng={myCoords.lng}
@@ -483,10 +476,10 @@ export function LiveMapScreen({
               <>
                 {visiblePeers.map((p) => {
                   const dist = haversineKm(
-                    myCoords.lat,
-                    myCoords.lng,
-                    p.approximateLocation?.[1] ?? myCoords.lat,
-                    p.approximateLocation?.[0] ?? myCoords.lng
+                    myCoords?.lat ?? p.approximateLocation?.[1] ?? 0,
+                    myCoords?.lng ?? p.approximateLocation?.[0] ?? 0,
+                    p.approximateLocation?.[1] ?? myCoords?.lat ?? 0,
+                    p.approximateLocation?.[0] ?? myCoords?.lng ?? 0
                   );
                   return (
                     <Pressable key={p.requestId} onPress={() => { setSelectedOnline(null); setSelected(p); }} style={styles.miniPeerCard}>

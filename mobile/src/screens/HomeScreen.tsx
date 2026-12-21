@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import * as Location from 'expo-location';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -23,6 +23,7 @@ import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
@@ -30,13 +31,15 @@ import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer, RapidoBroadcastIte
 
 export function HomeScreen({ navigation }: { navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void } }) {
   const { user, refreshUser } = useAuth();
+  const { coords, areaLabel: liveAreaLabel, locating, gpsError, refreshCurrentGps, setManualLocation } =
+    useLiveLocation();
   const { socket, connected } = useSocket();
 
   const [direction, setDirection] = useState<ExchangeDirection>('CASH_TO_UPI');
   const [amount, setAmount] = useState('1000');
   const [radiusKm, setRadiusKm] = useState(3);
-  const [areaLabel, setAreaLabel] = useState(user?.currentAreaLabel || 'Nearby');
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
+  const manualLabelEditedRef = useRef(false);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
@@ -66,62 +69,41 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
-  const syncGps = useCallback(async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') return null;
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const next = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      setCoords(next);
-      let resolvedLabel = areaLabel.trim();
-      try {
-        const rev = await api.get(`/maps/reverse?lat=${next.lat}&lng=${next.lng}`);
-        const lbl = rev.data?.data?.areaLabel as string | undefined;
-        if (lbl) {
-          resolvedLabel = lbl;
-          setAreaLabel(lbl);
-        }
-      } catch {
-        // Optional reverse geocode
-      }
-      socket?.emit('location:update', {
-        latitude: next.lat,
-        longitude: next.lng,
-        areaLabel: resolvedLabel || 'Live GPS',
-      });
-      await api.post('/users/location', {
-        latitude: next.lat,
-        longitude: next.lng,
-        areaLabel: resolvedLabel || 'Live GPS',
-      });
-      return next;
-    } catch {
-      return null;
+  useEffect(() => {
+    if (!manualLabelEditedRef.current && liveAreaLabel) {
+      setAreaLabel(liveAreaLabel);
     }
-  }, [areaLabel, socket]);
+  }, [liveAreaLabel]);
 
-  const loadDashboardAndBroadcasts = useCallback(async () => {
-    try {
-      const [dashRes, reqRes, bcRes] = await Promise.all([
-        api.get('/users/dashboard'),
-        api.get('/requests/active'),
-        api.get('/requests/nearby-broadcasts'),
-      ]);
-      const dash = dashRes.data?.data || {};
-      setActiveMatches(dash.activeMatches || []);
-      setRecentExchanges(dash.recentExchanges || []);
-      setIncomingCount(Number(dash.incomingInvitationsCount || 0));
-      setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
-      setNearbyCount(Number(dash.nearbyEligibleCount || 0));
-      setActiveRequest(reqRes.data?.data?.request || null);
-      const actPeers = (reqRes.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
-      const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
-      setOnlinePeers(actPeers.length > 0 ? actPeers : bcPeers);
-      setBroadcasts(bcRes.data?.data?.broadcasts || []);
-    } catch {
-      // Ignore transient refresh failure
-    }
-  }, []);
+  const loadDashboardAndBroadcasts = useCallback(
+    async (lat?: number, lng?: number) => {
+      try {
+        const useLat = lat ?? coords?.lat;
+        const useLng = lng ?? coords?.lng;
+        const q =
+          useLat !== undefined && useLng !== undefined ? `?lat=${useLat}&lng=${useLng}` : '';
+        const [dashRes, reqRes, bcRes] = await Promise.all([
+          api.get('/users/dashboard'),
+          api.get('/requests/active'),
+          api.get(`/requests/nearby-broadcasts${q}`),
+        ]);
+        const dash = dashRes.data?.data || {};
+        setActiveMatches(dash.activeMatches || []);
+        setRecentExchanges(dash.recentExchanges || []);
+        setIncomingCount(Number(dash.incomingInvitationsCount || 0));
+        setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
+        setNearbyCount(Number(dash.nearbyEligibleCount || 0));
+        setActiveRequest(reqRes.data?.data?.request || null);
+        const actPeers = (reqRes.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
+        const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
+        setOnlinePeers(actPeers.length > 0 ? actPeers : bcPeers);
+        setBroadcasts(bcRes.data?.data?.broadcasts || []);
+      } catch {
+        // Ignore transient refresh failure
+      }
+    },
+    [coords?.lat, coords?.lng]
+  );
 
   useEffect(() => {
     const unsub = subscribeMatchFound(setMatchFound);
@@ -129,20 +111,29 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   }, []);
 
   useEffect(() => {
-    void (async () => {
-      await syncGps();
-      await loadDashboardAndBroadcasts();
-      if (!mapboxToken) {
-        void api
-          .get('/maps/tile-config')
-          .then((res) => {
-            const tok = res.data?.data?.mapboxToken as string | undefined;
-            if (tok) setMapboxToken(tok);
-          })
-          .catch(() => undefined);
-      }
-    })();
-  }, [loadDashboardAndBroadcasts, mapboxToken, syncGps]);
+    void loadDashboardAndBroadcasts();
+  }, [loadDashboardAndBroadcasts]);
+
+  useFocusEffect(
+    useCallback(() => {
+      manualLabelEditedRef.current = false;
+      void refreshCurrentGps(true).then((fresh) => {
+        if (fresh) void loadDashboardAndBroadcasts(fresh.lat, fresh.lng);
+      });
+    }, [loadDashboardAndBroadcasts, refreshCurrentGps])
+  );
+
+  useEffect(() => {
+    if (!mapboxToken) {
+      void api
+        .get('/maps/tile-config')
+        .then((res) => {
+          const tok = res.data?.data?.mapboxToken as string | undefined;
+          if (tok) setMapboxToken(tok);
+        })
+        .catch(() => undefined);
+    }
+  }, [mapboxToken]);
 
   useEffect(() => {
     if (!socket) return;
@@ -192,7 +183,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     setMsg('');
     setBusy(true);
     try {
-      const live = coords || (await syncGps());
+      const live = coords || (await refreshCurrentGps(false));
       if (!live) {
         setErr('Enable GPS location permission to broadcast your exchange request.');
         return;
@@ -275,7 +266,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const handleAcceptBroadcast = async (requestId: string) => {
     setErr('');
     try {
-      const live = coords || (await syncGps());
+      const live = coords || (await refreshCurrentGps(false));
       const res = await api.post(`/requests/${requestId}/accept-broadcast`, {
         ...(live ? { latitude: live.lat, longitude: live.lng } : {}),
         areaLabel: areaLabel.trim() || 'Meetup Area',
@@ -471,6 +462,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             <TextInput
               value={areaLabel}
               onChangeText={(txt) => {
+                manualLabelEditedRef.current = true;
                 setAreaLabel(txt);
                 if (txt.trim().length >= 2) {
                   void api
@@ -507,9 +499,10 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
                 <Pressable
                   key={`${p.label}-${p.latitude}`}
                   onPress={() => {
-                    setCoords({ lat: p.latitude, lng: p.longitude });
+                    manualLabelEditedRef.current = true;
                     setAreaLabel(p.label);
                     setPlaceSuggestions([]);
+                    void setManualLocation(p.latitude, p.longitude, p.label);
                   }}
                   style={{ paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#EDE9FE' }}
                 >
@@ -547,41 +540,71 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
           )}
         </View>
 
-        {/* Live Peer Radar Map Card right on HomeScreen (Mapbox + Slippy fallback, zero blank white box!) */}
+        {/* Live Peer Radar Map Card right on HomeScreen (Auto-centers on current GPS location!) */}
         <View style={styles.card}>
           <View style={styles.sectionHeader}>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.cardTitle}>Live Peer Radar ({broadcasts.length} nearby)</Text>
-              <Text style={styles.bcSub}>Real-time verified peers within {radiusKm} km</Text>
+              <Text style={styles.bcSub} numberOfLines={1}>
+                {coords ? `${areaLabel} · within ${radiusKm} km` : 'Detecting your exact live GPS location...'}
+              </Text>
             </View>
+            <Pressable
+              onPress={() => {
+                manualLabelEditedRef.current = false;
+                void refreshCurrentGps(true);
+              }}
+              style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99, backgroundColor: Colors.primarySoft, marginRight: 8 }}
+            >
+              <Ionicons name={locating ? 'sync' : 'locate'} size={15} color={Colors.primaryDark} />
+            </Pressable>
             <Pressable onPress={() => navigation.navigate('LiveMap')}>
               <Text style={styles.mapLink}>Full Map →</Text>
             </Pressable>
           </View>
 
-          <NativeMapCanvas
-            centerLat={coords?.lat || 19.6967}
-            centerLng={coords?.lng || 72.7717}
-            radiusKm={radiusKm}
-            mode={homeMapMode}
-            mapboxToken={mapboxToken}
-            peers={broadcasts}
-            onlinePeers={onlinePeers}
-            onSelectPeer={(p) =>
-              triggerDispatchPopup({
-                kind: 'BROADCAST_REQUEST',
-                requestId: p.requestId,
-                peer: p.requester,
-                direction: p.direction,
-                amount: p.amount,
-                distanceKm: p.distanceKm,
-                etaMinutes: p.etaMinutes,
-                areaLabel: p.areaLabel,
-                note: p.note,
-              })
-            }
-            height={230}
-          />
+          {coords ? (
+            <NativeMapCanvas
+              centerLat={coords.lat}
+              centerLng={coords.lng}
+              radiusKm={radiusKm}
+              mode={homeMapMode}
+              mapboxToken={mapboxToken}
+              peers={broadcasts}
+              onlinePeers={onlinePeers}
+              onSelectPeer={(p) =>
+                triggerDispatchPopup({
+                  kind: 'BROADCAST_REQUEST',
+                  requestId: p.requestId,
+                  peer: p.requester,
+                  direction: p.direction,
+                  amount: p.amount,
+                  distanceKm: p.distanceKm,
+                  etaMinutes: p.etaMinutes,
+                  areaLabel: p.areaLabel,
+                  note: p.note,
+                })
+              }
+              onSelectMapPoint={(lat, lng) => {
+                manualLabelEditedRef.current = true;
+                void setManualLocation(lat, lng);
+              }}
+              height={230}
+            />
+          ) : (
+            <View style={{ height: 230, borderRadius: 20, backgroundColor: '#F5F3FF', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 8 }}>
+              <ActivityIndicator size="large" color={Colors.primary} />
+              <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.navy, textAlign: 'center' }}>
+                {gpsError || 'Locking your live GPS location for maps...'}
+              </Text>
+              <Pressable
+                onPress={() => void refreshCurrentGps(true)}
+                style={{ backgroundColor: Colors.primary, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12 }}
+              >
+                <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '800' }}>Detect My Location Now</Text>
+              </Pressable>
+            </View>
+          )}
 
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Pressable

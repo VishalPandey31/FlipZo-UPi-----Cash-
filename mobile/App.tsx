@@ -12,6 +12,7 @@ import { AppUpdateModal } from './src/components/AppUpdateModal';
 import { LiveMatchPopupModal } from './src/components/LiveMatchPopupModal';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { LocationProvider } from './src/context/LocationContext';
 import { SocketProvider } from './src/context/SocketContext';
 import { AdminConsoleScreen } from './src/screens/AdminConsoleScreen';
 import { AiConciergeScreen } from './src/screens/AiConciergeScreen';
@@ -191,12 +192,14 @@ export default function App() {
     <SafeAreaProvider>
       <AuthProvider>
         <SocketProvider>
-          <NavigationContainer ref={navigationRef}>
-            <StatusBar style="dark" />
-            <RootNavigator />
-            <LiveMatchPopupModal />
-            <AppUpdateModal />
-          </NavigationContainer>
+          <LocationProvider>
+            <NavigationContainer ref={navigationRef}>
+              <StatusBar style="dark" />
+              <RootNavigator />
+              <LiveMatchPopupModal />
+              <AppUpdateModal />
+            </NavigationContainer>
+          </LocationProvider>
         </SocketProvider>
       </AuthProvider>
     </SafeAreaProvider>

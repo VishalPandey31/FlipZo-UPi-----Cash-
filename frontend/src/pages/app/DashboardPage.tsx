@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,8 +21,10 @@ import {
   VerificationBadge,
 } from '../../components/ui/StateViews';
 import { useAuth } from '../../context/AuthContext';
+import { useSocket } from '../../context/SocketContext';
 import { api, getApiErrorMessage } from '../../lib/api';
 import { formatINR, formatRelativeTime, formatTimeRemaining } from '../../lib/format';
+import { detectBrowserPosition, reverseGeocodeArea, saveVerifiedLocation } from '../../lib/location';
 import { ExchangeHistoryItem, PublicUser } from '../../types';
 
 interface DashboardResponse {
@@ -53,10 +55,37 @@ interface DashboardResponse {
 
 export function DashboardPage() {
   const { user, setUser } = useAuth();
+  const { socket } = useSocket();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [quickDir, setQuickDir] = useState<'CASH_TO_UPI' | 'UPI_TO_CASH'>('CASH_TO_UPI');
   const [quickAmount, setQuickAmount] = useState(1000);
+
+  // Auto-sync live GPS whenever user opens FlipZo Web/PWA Dashboard
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const pos = await detectBrowserPosition();
+      if (!active || !pos.ok) return;
+      const areaLabel = await reverseGeocodeArea(pos.lat, pos.lng, 'Live GPS Area');
+      if (!active) return;
+      saveVerifiedLocation({
+        lat: pos.lat,
+        lng: pos.lng,
+        areaLabel,
+        accuracy: pos.accuracy,
+        source: 'gps',
+      });
+      socket?.emit('location:update', { latitude: pos.lat, longitude: pos.lng, areaLabel });
+      await api
+        .post('/users/location', { latitude: pos.lat, longitude: pos.lng, areaLabel })
+        .catch(() => undefined);
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [queryClient, socket]);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['dashboard'],

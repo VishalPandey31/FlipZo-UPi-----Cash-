@@ -23,6 +23,7 @@ import { CapturedPhoto, NativeCameraModal } from '../components/NativeCameraModa
 import { NativeMapCanvas } from '../components/NativeMapCanvas';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { API_BASE_URL } from '../config/env';
 import { api, getApiErrorMessage } from '../services/api';
@@ -43,6 +44,7 @@ export function MatchRoomScreen({
 }) {
   const { matchId } = route.params;
   const { user } = useAuth();
+  const { coords: globalLiveCoords } = useLiveLocation();
   const { socket } = useSocket();
 
   const [match, setMatch] = useState<ActiveMatchDetail | null>(null);
@@ -75,10 +77,17 @@ export function MatchRoomScreen({
   >([]);
   const [meetupInput, setMeetupInput] = useState('');
   const [myLiveCoords, setMyLiveCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    if (globalLiveCoords) return globalLiveCoords;
     const c = user?.currentLocation?.coordinates;
     if (c && c.length === 2 && (c[0] !== 0 || c[1] !== 0)) return { lat: c[1], lng: c[0] };
     return null;
   });
+
+  useEffect(() => {
+    if (globalLiveCoords) {
+      setMyLiveCoords(globalLiveCoords);
+    }
+  }, [globalLiveCoords]);
   const [peerLiveLoc, setPeerLiveLoc] = useState<{ lat: number; lng: number; areaLabel?: string } | null>(null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [savingUtr, setSavingUtr] = useState(false);
