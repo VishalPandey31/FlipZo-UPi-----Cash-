@@ -40,6 +40,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [radiusKm, setRadiusKm] = useState(3);
   const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
   const manualLabelEditedRef = useRef(false);
+  const lastDashboardSyncRef = useRef(0);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
@@ -76,7 +77,10 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   }, [liveAreaLabel]);
 
   const loadDashboardAndBroadcasts = useCallback(
-    async (lat?: number, lng?: number) => {
+    async (lat?: number, lng?: number, force = false) => {
+      const now = Date.now();
+      if (!force && now - lastDashboardSyncRef.current < 3500) return;
+      lastDashboardSyncRef.current = now;
       try {
         const useLat = lat ?? coords?.lat;
         const useLng = lng ?? coords?.lng;
@@ -98,6 +102,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
         setOnlinePeers(actPeers.length > 0 ? actPeers : bcPeers);
         setBroadcasts(bcRes.data?.data?.broadcasts || []);
+        setErr('');
       } catch {
         // Ignore transient refresh failure
       }

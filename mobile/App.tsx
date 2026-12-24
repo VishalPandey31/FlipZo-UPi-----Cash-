@@ -5,10 +5,11 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import * as SecureStore from 'expo-secure-store';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppUpdateModal } from './src/components/AppUpdateModal';
+import { LaunchSplashOverlay } from './src/components/LaunchSplashOverlay';
 import { LiveMatchPopupModal } from './src/components/LiveMatchPopupModal';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
@@ -91,7 +92,7 @@ function MainTabs() {
   );
 }
 
-function RootNavigator() {
+function RootNavigator({ onAppReady }: { onAppReady: () => void }) {
   const { isLoading, isAuthenticated } = useAuth();
   const [onboardChecked, setOnboardChecked] = useState(false);
   const [onboarded, setOnboarded] = useState(true);
@@ -110,13 +111,14 @@ function RootNavigator() {
   useEffect(() => {
     if (!isLoading && onboardChecked) {
       void SplashScreen.hideAsync().catch(() => undefined);
+      onAppReady();
     }
-  }, [isLoading, onboardChecked]);
+  }, [isLoading, onboardChecked, onAppReady]);
 
   if (isLoading || !onboardChecked) {
     return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Colors.bg }}>
-        <ActivityIndicator size="large" color={Colors.primary} />
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#12062B' }}>
+        <ActivityIndicator size="large" color="#C4B5FD" />
       </View>
     );
   }
@@ -188,16 +190,22 @@ function RootNavigator() {
 }
 
 export default function App() {
+  const [shellReady, setShellReady] = useState(false);
+  const [introDone, setIntroDone] = useState(false);
+  const handleAppReady = useCallback(() => setShellReady(true), []);
+  const handleIntroFinish = useCallback(() => setIntroDone(true), []);
+
   return (
     <SafeAreaProvider>
       <AuthProvider>
         <SocketProvider>
           <LocationProvider>
             <NavigationContainer ref={navigationRef}>
-              <StatusBar style="dark" />
-              <RootNavigator />
+              <StatusBar style={introDone ? 'dark' : 'light'} />
+              <RootNavigator onAppReady={handleAppReady} />
               <LiveMatchPopupModal />
               <AppUpdateModal />
+              <LaunchSplashOverlay ready={shellReady} onFinish={handleIntroFinish} />
             </NavigationContainer>
           </LocationProvider>
         </SocketProvider>

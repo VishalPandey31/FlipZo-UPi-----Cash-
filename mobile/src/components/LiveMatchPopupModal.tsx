@@ -317,9 +317,12 @@ export function LiveMatchPopupModal() {
       }
     };
 
-    void poll();
+    const initialDelay = setTimeout(() => void poll(), 3500);
     const timer = setInterval(() => void poll(), 15000);
-    return () => clearInterval(timer);
+    return () => {
+      clearTimeout(initialDelay);
+      clearInterval(timer);
+    };
   }, [isAuthenticated, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {

@@ -175,13 +175,27 @@ api.interceptors.response.use(
       onKycRequiredCallback?.();
     }
     const status = error.response?.status;
+    const errorCode = error.response?.data?.error?.code;
     const isTransientWakeup = !error.response || status === 502 || status === 503 || status === 504;
-    if (original && isTransientWakeup && !isRenderSuspendedResponse(error)) {
+    const isRetryableRateLimit =
+      status === 429 &&
+      errorCode !== 'OTP_RATE_LIMITED' &&
+      errorCode !== 'TOO_MANY_OTP_ATTEMPTS' &&
+      errorCode !== 'AUTH_RATE_LIMITED';
+
+    if (original && (isTransientWakeup || isRetryableRateLimit) && !isRenderSuspendedResponse(error)) {
       const attempt = original._netRetryCount ?? 0;
-      const retryDelaysMs = [1500, 3500, 6000];
+      const retryDelaysMs = isRetryableRateLimit ? [2200] : [1500, 3500, 6000];
       if (attempt < retryDelaysMs.length) {
         original._netRetryCount = attempt + 1;
-        await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+        const retryAfterHdr = Number(
+          (error.response?.headers as Record<string, string | undefined> | undefined)?.['retry-after']
+        );
+        const waitMs =
+          Number.isFinite(retryAfterHdr) && retryAfterHdr > 0 && retryAfterHdr <= 5
+            ? retryAfterHdr * 1000
+            : retryDelaysMs[attempt];
+        await new Promise((r) => setTimeout(r, waitMs));
         return api(original);
       }
     }
