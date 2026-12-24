@@ -21,7 +21,7 @@ import { api } from '../services/api';
 import { Colors } from '../theme/colors';
 
 const FALLBACK_APK_URL =
-  'https://expo.dev/artifacts/eas/lXZJvoed3fzFVD_QPWjjGNzt26L-T2-VHi026KfT3FM.apk';
+  'https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk';
 const DOWNLOAD_PAGE_URL = 'https://flipzo.surge.sh';
 const CDN_VERSION_URL = 'https://flipzo.surge.sh/version.json';
 

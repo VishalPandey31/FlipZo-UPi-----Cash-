@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 export const ANDROID_APK_URL =
   (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() ||
-  'https://expo.dev/artifacts/eas/lXZJvoed3fzFVD_QPWjjGNzt26L-T2-VHi026KfT3FM.apk';
+  'https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk';
 
 export function isIosDevice(): boolean {
   return typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);

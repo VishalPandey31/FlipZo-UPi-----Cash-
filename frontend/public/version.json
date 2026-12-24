@@ -1,8 +1,8 @@
 {
   "latestVersion": "1.6.0",
-  "latestBuildCode": 10,
+  "latestBuildCode": 11,
   "minSupportedBuildCode": 4,
   "forceUpdate": false,
-  "apkUrl": "https://expo.dev/artifacts/eas/lXZJvoed3fzFVD_QPWjjGNzt26L-T2-VHi026KfT3FM.apk",
-  "releaseNotes": "v1.6.0 Build 10: True In-App APK Downloader & Installer, Custom FlipZo Icon, YouTube-style Launch Intro & 429 Auto-Retry."
+  "apkUrl": "https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk",
+  "releaseNotes": "v1.6.0 Build 11: Connected to live flipzo-api.onrender.com, True In-App APK Downloader & Installer, Custom FlipZo Icon & YouTube-style Launch Intro."
 }
