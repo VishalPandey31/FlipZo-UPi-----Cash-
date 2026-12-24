@@ -96,8 +96,8 @@ const envSchema = z.object({
   GOOGLE_MAPS_API_KEY: z.string().optional().default(''),
   OWNER_ALERT_EMAIL: z.string().optional().default(''),
   OWNER_ALERT_PHONE: z.string().optional().default(''),
-  APP_LATEST_VERSION: z.string().optional().default('1.4.0'),
-  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(8),
+  APP_LATEST_VERSION: z.string().optional().default('1.5.0'),
+  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(9),
   APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(4),
   APP_FORCE_UPDATE: z
     .string()
@@ -106,11 +106,11 @@ const envSchema = z.object({
   APP_APK_URL: z
     .string()
     .optional()
-    .default('https://expo.dev/artifacts/eas/gcSUV-LMauL7H5aDFCvi5ZRv9OEJcOxMX5cqEEa1xSw.apk'),
+    .default('https://expo.dev/artifacts/eas/gabJ5XwevqqIjnM_CGGtDvl4kmmRknMA_MeJAQ3N34A.apk'),
   APP_RELEASE_NOTES: z
     .string()
     .optional()
-    .default('v1.4.0 Build 8: Native in-app Google Maps XYZ/Leaflet + Multi-CDN fallback, Rapido Dispatch, Live Voice AI Call & KYC Parity.'),
+    .default('v1.5.0 Build 9: Custom FlipZo Icon, YouTube-style Animated Launch Intro, 429 Auto-Retry & Instant OTA Updater.'),
 });
 
 const parsed = envSchema.safeParse(process.env);

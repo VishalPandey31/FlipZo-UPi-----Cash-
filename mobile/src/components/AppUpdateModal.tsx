@@ -18,7 +18,7 @@ import { api } from '../services/api';
 import { Colors } from '../theme/colors';
 
 const FALLBACK_APK_URL =
-  'https://expo.dev/artifacts/eas/gcSUV-LMauL7H5aDFCvi5ZRv9OEJcOxMX5cqEEa1xSw.apk';
+  'https://expo.dev/artifacts/eas/gabJ5XwevqqIjnM_CGGtDvl4kmmRknMA_MeJAQ3N34A.apk';
 const DOWNLOAD_PAGE_URL = 'https://flipzo.surge.sh';
 
 type PendingUpdate =
