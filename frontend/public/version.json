@@ -1,0 +1,8 @@
+{
+  "latestVersion": "1.6.0",
+  "latestBuildCode": 10,
+  "minSupportedBuildCode": 4,
+  "forceUpdate": false,
+  "apkUrl": "https://expo.dev/artifacts/eas/gabJ5XwevqqIjnM_CGGtDvl4kmmRknMA_MeJAQ3N34A.apk",
+  "releaseNotes": "v1.6.0 Build 10: True In-App APK Downloader & Installer, Custom FlipZo Icon, YouTube-style Launch Intro & 429 Auto-Retry."
+}

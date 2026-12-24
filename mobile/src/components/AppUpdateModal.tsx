@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
+import * as IntentLauncher from 'expo-intent-launcher';
 import * as Updates from 'expo-updates';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -7,6 +9,7 @@ import {
   AppState,
   Linking,
   Modal,
+  Platform,
   Pressable,
   Share,
   StyleSheet,
@@ -20,6 +23,16 @@ import { Colors } from '../theme/colors';
 const FALLBACK_APK_URL =
   'https://expo.dev/artifacts/eas/gabJ5XwevqqIjnM_CGGtDvl4kmmRknMA_MeJAQ3N34A.apk';
 const DOWNLOAD_PAGE_URL = 'https://flipzo.surge.sh';
+const CDN_VERSION_URL = 'https://flipzo.surge.sh/version.json';
+
+interface RemoteVersionPayload {
+  latestVersion?: string;
+  latestBuildCode?: number;
+  minSupportedBuildCode?: number;
+  forceUpdate?: boolean;
+  apkUrl?: string;
+  releaseNotes?: string;
+}
 
 type PendingUpdate =
   | {
@@ -46,14 +59,45 @@ export function triggerManualUpdateCheck(): void {
   }
 }
 
+async function fetchRemoteVersionManifest(): Promise<RemoteVersionPayload | null> {
+  const fetchCdn = async (): Promise<RemoteVersionPayload | null> => {
+    try {
+      const resp = await fetch(`${CDN_VERSION_URL}?t=${Date.now()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok) return null;
+      return (await resp.json()) as RemoteVersionPayload;
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchBackend = async (): Promise<RemoteVersionPayload | null> => {
+    try {
+      const res = await api.get('/app-version');
+      return (res.data?.data as RemoteVersionPayload | undefined) || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const [cdn, backend] = await Promise.all([fetchCdn(), fetchBackend()]);
+  if (cdn && backend) {
+    return (cdn.latestBuildCode || 0) >= (backend.latestBuildCode || 0) ? cdn : backend;
+  }
+  return cdn || backend;
+}
+
 export function AppUpdateModal() {
   const { isUpdateAvailable, isUpdatePending, isDownloading, downloadProgress } =
     Updates.useUpdates();
   const [updateInfo, setUpdateInfo] = useState<PendingUpdate | null>(null);
   const [busy, setBusy] = useState(false);
+  const [apkProgress, setApkProgress] = useState<number>(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [apkStarted, setApkStarted] = useState(false);
+  const [downloadedApkUri, setDownloadedApkUri] = useState<string | null>(null);
+  const [installerLaunched, setInstallerLaunched] = useState(false);
   const lastCheckAtRef = useRef<number>(0);
 
   useEffect(() => {
@@ -62,8 +106,8 @@ export function AppUpdateModal() {
         kind: 'OTA',
         title: isUpdatePending ? 'FlipZo Update Ready to Install!' : 'New FlipZo Features Ready!',
         notes: isUpdatePending
-          ? 'The update has already been downloaded in the background. Tap below to restart and apply it now.'
-          : 'Tap "Update Your App Now" to download and apply the latest features directly inside the app.',
+          ? 'The update is downloaded and ready. Tap below to restart and apply it inside FlipZo.'
+          : 'Tap "Update App Now" to download & apply the latest features right inside FlipZo.',
         mandatory: false,
         fallbackApkUrl: FALLBACK_APK_URL,
       });
@@ -78,16 +122,44 @@ export function AppUpdateModal() {
 
       let latestApkUrl = FALLBACK_APK_URL;
       try {
-        // 1. Check Expo EAS OTA JavaScript update first
+        // 1. Check both CDN version manifest (always online) & backend /app-version
+        const remote = await fetchRemoteVersionManifest();
+        if (remote?.apkUrl) {
+          latestApkUrl = remote.apkUrl;
+        }
+
+        if (remote?.latestBuildCode && remote.latestBuildCode > CURRENT_BUILD_CODE && latestApkUrl) {
+          const mandatory = Boolean(
+            remote.forceUpdate ||
+              (remote.minSupportedBuildCode && remote.minSupportedBuildCode > CURRENT_BUILD_CODE)
+          );
+          setErrorMsg('');
+          setInstallerLaunched(false);
+          setDownloadedApkUri(null);
+          setApkProgress(0);
+          setUpdateInfo({
+            kind: 'APK',
+            title: `Update FlipZo to v${remote.latestVersion || 'Latest'}`,
+            version: remote.latestVersion || 'Latest',
+            notes:
+              remote.releaseNotes ||
+              'A newer version of FlipZo is ready! Tap below to download & install directly inside the app.',
+            apkUrl: latestApkUrl,
+            mandatory,
+          });
+          return;
+        }
+
+        // 2. Check Expo EAS OTA JavaScript update for instant in-app feature upgrades
         if (!__DEV__ && Updates.isEnabled) {
           if (isUpdatePending) {
             setErrorMsg('');
-            setApkStarted(false);
+            setInstallerLaunched(false);
             setUpdateInfo({
               kind: 'OTA',
               title: 'FlipZo Update Ready to Install!',
               notes:
-                'Update downloaded and ready! Tap "Update Your App Now" to restart FlipZo with the latest fixes.',
+                'Update downloaded! Tap "Restart & Apply Update" to switch to the latest FlipZo right now.',
               mandatory: false,
               fallbackApkUrl: latestApkUrl,
             });
@@ -98,54 +170,20 @@ export function AppUpdateModal() {
             const otaCheck = await Updates.checkForUpdateAsync();
             if (otaCheck.isAvailable) {
               setErrorMsg('');
-              setApkStarted(false);
+              setInstallerLaunched(false);
               setUpdateInfo({
                 kind: 'OTA',
                 title: 'New FlipZo Features Ready!',
                 notes:
-                  'Tap "Update Your App Now" to install the latest features & fixes directly inside FlipZo in seconds — no APK reinstall needed.',
+                  'Tap "Update App Now" to download & install new features directly inside FlipZo in seconds.',
                 mandatory: false,
                 fallbackApkUrl: latestApkUrl,
               });
               return;
             }
           } catch {
-            // Fall through to backend version check if OTA endpoint unreachable
+            // OTA check offline
           }
-        }
-
-        // 2. Fallback: Check backend version endpoint for major native APK releases
-        const res = await api.get('/app-version');
-        const data = res.data?.data as {
-          latestVersion?: string;
-          latestBuildCode?: number;
-          minSupportedBuildCode?: number;
-          forceUpdate?: boolean;
-          apkUrl?: string;
-          releaseNotes?: string;
-        };
-        if (data?.apkUrl) {
-          latestApkUrl = data.apkUrl;
-        }
-
-        if (data?.latestBuildCode && data.latestBuildCode > CURRENT_BUILD_CODE && latestApkUrl) {
-          const mandatory = Boolean(
-            data.forceUpdate ||
-              (data.minSupportedBuildCode && data.minSupportedBuildCode > CURRENT_BUILD_CODE)
-          );
-          setErrorMsg('');
-          setApkStarted(false);
-          setUpdateInfo({
-            kind: 'APK',
-            title: `Update FlipZo to v${data.latestVersion || 'Latest'}`,
-            version: data.latestVersion || 'Latest',
-            notes:
-              data.releaseNotes ||
-              'A newer version of FlipZo is ready with bug fixes and new features.',
-            apkUrl: latestApkUrl,
-            mandatory,
-          });
-          return;
         }
 
         if (manual) {
@@ -158,7 +196,7 @@ export function AppUpdateModal() {
         if (manual) {
           Alert.alert(
             'Update Check Failed',
-            'Could not reach the update server right now. Check your internet connection or open https://flipzo.surge.sh in Chrome.'
+            'Could not reach update servers right now. Check your internet connection.'
           );
         }
       }
@@ -180,31 +218,98 @@ export function AppUpdateModal() {
     };
   }, [runCheck]);
 
-  const openApkUrl = async (url: string) => {
+  const launchAndroidApkInstaller = async (localFileUri: string) => {
+    const contentUri = await LegacyFileSystem.getContentUriAsync(localFileUri);
+    await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+      data: contentUri,
+      flags: 1 | 268435456, // FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK
+      type: 'application/vnd.android.package-archive',
+    });
+    setInstallerLaunched(true);
+    setStatusMsg(
+      'Installer opened! Tap "Update" / "Install" on the Android prompt (if asked once, turn on "Allow from this source").'
+    );
+  };
+
+  const downloadAndInstallApkInApp = async (url: string) => {
+    if (Platform.OS !== 'android') {
+      await Linking.openURL(url);
+      return;
+    }
+
     setBusy(true);
     setErrorMsg('');
-    setStatusMsg('Starting FlipZo APK download in browser...');
+    setApkProgress(0.03);
+
     try {
-      await Linking.openURL(url);
-      setApkStarted(true);
-      setStatusMsg(
-        'Download triggered in your browser! Pull down your Notification Bar and tap FlipZo.apk -> Install (allow "Install unknown apps" if asked).'
-      );
-    } catch {
-      try {
-        await Linking.openURL(DOWNLOAD_PAGE_URL);
-        setApkStarted(true);
-        setStatusMsg(
-          'Opened flipzo.surge.sh in browser. Tap "Download FlipZo App" there and install.'
-        );
-      } catch {
-        setErrorMsg(
-          'Could not open browser automatically. Tap "Share / Copy Link" below or open https://flipzo.surge.sh in Chrome.'
-        );
-        setStatusMsg('');
+      // If we already downloaded the APK in this session, re-launch installer directly
+      if (downloadedApkUri) {
+        const info = await LegacyFileSystem.getInfoAsync(downloadedApkUri);
+        if (info.exists) {
+          setStatusMsg('Opening Android installer...');
+          await launchAndroidApkInstaller(downloadedApkUri);
+          setBusy(false);
+          return;
+        }
       }
+
+      const baseDir = LegacyFileSystem.cacheDirectory || LegacyFileSystem.documentDirectory;
+      if (!baseDir) {
+        throw new Error('Local storage unavailable');
+      }
+
+      const destUri = `${baseDir}flipzo-update.apk`;
+      await LegacyFileSystem.deleteAsync(destUri, { idempotent: true }).catch(() => undefined);
+
+      setStatusMsg('Downloading FlipZo update package...');
+      const resumable = LegacyFileSystem.createDownloadResumable(
+        url,
+        destUri,
+        {},
+        (progress) => {
+          if (progress.totalBytesExpectedToWrite > 0) {
+            const ratio = Math.min(
+              1,
+              Math.max(0.02, progress.totalBytesWritten / progress.totalBytesExpectedToWrite)
+            );
+            setApkProgress(ratio);
+            const mbDone = (progress.totalBytesWritten / (1024 * 1024)).toFixed(1);
+            const mbTotal = (progress.totalBytesExpectedToWrite / (1024 * 1024)).toFixed(1);
+            setStatusMsg(`Downloading FlipZo (${mbDone} MB / ${mbTotal} MB)...`);
+          } else {
+            const mbDone = (progress.totalBytesWritten / (1024 * 1024)).toFixed(1);
+            setStatusMsg(`Downloading FlipZo (${mbDone} MB)...`);
+          }
+        }
+      );
+
+      const result = await resumable.downloadAsync();
+      if (!result || result.status < 200 || result.status >= 300) {
+        throw new Error(`Download returned HTTP ${result?.status ?? 'error'}`);
+      }
+
+      setApkProgress(1);
+      setDownloadedApkUri(result.uri);
+      setStatusMsg('Download complete! Launching FlipZo installer...');
+      await launchAndroidApkInstaller(result.uri);
+    } catch (e) {
+      const detail = e instanceof Error && e.message ? ` (${e.message})` : '';
+      setStatusMsg('');
+      setErrorMsg(
+        `In-app installer could not start${detail}. You can retry below or tap "Open in Chrome".`
+      );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openInBrowserFallback = async (url: string) => {
+    setErrorMsg('');
+    setStatusMsg('Opening download in Chrome...');
+    try {
+      await Linking.openURL(url);
+    } catch {
+      await Linking.openURL(DOWNLOAD_PAGE_URL).catch(() => undefined);
     }
   };
 
@@ -216,7 +321,7 @@ export function AppUpdateModal() {
       setStatusMsg(
         isUpdatePending
           ? 'Applying update & restarting FlipZo...'
-          : 'Downloading latest FlipZo update...'
+          : 'Downloading latest FlipZo features...'
       );
       try {
         if (!isUpdatePending) {
@@ -231,21 +336,23 @@ export function AppUpdateModal() {
         setStatusMsg('');
         const detail = e instanceof Error && e.message ? ` (${e.message})` : '';
         setErrorMsg(
-          `In-app download could not finish${detail}. Try again or download the latest APK directly in Chrome.`
+          `In-app OTA download failed${detail}. Tap "Retry" or install the APK directly below.`
         );
       }
       return;
     }
 
-    await openApkUrl(updateInfo.apkUrl);
+    await downloadAndInstallApkInApp(updateInfo.apkUrl);
   };
 
   if (!updateInfo) return null;
 
-  const pct =
+  const otaPct =
     typeof downloadProgress === 'number' && downloadProgress > 0
       ? Math.min(100, Math.round(downloadProgress * 100))
       : 0;
+  const activePct =
+    updateInfo.kind === 'APK' ? Math.round(apkProgress * 100) : otaPct;
   const targetApkUrl =
     updateInfo.kind === 'APK' ? updateInfo.apkUrl : updateInfo.fallbackApkUrl;
 
@@ -262,7 +369,7 @@ export function AppUpdateModal() {
         <View style={styles.card}>
           <View style={styles.iconCircle}>
             <Ionicons
-              name={apkStarted ? 'checkmark-circle' : 'sparkles'}
+              name={installerLaunched ? 'checkmark-circle' : 'sparkles'}
               size={28}
               color="#FFF"
             />
@@ -282,9 +389,9 @@ export function AppUpdateModal() {
           {busy || isDownloading ? (
             <View style={styles.statusBox}>
               <ActivityIndicator size="small" color={Colors.primary} />
-              <Text style={styles.statusText}>
+              <Text style={[styles.statusText, { flex: 1 }]}>
                 {statusMsg || 'Downloading update...'}
-                {pct > 0 ? ` ${pct}%` : ''}
+                {activePct > 0 ? ` ${activePct}%` : ''}
               </Text>
             </View>
           ) : statusMsg ? (
@@ -296,9 +403,9 @@ export function AppUpdateModal() {
             </View>
           ) : null}
 
-          {(busy || isDownloading) && updateInfo.kind === 'OTA' ? (
+          {busy || isDownloading ? (
             <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${Math.max(12, pct)}%` }]} />
+              <View style={[styles.progressFill, { width: `${Math.max(10, activePct)}%` }]} />
             </View>
           ) : null}
 
@@ -325,23 +432,25 @@ export function AppUpdateModal() {
                       ? 'Restart & Apply Update'
                       : errorMsg
                         ? 'Retry In-App Update'
-                        : 'Update Your App Now'
-                    : apkStarted
-                      ? 'Retry Direct APK Download'
-                      : 'Download & Update APK'}
+                        : 'Update App Now'
+                    : downloadedApkUri
+                      ? 'Install Update Now'
+                      : errorMsg
+                        ? 'Retry In-App Update'
+                        : 'Update App Now'}
                 </Text>
               </>
             )}
           </Pressable>
 
-          {apkStarted || errorMsg ? (
+          {installerLaunched || errorMsg ? (
             <View style={styles.fallbackRow}>
               <Pressable
-                onPress={() => void openApkUrl(DOWNLOAD_PAGE_URL)}
+                onPress={() => void openInBrowserFallback(targetApkUrl)}
                 disabled={busy}
                 style={styles.secondaryBtn}
               >
-                <Text style={styles.secondaryBtnText}>Open Download Page</Text>
+                <Text style={styles.secondaryBtnText}>Open in Chrome</Text>
               </Pressable>
               <Pressable
                 onPress={() => void Share.share({ message: targetApkUrl })}
@@ -358,12 +467,12 @@ export function AppUpdateModal() {
                 setUpdateInfo(null);
                 setStatusMsg('');
                 setErrorMsg('');
-                setApkStarted(false);
+                setInstallerLaunched(false);
               }}
               style={styles.laterBtn}
             >
               <Text style={styles.laterText}>
-                {apkStarted ? 'Done / Close' : 'Remind Me Later'}
+                {installerLaunched ? 'Done / Close' : 'Remind Me Later'}
               </Text>
             </Pressable>
           ) : null}
