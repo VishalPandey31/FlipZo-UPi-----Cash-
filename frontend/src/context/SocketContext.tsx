@@ -9,7 +9,11 @@ interface SocketContextValue {
 
 const SocketContext = createContext<SocketContextValue>({ socket: null, connected: false });
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || '';
+const SOCKET_URL =
+  import.meta.env.VITE_SOCKET_URL?.trim() ||
+  (typeof window !== 'undefined' && /surge\.sh$/i.test(window.location.hostname)
+    ? 'https://flipzo-api.onrender.com'
+    : '');
 
 export function SocketProvider({ children }: { children: React.ReactNode }) {
   const { accessToken, isAuthenticated } = useAuth();

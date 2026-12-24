@@ -2,7 +2,20 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { isStandaloneAppMode } from '../hooks/usePwaInstall';
 import { OwnUser } from '../types';
 
-const API_URL = import.meta.env.VITE_API_URL || '/api';
+const PROD_API_FALLBACK = 'https://flipzo-api.onrender.com/api';
+
+function resolveFrontendApiUrl(): string {
+  const configured = import.meta.env.VITE_API_URL?.trim();
+  if (configured && configured !== '/api') {
+    return configured;
+  }
+  if (typeof window !== 'undefined' && /surge\.sh$/i.test(window.location.hostname)) {
+    return PROD_API_FALLBACK;
+  }
+  return configured || '/api';
+}
+
+const API_URL = resolveFrontendApiUrl();
 
 const PWA_ACCESS_KEY = 'flipzo_app_access_token';
 const PWA_REFRESH_KEY = 'flipzo_app_refresh_token';

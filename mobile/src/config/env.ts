@@ -7,7 +7,7 @@ import { Platform } from 'react-native';
  * 2. Local LAN host IP detected by Expo Go / Metro during dev
  * 3. Android Emulator loopback fallback (10.0.2.2) or localhost
  */
-export const DEFAULT_PROD_SERVER_ORIGIN = 'https://flipzo-upi-cash.onrender.com';
+export const DEFAULT_PROD_SERVER_ORIGIN = 'https://flipzo-api.onrender.com';
 
 export function resolveServerOrigin(): string {
   const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
@@ -42,4 +42,4 @@ export const SERVER_ORIGIN = resolveServerOrigin();
 export const API_BASE_URL = `${SERVER_ORIGIN}/api`;
 export const MAPBOX_PUBLIC_TOKEN = process.env.EXPO_PUBLIC_MAPBOX_TOKEN?.trim() || '';
 export const CURRENT_APP_VERSION = Constants.expoConfig?.version || '1.6.0';
-export const CURRENT_BUILD_CODE = Constants.expoConfig?.android?.versionCode ?? 10;
+export const CURRENT_BUILD_CODE = Constants.expoConfig?.android?.versionCode ?? 11;

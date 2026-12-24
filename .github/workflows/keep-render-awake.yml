@@ -11,6 +11,6 @@ jobs:
     steps:
       - name: Wake FlipZo API manually
         run: |
-          echo "Pinging https://flipzo-upi-cash.onrender.com/api/health ..."
-          curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://flipzo-upi-cash.onrender.com/api/health
+          echo "Pinging https://flipzo-api.onrender.com/api/health ..."
+          curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://flipzo-api.onrender.com/api/health
           echo ""

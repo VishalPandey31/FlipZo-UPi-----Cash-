@@ -11,7 +11,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.flipzo.mobile",
-      "buildNumber": "10",
+      "buildNumber": "11",
       "infoPlist": {
         "NSCameraUsageDescription": "FlipZo uses your camera for live Aadhaar/PAN capture, active selfie liveness, and meetup face verification.",
         "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence.",
@@ -21,7 +21,7 @@
     },
     "android": {
       "package": "app.flipzo.mobile",
-      "versionCode": 10,
+      "versionCode": 11,
       "adaptiveIcon": {
         "backgroundColor": "#12062B",
         "foregroundImage": "./assets/android-icon-foreground.png",
