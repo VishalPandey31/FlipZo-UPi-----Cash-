@@ -222,6 +222,18 @@ export function AuthScreen() {
               <View style={{ marginTop: 20, gap: 12 }}>
                 <Pressable
                   onPress={() => {
+                    setTab('email_otp');
+                    setErr('');
+                    setNotice('');
+                  }}
+                  style={[styles.choiceBtn, { backgroundColor: Colors.primary, borderColor: Colors.primary }]}
+                >
+                  <Ionicons name="mail" size={18} color="#FFF" />
+                  <Text style={[styles.choiceBtnText, { color: '#FFF' }]}>Continue with Gmail (OTP)</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
                     setTab('otp');
                     setErr('');
                     setNotice('');
@@ -230,18 +242,6 @@ export function AuthScreen() {
                 >
                   <Ionicons name="call" size={18} color={Colors.primaryDark} />
                   <Text style={styles.choiceBtnText}>Continue with Phone (OTP)</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => {
-                    setTab('email_otp');
-                    setErr('');
-                    setNotice('');
-                  }}
-                  style={styles.choiceBtn}
-                >
-                  <Ionicons name="mail" size={18} color={Colors.primaryDark} />
-                  <Text style={styles.choiceBtnText}>Continue with Email</Text>
                 </Pressable>
 
                 <View style={styles.orRow}>
@@ -254,12 +254,12 @@ export function AuthScreen() {
                   onPress={() => {
                     setTab('email_otp');
                     setErr('');
-                    setNotice('Enter your Gmail below to create your new FlipZo account with OTP.');
+                    setNotice('Enter your Gmail below to receive a 6-digit OTP & create your FlipZo account.');
                   }}
                   style={{ alignItems: 'center', paddingVertical: 4 }}
                 >
                   <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textMuted }}>
-                    New here? <Text style={{ color: Colors.primary, fontWeight: '900' }}>Sign Up</Text>
+                    New here? <Text style={{ color: Colors.primary, fontWeight: '900' }}>Sign Up with Gmail OTP</Text>
                   </Text>
                 </Pressable>
               </View>

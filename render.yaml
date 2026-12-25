@@ -50,6 +50,12 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      - key: EMAIL_WEBHOOK_URL
+        sync: false
+      - key: EMAIL_WEBHOOK_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
       - key: OWNER_ALERT_EMAIL
         sync: false
       - key: OWNER_ALERT_PHONE
