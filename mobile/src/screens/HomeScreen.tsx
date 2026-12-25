@@ -6,7 +6,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
-  Easing,
   Image,
   PanResponder,
   Pressable,
@@ -115,10 +114,10 @@ export function HomeScreen({
     (open: boolean) => {
       drawerExpandedRef.current = open;
       setDrawerExpanded(open);
-      Animated.timing(translateY, {
+      Animated.spring(translateY, {
         toValue: open ? 0 : collapsedOffset,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
+        friction: 8,
+        tension: 70,
         useNativeDriver: true,
       }).start();
     },
@@ -555,7 +554,7 @@ export function HomeScreen({
               manualLabelEditedRef.current = false;
               void refreshCurrentGps(true, true);
             }}
-            recenterBottomOffset={!isOnline ? 178 : activeRequest ? 206 : 218}
+            recenterBottomOffset={!isOnline ? 178 : activeRequest ? 212 : 216}
             onSelectPeer={(p) =>
               triggerDispatchPopup({
                 kind: 'BROADCAST_REQUEST',
@@ -670,8 +669,28 @@ export function HomeScreen({
                 </Pressable>
               </View>
 
+              <View style={styles.quickRadiusRow}>
+                <Text style={styles.quickTapHint}>Range:</Text>
+                {[5, 25, 50, 100].map((km) => (
+                  <Pressable
+                    key={km}
+                    onPress={() => void handleExpandRadiusHome(km)}
+                    style={[styles.quickKmChip, radiusKm === km && styles.quickKmChipActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.quickKmText,
+                        radiusKm === km && { color: '#FFF' },
+                      ]}
+                    >
+                      {km}km
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+
               <View style={styles.quickTapRow}>
-                <Text style={styles.quickTapHint}>⚡ Search:</Text>
+                <Text style={styles.quickTapHint}>⚡ 1-Tap Search:</Text>
                 {[500, 1000, 2000].map((amt) => (
                   <Pressable
                     key={amt}
@@ -686,48 +705,16 @@ export function HomeScreen({
                   <Text style={styles.quickMoreText}>Studio ↑</Text>
                 </Pressable>
               </View>
-
-              <View style={styles.quickRadiusRow}>
-                <Text style={styles.quickTapHint}>📡 Range:</Text>
-                {[5, 25, 50, 100].map((r) => (
-                  <Pressable
-                    key={r}
-                    onPress={() => void handleExpandRadiusHome(r)}
-                    style={[
-                      styles.quickRadPill,
-                      radiusKm === r && styles.quickRadPillActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.quickRadText,
-                        radiusKm === r && { color: '#FFF' },
-                      ]}
-                    >
-                      {r}km
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
             </View>
           )}
         </View>
-
-        {/* Tap anywhere outside expanded bottom sheet to return to Full Map */}
-        {drawerExpanded ? (
-          <Pressable
-            onPress={() => setDrawerOpen(false)}
-            style={styles.drawerBackdrop}
-          />
-        ) : null}
 
         {/* Draggable / Tappable Pull-Up Bottom Sheet ("^" Up / "v" Down Arrow!) */}
         <Animated.View
           style={[
             styles.drawerContainer,
             {
-              height: drawerMaxHeight + 40,
-              paddingBottom: 40,
+              height: drawerMaxHeight,
               transform: [{ translateY }],
             },
           ]}
@@ -1307,6 +1294,24 @@ const styles = StyleSheet.create({
     borderColor: '#DDD6FE',
   },
   dirFlipText: { fontSize: 11, fontWeight: '900', color: Colors.primaryDark },
+  quickRadiusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  quickKmChip: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  quickKmChipActive: {
+    backgroundColor: Colors.primaryDark,
+    borderColor: Colors.primaryDark,
+  },
+  quickKmText: { fontSize: 10, fontWeight: '900', color: Colors.navy },
   quickTapRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1328,25 +1333,6 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   quickMoreText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
-  quickRadiusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingTop: 2,
-  },
-  quickRadPill: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  quickRadPillActive: {
-    backgroundColor: Colors.primary,
-    borderColor: Colors.primary,
-  },
-  quickRadText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
   blinkitZoneCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1384,21 +1370,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   youHereLabel: { fontSize: 10, fontWeight: '800', color: '#2563EB' },
-  drawerBackdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.14)',
-    zIndex: 14,
-  },
   drawerContainer: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: -40,
-    zIndex: 20,
+    bottom: 0,
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
