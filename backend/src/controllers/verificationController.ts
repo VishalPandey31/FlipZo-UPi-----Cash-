@@ -206,9 +206,9 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
 
   const delivery = await sendEmail({
     to: user.email,
-    subject: 'FlipZo Security OTP — Verify Your Gmail',
-    text: `Your 6-digit FlipZo Gmail verification OTP is: ${emailOtp}. Valid for 15 minutes. Never share this OTP.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#4F1EB8;margin-top:0;">FlipZo Gmail Verification</h2><p style="color:#334155;">Use this 6-digit OTP to verify your email before entering FlipZo:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f5f3ff;color:#4F1EB8;padding:14px 20px;border-radius:12px;text-align:center;">${emailOtp}</div><p style="font-size:12px;color:#64748b;margin-top:16px;">Expires in 15 minutes. If you did not request this, ignore this email.</p></div>`,
+    subject: `FlipZo Verification OTP: ${emailOtp}`,
+    text: `Your 6-digit FlipZo email verification code is ${emailOtp}. Valid for 15 minutes. Never share this code with anyone.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification Code</h2><p style="color:#334155;font-size:14px;">Use this 6-digit OTP to verify your email on FlipZo:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${emailOtp}</div><p style="color:#64748B;font-size:12px;">Valid for 15 minutes. Never share this code with anyone — FlipZo staff will never ask for it.</p></div>`,
   });
 
   res.json({
