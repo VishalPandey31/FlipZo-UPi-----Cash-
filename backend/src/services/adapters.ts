@@ -149,6 +149,7 @@ export async function sendEmail(params: {
         signal: AbortSignal.timeout(12000),
       });
       const raw = await resp.text().catch(() => '');
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
       if (!resp.ok) {
         throw new AppError(
           `Email webhook failed (${resp.status}). Check EMAIL_WEBHOOK_URL on server.`,
@@ -156,19 +157,27 @@ export async function sendEmail(params: {
           'EMAIL_DELIVERY_FAILED'
         );
       }
-      try {
-        const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
-        if (parsed.ok === false) {
-          throw new AppError(
-            parsed.error || 'Email webhook rejected the request.',
-            502,
-            'EMAIL_DELIVERY_FAILED'
-          );
-        }
-      } catch (parseErr) {
-        if (parseErr instanceof AppError) throw parseErr;
+      const trimmed = raw.trim();
+      if (!trimmed || contentType.includes('text/html') || trimmed.startsWith('<')) {
         throw new AppError(
-          'Email webhook returned an invalid/HTML response. Verify EMAIL_WEBHOOK_URL deployment & "Anyone" access on Render.',
+          'Email webhook returned HTML instead of JSON. Re-deploy Google Apps Script Web App with "Who has access: Anyone" and copy the /exec URL.',
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
+      }
+      let parsed: { ok?: boolean; error?: string } | null = null;
+      try {
+        parsed = JSON.parse(trimmed) as { ok?: boolean; error?: string };
+      } catch {
+        throw new AppError(
+          'Email webhook returned non-JSON response. Check Google Apps Script deployment URL.',
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
+      }
+      if (!parsed || parsed.ok !== true) {
+        throw new AppError(
+          parsed?.error || 'Email webhook rejected the request.',
           502,
           'EMAIL_DELIVERY_FAILED'
         );
@@ -372,11 +381,12 @@ export async function verifySmsOtpWithProvider(
   phone: string,
   code: string
 ): Promise<'approved' | 'rejected' | 'not-applicable'> {
-  const [sentViaWebhook, sentViaWhatsapp] = await Promise.all([
+  const [sentViaWebhook, sentViaWhatsapp, sentViaEmail] = await Promise.all([
     cache.get(`otp:via-webhook:${phone}`),
     cache.get(`otp:via-whatsapp:${phone}`),
+    cache.get(`otp:via-email:${phone}`),
   ]);
-  if (sentViaWebhook || sentViaWhatsapp) {
+  if (sentViaWebhook || sentViaWhatsapp || sentViaEmail) {
     return 'not-applicable';
   }
 

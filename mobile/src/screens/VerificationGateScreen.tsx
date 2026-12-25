@@ -133,7 +133,7 @@ export function VerificationGateScreen({
     setErr('');
     try {
       const res = await api.post('/verification/phone/send');
-      setPhoneSentMsg(`OTP sent to ${user?.phone || 'your phone'}`);
+      setPhoneSentMsg(res.data?.data?.message || `OTP sent to ${user?.phone || 'your phone'}`);
       setPhoneCooldown(60);
       if (res.data.data.devOtp) setFeedback(`Dev OTP: ${res.data.data.devOtp}`);
     } catch (e) {
@@ -158,11 +158,9 @@ export function VerificationGateScreen({
     if (emailCooldown > 0) return;
     setErr('');
     try {
-      const target = emailInput.trim().toLowerCase();
+      const target = emailInput.trim();
       const res = await api.post('/verification/email/send', target ? { email: target } : {});
-      setEmailSentMsg(
-        res.data?.data?.message || `OTP sent to ${res.data.data.email || target}. Check Inbox or Spam.`
-      );
+      setEmailSentMsg(res.data?.data?.message || `OTP sent to ${res.data.data.email || target}`);
       setEmailCooldown(60);
       if (res.data.data.devEmailOtp) setFeedback(`Dev Email OTP: ${res.data.data.devEmailOtp}`);
     } catch (e) {

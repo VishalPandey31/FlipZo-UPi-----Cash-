@@ -571,7 +571,32 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
 
   const otp = generateNumericOtp(6);
   await cache.set(`auth-otp:${normalizedPhone}`, hashToken(otp), 600);
-  const delivery = await sendSmsOtp(normalizedPhone, otp);
+
+  let delivery: { delivered: boolean; mode: string };
+  let deliveredViaGmail = false;
+  try {
+    delivery = await sendSmsOtp(normalizedPhone, otp);
+  } catch (smsErr) {
+    if (existingUser?.email && getIntegrationStatus().email.configured) {
+      await sendEmail({
+        to: existingUser.email,
+        subject: `FlipZo Login OTP: ${otp}`,
+        text: `Your 6-digit FlipZo login OTP is ${otp}. Valid for 10 minutes. Never share this code.`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Login OTP</h2><p style="color:#334155;font-size:14px;">SMS could not reach ${normalizedPhone}, so we sent your 6-digit login code to your Gmail:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Never share this code.</p></div>`,
+      });
+      await cache.set(`otp:via-email:${normalizedPhone}`, '1', 600);
+      delivery = { delivered: true, mode: 'email-fallback' };
+      deliveredViaGmail = true;
+    } else if (!existingUser) {
+      throw new AppError(
+        'SMS could not be sent to this phone number. Use "Continue with Gmail (OTP)" to receive your 6-digit OTP directly in your Gmail inbox.',
+        400,
+        'USE_GMAIL_OTP'
+      );
+    } else {
+      throw smsErr;
+    }
+  }
 
   res.json({
     success: true,
@@ -579,8 +604,9 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
       phone: normalizedPhone,
       isNewUser: !existingUser,
       mode: delivery.mode,
-      message:
-        delivery.mode !== 'dev-log'
+      message: deliveredViaGmail
+        ? `6-digit OTP sent to your registered Gmail (${existingUser!.email}). Check Inbox or Spam.`
+        : delivery.mode !== 'dev-log'
           ? `6-digit OTP sent to ${normalizedPhone}.`
           : `Local dev mode: OTP generated for ${normalizedPhone}.`,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),

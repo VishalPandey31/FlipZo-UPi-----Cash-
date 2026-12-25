@@ -116,13 +116,32 @@ export async function sendPhoneOtp(req: Request, res: Response): Promise<void> {
   const otpHash = hashToken(otp);
 
   await cache.set(`otp:phone:${user._id.toString()}`, otpHash, 600);
-  const delivery = await sendSmsOtp(user.phone, otp);
+  let delivery: { delivered: boolean; mode: string };
+  let deliveredViaGmail = false;
+  try {
+    delivery = await sendSmsOtp(user.phone, otp);
+  } catch (smsErr) {
+    if (user.email && getIntegrationStatus().email.configured) {
+      await sendEmail({
+        to: user.email,
+        subject: `FlipZo KYC Verification OTP: ${otp}`,
+        text: `Your 6-digit FlipZo KYC verification OTP is ${otp}. Valid for 10 minutes. Never share this code.`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo KYC Verification OTP</h2><p style="color:#334155;font-size:14px;">SMS could not be delivered to ${user.phone}, so we sent your 6-digit verification code to your Gmail:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Enter this code in Step 1 on your FlipZo Verification screen.</p></div>`,
+      });
+      await cache.set(`otp:via-email:${user.phone}`, '1', 600);
+      delivery = { delivered: true, mode: 'email-fallback' };
+      deliveredViaGmail = true;
+    } else {
+      throw smsErr;
+    }
+  }
 
   res.json({
     success: true,
     data: {
-      message:
-        delivery.mode !== 'dev-log'
+      message: deliveredViaGmail
+        ? `6-digit KYC OTP sent to your Gmail (${user.email}). Check Inbox or Spam.`
+        : delivery.mode !== 'dev-log'
           ? '6-digit OTP sent via SMS to your registered mobile number.'
           : 'SMS provider is in local-dev mode. Use the generated test OTP below.',
       mode: delivery.mode,
@@ -180,7 +199,8 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
   );
   if (!user) throw new AppError('User not found.', 404, 'NOT_FOUND');
 
-  const bodyEmail = (req.body as { email?: string } | undefined)?.email;
+  const rawBodyEmail = (req.body as { email?: string } | undefined)?.email;
+  const bodyEmail = rawBodyEmail ? rawBodyEmail.trim().toLowerCase() : undefined;
   if (bodyEmail && bodyEmail !== user.email) {
     const emailOwner = await User.exists({
       _id: { $ne: user._id },
@@ -206,9 +226,9 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
 
   const delivery = await sendEmail({
     to: user.email,
-    subject: `FlipZo Verification OTP: ${emailOtp}`,
-    text: `Your 6-digit FlipZo email verification code is ${emailOtp}. Valid for 15 minutes. Never share this code with anyone.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification Code</h2><p style="color:#334155;font-size:14px;">Use this 6-digit OTP to verify your email on FlipZo:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${emailOtp}</div><p style="color:#64748B;font-size:12px;">Valid for 15 minutes. Never share this code with anyone — FlipZo staff will never ask for it.</p></div>`,
+    subject: 'FlipZo Security OTP — Verify Your Gmail',
+    text: `Your 6-digit FlipZo Gmail verification OTP is: ${emailOtp}. Valid for 15 minutes. Never share this OTP.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#4F1EB8;margin-top:0;">FlipZo Gmail Verification</h2><p style="color:#334155;">Use this 6-digit OTP to verify your email before entering FlipZo:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f5f3ff;color:#4F1EB8;padding:14px 20px;border-radius:12px;text-align:center;">${emailOtp}</div><p style="font-size:12px;color:#64748b;margin-top:16px;">Expires in 15 minutes. If you did not request this, ignore this email.</p></div>`,
   });
 
   res.json({
@@ -217,7 +237,7 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
       email: user.email,
       message:
         delivery.mode !== 'dev-log'
-          ? `6-digit OTP sent to ${user.email}. Check Inbox or Spam.`
+          ? `6-digit OTP sent to ${user.email}. Check Inbox/Spam.`
           : 'Email OTP provider is in local-dev mode. Use the generated 6-digit OTP below.',
       mode: delivery.mode,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log'
