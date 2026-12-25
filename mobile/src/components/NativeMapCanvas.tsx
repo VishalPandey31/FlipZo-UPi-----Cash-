@@ -499,13 +499,19 @@ export function NativeMapCanvas({
   const pulseB = useRef(new Animated.Value(0)).current;
   const blinkAnim = useRef(new Animated.Value(1)).current;
   const radarSpin = useRef(new Animated.Value(0)).current;
+  const dragAnim = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const dragOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pinchScaleAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
     setZoomOffset(0);
     setNativePan({ x: 0, y: 0 });
     nativePanBaseRef.current = { x: 0, y: 0 };
     nativePanCurrRef.current = { x: 0, y: 0 };
-  }, [radiusKm]);
+    dragOffsetRef.current = { x: 0, y: 0 };
+    dragAnim.setValue({ x: 0, y: 0 });
+    pinchScaleAnim.setValue(1);
+  }, [dragAnim, pinchScaleAnim, radiusKm]);
 
   useEffect(() => {
     if (!scanning && !showRadarSweep) {
@@ -646,7 +652,7 @@ export function NativeMapCanvas({
     if (!interactive || webMapReady) return;
     const t = setTimeout(() => {
       if (!webMapReady) setWebMapFailed(true);
-    }, 9000);
+    }, 3000);
     return () => clearTimeout(t);
   }, [interactive, webMapReady]);
 
@@ -704,18 +710,30 @@ export function NativeMapCanvas({
   const fracY = viewTileY - cy;
 
   const visualCenterY = fullBleed ? stageSize.height * 0.42 : stageSize.height * 0.5;
-  const gridLeft = Math.round(stageSize.width / 2 - (2 + fracX) * tilePx);
-  const gridTop = Math.round(visualCenterY - (2 + fracY) * tilePx);
+  const gridLeft = Math.round(stageSize.width / 2 - (3 + fracX) * tilePx);
+  const gridTop = Math.round(visualCenterY - (3 + fracY) * tilePx);
   const youScreenX = stageSize.width / 2 + nativePan.x;
   const youScreenY = visualCenterY + nativePan.y;
 
   const fallbackPanResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => interactive,
-        onMoveShouldSetPanResponder: (_, gs) => interactive && (Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2),
+        onStartShouldSetPanResponder: () => false,
+        onStartShouldSetPanResponderCapture: (evt) =>
+          interactive && (evt.nativeEvent.touches?.length || 0) >= 2,
+        onMoveShouldSetPanResponder: (evt, gs) =>
+          interactive &&
+          ((evt.nativeEvent.touches?.length || 0) >= 2 ||
+            Math.abs(gs.dx) > 4 ||
+            Math.abs(gs.dy) > 4),
+        onMoveShouldSetPanResponderCapture: (evt, gs) =>
+          interactive &&
+          ((evt.nativeEvent.touches?.length || 0) >= 2 ||
+            Math.abs(gs.dx) > 8 ||
+            Math.abs(gs.dy) > 8),
         onPanResponderGrant: () => {
           nativePanBaseRef.current = { ...nativePanCurrRef.current };
+          dragOffsetRef.current = { x: 0, y: 0 };
           pinchStartDistRef.current = null;
         },
         onPanResponderMove: (evt, gs) => {
@@ -729,39 +747,54 @@ export function NativeMapCanvas({
               return;
             }
             const ratio = dist / Math.max(1, pinchStartDistRef.current);
-            if (ratio > 1.32) {
+            pinchScaleAnim.setValue(Math.max(0.65, Math.min(1.65, ratio)));
+            if (ratio > 1.35) {
               pinchStartDistRef.current = dist;
+              pinchScaleAnim.setValue(1);
               setZoomOffset((z) => Math.min(4, z + 1));
-            } else if (ratio < 0.75) {
+            } else if (ratio < 0.72) {
               pinchStartDistRef.current = dist;
+              pinchScaleAnim.setValue(1);
               setZoomOffset((z) => Math.max(-5, z - 1));
             }
             return;
           }
           pinchStartDistRef.current = null;
-          const next = {
-            x: nativePanBaseRef.current.x + gs.dx,
-            y: nativePanBaseRef.current.y + gs.dy,
-          };
-          nativePanCurrRef.current = next;
-          setNativePan(next);
+          dragOffsetRef.current = { x: gs.dx, y: gs.dy };
+          dragAnim.setValue({ x: gs.dx, y: gs.dy });
         },
         onPanResponderRelease: () => {
           pinchStartDistRef.current = null;
+          pinchScaleAnim.setValue(1);
+          const committed = {
+            x: nativePanBaseRef.current.x + dragOffsetRef.current.x,
+            y: nativePanBaseRef.current.y + dragOffsetRef.current.y,
+          };
+          dragOffsetRef.current = { x: 0, y: 0 };
+          dragAnim.setValue({ x: 0, y: 0 });
+          nativePanCurrRef.current = committed;
+          setNativePan(committed);
+        },
+        onPanResponderTerminate: () => {
+          pinchStartDistRef.current = null;
+          pinchScaleAnim.setValue(1);
+          dragOffsetRef.current = { x: 0, y: 0 };
+          dragAnim.setValue({ x: 0, y: 0 });
         },
       }),
-    [interactive]
+    [dragAnim, interactive, pinchScaleAnim]
   );
 
+  // 7x7 Retina tile grid so fast finger swipes never hit blank borders before release
   const tiles = useMemo(() => {
     const out: Array<{ key: string; url: string; col: number; row: number }> = [];
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
         out.push({
           key: `${mode}-${effectiveZoom}-${cx + dx}-${cy + dy}`,
           url: getTileUrl(mode, effectiveZoom, cx + dx, cy + dy),
-          col: dx + 2,
-          row: dy + 2,
+          col: dx + 3,
+          row: dy + 3,
         });
       }
     }
@@ -789,118 +822,138 @@ export function NativeMapCanvas({
         height ? { height } : { flex: 1 },
       ]}
     >
-      {/* Crisp 5x5 @2x Retina Google Maps Layer underneath */}
-      {useMapbox ? (
-        <Image
-          key={staticMapUrl}
-          source={{ uri: staticMapUrl }}
-          style={StyleSheet.absoluteFill}
-          resizeMode="cover"
-          fadeDuration={0}
-          onError={() => setMapboxFailed(true)}
-        />
-      ) : (
-        <View
-          style={{
-            position: 'absolute',
-            left: gridLeft,
-            top: gridTop,
-            width: tilePx * 5,
-            height: tilePx * 5,
-          }}
-          pointerEvents="none"
-        >
-          {tiles.map((t) => (
-            <Image
-              key={t.key}
-              source={{ uri: t.url }}
-              style={{
-                position: 'absolute',
-                left: t.col * tilePx,
-                top: t.row * tilePx,
-                width: tilePx + 0.5,
-                height: tilePx + 0.5,
-              }}
-              resizeMode="cover"
-              fadeDuration={0}
-            />
-          ))}
-        </View>
-      )}
-
-      {/* Interactive Pan/Zoom HD Google Maps WebView */}
-      {showInteractiveWebView && (
-        <MapWebView
-          ref={webViewRef}
-          source={{ html: INTERACTIVE_MAP_HTML }}
-          style={[StyleSheet.absoluteFill, { backgroundColor: '#EEF2F6', opacity: webMapReady ? 1 : 0 }]}
-          originWhitelist={['*']}
-          javaScriptEnabled
-          domStorageEnabled
-          mixedContentMode="always"
-          allowsFullscreenVideo={false}
-          scrollEnabled={false}
-          bounces={false}
-          overScrollMode="never"
-          setBuiltInZoomControls={false}
-          setDisplayZoomControls={false}
-          androidLayerType="hardware"
-          onMessage={handleWebMessage}
-          onError={() => setWebMapFailed(true)}
-        />
-      )}
-
-      {/* Native Fallback Radar Halo + Blue Dot + Peer Pins (shown seamlessly whenever WebView isn't ready) */}
-      {(!showInteractiveWebView || !webMapReady) && (
-        <View
-          pointerEvents="box-none"
-          style={[
-            styles.nativeOverlayCenter,
-            { top: youScreenY, left: youScreenX },
-          ]}
-        >
-          <View style={styles.outerRing} pointerEvents="none" />
-          <View style={styles.innerRing} pointerEvents="none" />
-          <View style={styles.youPin} pointerEvents="none">
-            <View style={styles.youHalo} />
-            <View style={styles.youDot} />
-            <Text style={styles.youLabel}>You · 0 km</Text>
+      {/* 60fps Animated Native Tile + Radar + Pin Stage (used immediately while WebView boots or if fallback active) */}
+      <Animated.View
+        pointerEvents={!showInteractiveWebView || !webMapReady ? 'box-none' : 'none'}
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            transform: [
+              { translateX: dragAnim.x },
+              { translateY: dragAnim.y },
+              { scale: pinchScaleAnim },
+            ],
+          },
+        ]}
+      >
+        {/* Crisp 7x7 @2x Retina Google Maps Layer underneath */}
+        {useMapbox ? (
+          <Image
+            key={staticMapUrl}
+            source={{ uri: staticMapUrl }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="cover"
+            fadeDuration={0}
+            onError={() => setMapboxFailed(true)}
+          />
+        ) : (
+          <View
+            style={{
+              position: 'absolute',
+              left: gridLeft,
+              top: gridTop,
+              width: tilePx * 7,
+              height: tilePx * 7,
+            }}
+            pointerEvents="none"
+          >
+            {tiles.map((t) => (
+              <Image
+                key={t.key}
+                source={{ uri: t.url }}
+                style={{
+                  position: 'absolute',
+                  left: t.col * tilePx,
+                  top: t.row * tilePx,
+                  width: tilePx + 0.5,
+                  height: tilePx + 0.5,
+                }}
+                resizeMode="cover"
+                fadeDuration={0}
+              />
+            ))}
           </View>
+        )}
+
+        {/* Native Fallback Radar Halo + Blue Dot + Peer Pins */}
+        {(!showInteractiveWebView || !webMapReady) && (
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.nativeOverlayCenter,
+              { top: youScreenY, left: youScreenX },
+            ]}
+          >
+            <View style={styles.outerRing} pointerEvents="none" />
+            <View style={styles.innerRing} pointerEvents="none" />
+            <View style={styles.youPin} pointerEvents="none">
+              <View style={styles.youHalo} />
+              <View style={styles.youDot} />
+              <Text style={styles.youLabel}>You · 0 km</Text>
+            </View>
+          </View>
+        )}
+
+        {(!showInteractiveWebView || !webMapReady) &&
+          peers.map((p) => {
+            const peerLat = p.approximateLocation?.[1] ?? centerLat;
+            const peerLng = p.approximateLocation?.[0] ?? centerLng;
+            const pt = latLngToTileFloat(peerLat, peerLng, effectiveZoom);
+            const dxPx = (pt.x - viewTileX) * tilePx;
+            const dyPx = (pt.y - viewTileY) * tilePx;
+            const leftPx = stageSize.width / 2 + dxPx - 40;
+            const topPx = visualCenterY + dyPx - 14;
+            const isSelected = selectedRequestId === p.requestId;
+            const hasCash = p.direction === 'CASH_TO_UPI';
+
+            return (
+              <Pressable
+                key={p.requestId}
+                onPress={() => onSelectPeer?.(p)}
+                style={[
+                  styles.peerPin,
+                  {
+                    left: leftPx,
+                    top: topPx,
+                    backgroundColor: hasCash ? '#059669' : Colors.primary,
+                    transform: [{ scale: isSelected ? 1.12 : 1 }],
+                  },
+                ]}
+              >
+                <Text style={styles.peerPinText}>
+                  ₹{Math.round(p.amount)} · {formatDistanceCompact(p.distanceKm)}
+                </Text>
+              </Pressable>
+            );
+          })}
+      </Animated.View>
+
+      {/* Interactive Pan/Zoom HD Google Maps WebView (pointerEvents='none' until ready so it NEVER blocks touches) */}
+      {showInteractiveWebView && (
+        <View
+          pointerEvents={webMapReady ? 'auto' : 'none'}
+          style={[StyleSheet.absoluteFill, { opacity: webMapReady ? 1 : 0 }]}
+        >
+          <MapWebView
+            ref={webViewRef}
+            source={{ html: INTERACTIVE_MAP_HTML }}
+            style={[StyleSheet.absoluteFill, { backgroundColor: '#EEF2F6' }]}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            mixedContentMode="always"
+            allowsFullscreenVideo={false}
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            showsVerticalScrollIndicator={false}
+            bounces={false}
+            overScrollMode="never"
+            androidLayerType="hardware"
+            onMessage={handleWebMessage}
+            onError={() => setWebMapFailed(true)}
+          />
         </View>
       )}
-
-      {(!showInteractiveWebView || !webMapReady) &&
-        peers.map((p) => {
-          const peerLat = p.approximateLocation?.[1] ?? centerLat;
-          const peerLng = p.approximateLocation?.[0] ?? centerLng;
-          const pt = latLngToTileFloat(peerLat, peerLng, effectiveZoom);
-          const dxPx = (pt.x - viewTileX) * tilePx;
-          const dyPx = (pt.y - viewTileY) * tilePx;
-          const leftPx = stageSize.width / 2 + dxPx - 40;
-          const topPx = visualCenterY + dyPx - 14;
-          const isSelected = selectedRequestId === p.requestId;
-          const hasCash = p.direction === 'CASH_TO_UPI';
-
-          return (
-            <Pressable
-              key={p.requestId}
-              onPress={() => onSelectPeer?.(p)}
-              style={[
-                styles.peerPin,
-                {
-                  left: leftPx,
-                  top: topPx,
-                  backgroundColor: hasCash ? '#059669' : Colors.primary,
-                  transform: [{ scale: isSelected ? 1.12 : 1 }],
-                },
-              ]}
-            >
-              <Text style={styles.peerPinText}>
-                ₹{Math.round(p.amount)} · {formatDistanceCompact(p.distanceKm)}
-              </Text>
-            </Pressable>
-          );
-        })}
 
       {/* Blinkit-style Circular Sweeping Radar Scanner Badge / Paused Offline Badge at Top-Center */}
       {offlinePaused ? (
@@ -1004,6 +1057,9 @@ export function NativeMapCanvas({
               setNativePan({ x: 0, y: 0 });
               nativePanBaseRef.current = { x: 0, y: 0 };
               nativePanCurrRef.current = { x: 0, y: 0 };
+              dragOffsetRef.current = { x: 0, y: 0 };
+              dragAnim.setValue({ x: 0, y: 0 });
+              pinchScaleAnim.setValue(1);
               if (interactive && webMapReady && webViewRef.current) {
                 webViewRef.current.injectJavaScript?.(
                   `window.recenterFlipZoMap && window.recenterFlipZoMap(${Number(centerLat.toFixed(5))}, ${Number(centerLng.toFixed(5))}, ${getZoomForRadius(radiusKm)}, ${bottomPadPx}); true;`
