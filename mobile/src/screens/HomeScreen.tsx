@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
+  Easing,
   Image,
   PanResponder,
   Pressable,
@@ -114,10 +115,10 @@ export function HomeScreen({
     (open: boolean) => {
       drawerExpandedRef.current = open;
       setDrawerExpanded(open);
-      Animated.spring(translateY, {
+      Animated.timing(translateY, {
         toValue: open ? 0 : collapsedOffset,
-        friction: 8,
-        tension: 70,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
     },
@@ -712,12 +713,20 @@ export function HomeScreen({
           )}
         </View>
 
+        {/* Tap-outside backdrop when Studio drawer is open so tapping anywhere outside immediately shows the full Map */}
+        {drawerExpanded ? (
+          <Pressable
+            onPress={() => setDrawerOpen(false)}
+            style={styles.drawerBackdrop}
+          />
+        ) : null}
+
         {/* Draggable / Tappable Pull-Up Bottom Sheet ("^" Up / "v" Down Arrow!) */}
         <Animated.View
           style={[
             styles.drawerContainer,
             {
-              height: drawerMaxHeight,
+              height: drawerMaxHeight + 48,
               transform: [{ translateY }],
             },
           ]}
@@ -1374,11 +1383,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   youHereLabel: { fontSize: 10, fontWeight: '800', color: '#2563EB' },
+  drawerBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.22)',
+    zIndex: 10,
+  },
   drawerContainer: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
+    bottom: -48,
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
@@ -1388,6 +1406,7 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     borderTopWidth: 1,
     borderColor: '#EDE9FE',
+    zIndex: 20,
   },
   drawerHandleArea: {
     height: DRAWER_PEEK_HEIGHT,
@@ -1404,7 +1423,7 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   drawerPeekLabel: { fontSize: 11, fontWeight: '800', color: '#475569' },
-  drawerScroll: { padding: 14, gap: 12, paddingBottom: 42 },
+  drawerScroll: { padding: 14, gap: 12, paddingBottom: 92 },
   studioCard: {
     backgroundColor: '#5B21B6',
     borderRadius: 22,
