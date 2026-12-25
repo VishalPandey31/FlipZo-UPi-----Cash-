@@ -39,6 +39,7 @@ interface AuthContextValue {
     password: string;
   }) => Promise<OwnUser>;
   refreshUser: () => Promise<OwnUser | null>;
+  patchUserLocally: (patch: Partial<OwnUser>) => void;
   logout: () => Promise<void>;
 }
 
@@ -191,6 +192,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user?.verificationStatus?.identityVerified
   );
 
+  const patchUserLocally = useCallback((patch: Partial<OwnUser>) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      void saveCachedUser(next);
+      return next;
+    });
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -208,9 +218,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loginWithPassword,
       signupWithPassword,
       refreshUser,
+      patchUserLocally,
       logout,
     }),
-    [user, isLoading, strictKycGate, isKycComplete, kycPromptVisible, refreshUser]
+    [user, isLoading, strictKycGate, isKycComplete, kycPromptVisible, refreshUser, patchUserLocally]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

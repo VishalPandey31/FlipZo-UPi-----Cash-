@@ -44,7 +44,7 @@ export function HomeScreen({
 }) {
   const isFocused = useIsFocused();
   const { height: screenHeight } = useWindowDimensions();
-  const { user, refreshUser } = useAuth();
+  const { user, patchUserLocally } = useAuth();
   const { coords, areaLabel: liveAreaLabel, locating, gpsError, refreshCurrentGps, setManualLocation } =
     useLiveLocation();
   const { socket, connected } = useSocket();
@@ -68,6 +68,8 @@ export function HomeScreen({
   const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
   const manualLabelEditedRef = useRef(false);
   const lastDashboardSyncRef = useRef(0);
+  const togglingAvailabilityRef = useRef(false);
+  const toggleAnim = useRef(new Animated.Value(user?.isAvailable ? 1 : 0)).current;
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
@@ -295,26 +297,45 @@ export function HomeScreen({
   }, [isFocused, loadDashboardAndBroadcasts]);
 
   const toggleAvailability = async () => {
-    const nextVal = !user?.isAvailable;
+    if (togglingAvailabilityRef.current) return;
+    const prevVal = Boolean(user?.isAvailable);
+    const nextVal = !prevVal;
+    togglingAvailabilityRef.current = true;
+
+    // 0ms optimistic flip + smooth spring animation & haptic feedback
+    patchUserLocally({ isAvailable: nextVal });
+    setErr('');
+    void Haptics.impactAsync(
+      nextVal ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium
+    ).catch(() => undefined);
+
+    if (nextVal) {
+      setMsg('⚡ You are ONLINE! Searching start karne ke liye amount chuno ya 1-Tap dabao!');
+    } else {
+      setActiveRequest(null);
+      setBroadcasts([]);
+      setOnlinePeers([]);
+      notifyMatchFoundState(false);
+      setMatchFound(false);
+      setDrawerOpen(false);
+      setMsg('🌙 Offline Mode ON · Searching & live radar paused.');
+    }
+
     try {
-      await api.patch('/profile', { isAvailable: nextVal });
-      await refreshUser();
+      const res = await api.patch('/profile', { isAvailable: nextVal }, { timeout: 10000 });
+      const serverUser = res.data?.data?.user as { isAvailable?: boolean } | undefined;
+      if (serverUser && typeof serverUser.isAvailable === 'boolean') {
+        patchUserLocally({ isAvailable: serverUser.isAvailable });
+      }
       if (nextVal) {
-        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        await loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, undefined, true);
-        setMsg('⚡ You are ONLINE! Searching start karne ke liye amount chuno ya 1-Tap dabao!');
-      } else {
-        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        setActiveRequest(null);
-        setBroadcasts([]);
-        setOnlinePeers([]);
-        notifyMatchFoundState(false);
-        setMatchFound(false);
-        setDrawerOpen(false);
-        setMsg('🌙 Offline Mode ON · Searching & live radar paused.');
+        void loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, undefined, true);
       }
     } catch (e) {
+      // Rollback cleanly if server update failed
+      patchUserLocally({ isAvailable: prevVal });
       setErr(getApiErrorMessage(e));
+    } finally {
+      togglingAvailabilityRef.current = false;
     }
   };
 
@@ -459,17 +480,47 @@ export function HomeScreen({
   const isOnline = Boolean(user?.isAvailable);
   const totalNearby = broadcasts.length + onlinePeers.length;
 
+  useEffect(() => {
+    Animated.spring(toggleAnim, {
+      toValue: isOnline ? 1 : 0,
+      speed: 24,
+      bounciness: 5,
+      useNativeDriver: false,
+    }).start();
+  }, [isOnline, toggleAnim]);
+
+  const toggleBgColor = toggleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['#475569', '#10B981'],
+  });
+  const knobTranslateX = toggleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 62],
+  });
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       {/* Blinkit-Style Clean Top Bar */}
       <View style={styles.topHeader}>
-        <Pressable
-          onPress={() => void toggleAvailability()}
-          style={[styles.onlinePillBtn, !isOnline && styles.offlinePillBtn]}
-        >
-          <View style={[styles.liveStatusDot, !isOnline && styles.offlineStatusDot]} />
-          <Text style={styles.onlinePillText}>{isOnline ? 'Online' : 'Offline'}</Text>
-          <View style={styles.onlineKnob} />
+        <Pressable onPress={() => void toggleAvailability()} hitSlop={8}>
+          <Animated.View style={[styles.onlineSwitchTrack, { backgroundColor: toggleBgColor }]}>
+            <Animated.View
+              style={[
+                styles.onlineSwitchKnob,
+                { transform: [{ translateX: knobTranslateX }] },
+              ]}
+            >
+              <View
+                style={[
+                  styles.knobInnerDot,
+                  { backgroundColor: isOnline ? '#10B981' : '#94A3B8' },
+                ]}
+              />
+            </Animated.View>
+            <View style={[styles.switchLabelWrap, isOnline ? { paddingLeft: 10, paddingRight: 30 } : { paddingLeft: 32, paddingRight: 10 }]}>
+              <Text style={styles.onlinePillText}>{isOnline ? 'Online' : 'Offline'}</Text>
+            </View>
+          </Animated.View>
         </Pressable>
 
         <View style={styles.headerRight}>
@@ -1060,38 +1111,40 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
-  onlinePillBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#10B981',
-    paddingLeft: 10,
-    paddingRight: 4,
-    paddingVertical: 4,
+  onlineSwitchTrack: {
+    width: 96,
+    height: 34,
     borderRadius: 99,
+    justifyContent: 'center',
+    position: 'relative',
+    padding: 3,
+    elevation: 2,
   },
-  offlinePillBtn: {
-    backgroundColor: '#475569',
+  onlineSwitchKnob: {
+    position: 'absolute',
+    left: 3,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 3,
   },
-  liveStatusDot: {
+  knobInnerDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#DCFCE7',
   },
-  offlineStatusDot: {
-    backgroundColor: '#FDE68A',
+  switchLabelWrap: {
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   onlinePillText: {
     color: '#FFFFFF',
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '900',
-  },
-  onlineKnob: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
   },
   headerRight: {
     flexDirection: 'row',
