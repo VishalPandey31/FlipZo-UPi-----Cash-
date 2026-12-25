@@ -24,6 +24,11 @@ export function emitToMatchRoom(matchId: string, event: string, payload: unknown
   ioInstance.to(`match:${matchId}`).emit(event, payload);
 }
 
+export function emitGlobal(event: string, payload: unknown): void {
+  if (!ioInstance) return;
+  ioInstance.emit(event, payload);
+}
+
 export function initSocketServer(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: {

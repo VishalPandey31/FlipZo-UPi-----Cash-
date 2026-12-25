@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { notifyMatchFoundState } from '../components/LiveMatchPopupModal';
+import { notifyMatchFoundState, triggerDispatchPopup } from '../components/LiveMatchPopupModal';
 import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { SelectedPeerSheet } from '../components/SelectedPeerSheet';
@@ -165,8 +165,17 @@ export function LiveMapScreen({
   useEffect(() => {
     if (!socket || !myCoords || !isFocused) return;
     const onPeerMoved = () => void fetchRadar(myCoords.lat, myCoords.lng);
+    const onBroadcastClosed = (d: { requestId?: string }) => {
+      if (d?.requestId) {
+        setPeers((prev) => prev.filter((p) => p.requestId !== d.requestId));
+        setSelected((prev) => (prev?.requestId === d.requestId ? null : prev));
+      }
+      void fetchRadar(myCoords.lat, myCoords.lng);
+    };
     socket.on('peer:location_updated', onPeerMoved);
     socket.on('rapido:broadcast_request', onPeerMoved);
+    socket.on('broadcast:offer_received', onPeerMoved);
+    socket.on('broadcast:closed', onBroadcastClosed);
     socket.on('nearby:compatible_request', onPeerMoved);
     socket.on('match:accepted', onPeerMoved);
     socket.on('request:expired', onPeerMoved);
@@ -177,6 +186,8 @@ export function LiveMapScreen({
       clearInterval(heartbeat);
       socket.off('peer:location_updated', onPeerMoved);
       socket.off('rapido:broadcast_request', onPeerMoved);
+      socket.off('broadcast:offer_received', onPeerMoved);
+      socket.off('broadcast:closed', onBroadcastClosed);
       socket.off('nearby:compatible_request', onPeerMoved);
       socket.off('match:accepted', onPeerMoved);
       socket.off('request:expired', onPeerMoved);
@@ -239,19 +250,35 @@ export function LiveMapScreen({
     }, 320);
   };
 
-  const handleAccept = async (reqId: string, openChat = false) => {
+  const handleAccept = async (reqId: string, _openChat = false) => {
     setErr('');
     setBusyAction(true);
     try {
-      const res = await api.post(`/requests/${reqId}/accept-broadcast`, {
+      const target = selected;
+      const res = await api.post(`/requests/${reqId}/respond-broadcast`, {
         ...(myCoords ? { latitude: myCoords.lat, longitude: myCoords.lng } : {}),
         areaLabel: areaName,
       });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      navigation.navigate('MatchRoom', {
-        matchId: res.data.data.match.id,
-        initialTab: openChat ? 'chat' : 'details',
-      });
+      const matchData = res.data.data.match as {
+        id: string;
+        distanceKm?: number;
+        etaMinutes?: number;
+      };
+      setSelected(null);
+      if (target) {
+        triggerDispatchPopup({
+          kind: 'OFFER_WAITING',
+          matchId: matchData.id,
+          requestId: reqId,
+          peer: target.requester,
+          direction: target.direction,
+          amount: target.amount,
+          distanceKm: matchData.distanceKm ?? target.distanceKm,
+          etaMinutes: matchData.etaMinutes ?? target.etaMinutes,
+          areaLabel: target.areaLabel,
+        });
+      }
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {

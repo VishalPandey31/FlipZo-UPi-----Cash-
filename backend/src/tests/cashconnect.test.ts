@@ -2213,4 +2213,75 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(loginRes.body.data.user.name).toBe('Kiran Verma');
     expect(loginRes.body.data.refreshToken).toBeTruthy();
   });
+
+  it('21. Multi-Responder Broadcast Offer Queue: Requester reviews multiple responders and picks 1 winner while locking out others', async () => {
+    const requester = await signupUser({ name: 'Requester One', email: 'req21@test.local', phone: '+919390000001' });
+    const p1 = await signupUser({ name: 'Peer One', email: 'peer21a@test.local', phone: '+919390000002' });
+    const p2 = await signupUser({ name: 'Peer Two', email: 'peer21b@test.local', phone: '+919390000003' });
+    const p3 = await signupUser({ name: 'Peer Three', email: 'peer21c@test.local', phone: '+919390000004' });
+    const p4 = await signupUser({ name: 'Late Peer', email: 'peer21d@test.local', phone: '+919390000005' });
+
+    const reqRes = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${requester.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 1000,
+        latitude: 19.418,
+        longitude: 72.818,
+        areaLabel: 'Nalasopara',
+        searchRadiusKm: 15,
+      });
+    expect(reqRes.status).toBe(201);
+    const reqId = reqRes.body.data.request.id as string;
+
+    // 3 peers respond simultaneously without locking each other out before requester picks
+    const [r1, r2, r3] = await Promise.all([
+      request(app)
+        .post(`/api/requests/${reqId}/respond-broadcast`)
+        .set('Authorization', `Bearer ${p1.token}`)
+        .send({ latitude: 19.420, longitude: 72.820, areaLabel: 'Vasai' }),
+      request(app)
+        .post(`/api/requests/${reqId}/respond-broadcast`)
+        .set('Authorization', `Bearer ${p2.token}`)
+        .send({ latitude: 19.425, longitude: 72.825, areaLabel: 'Virar' }),
+      request(app)
+        .post(`/api/requests/${reqId}/respond-broadcast`)
+        .set('Authorization', `Bearer ${p3.token}`)
+        .send({ latitude: 19.430, longitude: 72.830, areaLabel: 'Naigaon' }),
+    ]);
+
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(200);
+    expect(r1.body.data.status).toBe('PENDING_OFFER');
+    expect(r2.body.data.match.status).toBe('PENDING');
+
+    // Requester sees all 3 ready responders inside active incomingOffers
+    const activeRes = await request(app)
+      .get('/api/requests/active')
+      .set('Authorization', `Bearer ${requester.token}`);
+    expect(activeRes.status).toBe(200);
+    expect(activeRes.body.data.incomingOffers.length).toBe(3);
+
+    // Requester picks Peer Two
+    const pickedMatchId = r2.body.data.match.id as string;
+    const acceptRes = await request(app)
+      .post(`/api/matches/${pickedMatchId}/accept`)
+      .set('Authorization', `Bearer ${requester.token}`);
+    expect(acceptRes.status).toBe(200);
+    expect(acceptRes.body.data.match.status).toBe('ACCEPTED');
+
+    // Losing offers cannot be accepted and late peer cannot respond anymore
+    const lateRes = await request(app)
+      .post(`/api/requests/${reqId}/respond-broadcast`)
+      .set('Authorization', `Bearer ${p4.token}`)
+      .send({ latitude: 19.419, longitude: 72.819 });
+    expect(lateRes.status).toBe(409);
+
+    const closedBroadcasts = await request(app)
+      .get('/api/requests/nearby-broadcasts?lat=19.418&lng=72.818&radiusKm=15')
+      .set('Authorization', `Bearer ${p4.token}`);
+    expect(closedBroadcasts.body.data.broadcasts.length).toBe(0);
+  });
 });

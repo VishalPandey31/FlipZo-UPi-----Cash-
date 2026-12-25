@@ -89,6 +89,19 @@ export interface RapidoBroadcastItem {
   expiresAt: string;
 }
 
+export interface BroadcastOfferItem {
+  matchId: string;
+  requestId: string;
+  peer: PublicUser;
+  direction: ExchangeDirection;
+  amount: number;
+  distanceKm: number;
+  etaMinutes: number;
+  matchScore: number;
+  areaLabel: string;
+  createdAt?: string;
+}
+
 export type ParticipantExchangeRole =
   | 'CASH_GIVER_UPI_RECEIVER'
   | 'UPI_SENDER_CASH_RECEIVER';

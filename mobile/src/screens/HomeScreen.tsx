@@ -18,6 +18,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   notifyMatchFoundState,
+  openOfferPickerPopup,
+  subscribeIncomingOffersCount,
   subscribeMatchFound,
   triggerDispatchPopup,
 } from '../components/LiveMatchPopupModal';
@@ -77,6 +79,7 @@ export function HomeScreen({
     createdAt?: string;
   } | null>(null);
   const [matchFound, setMatchFound] = useState(false);
+  const [readyOffersCount, setReadyOffersCount] = useState(0);
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [homeMapMode, setHomeMapMode] = useState<NativeMapMode>('google');
   const [busy, setBusy] = useState(false);
@@ -191,8 +194,12 @@ export function HomeScreen({
   );
 
   useEffect(() => {
-    const unsub = subscribeMatchFound(setMatchFound);
-    return unsub;
+    const unsubFound = subscribeMatchFound(setMatchFound);
+    const unsubOffers = subscribeIncomingOffersCount(setReadyOffersCount);
+    return () => {
+      unsubFound();
+      unsubOffers();
+    };
   }, []);
 
   useEffect(() => {
@@ -223,7 +230,15 @@ export function HomeScreen({
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
       void loadDashboardAndBroadcasts();
     };
+    const onBroadcastClosed = (d: { requestId?: string }) => {
+      if (d?.requestId) {
+        setBroadcasts((prev) => prev.filter((b) => b.requestId !== d.requestId));
+      }
+      void loadDashboardAndBroadcasts();
+    };
     socket.on('rapido:broadcast_request', onAlert);
+    socket.on('broadcast:offer_received', onAlert);
+    socket.on('broadcast:closed', onBroadcastClosed);
     socket.on('nearby:compatible_request', onAlert);
     socket.on('peer:location_updated', onAlert);
     socket.on('match:invitation', onAlert);
@@ -233,6 +248,8 @@ export function HomeScreen({
     socket.on('request:expired', onAlert);
     return () => {
       socket.off('rapido:broadcast_request', onAlert);
+      socket.off('broadcast:offer_received', onAlert);
+      socket.off('broadcast:closed', onBroadcastClosed);
       socket.off('nearby:compatible_request', onAlert);
       socket.off('peer:location_updated', onAlert);
       socket.off('match:invitation', onAlert);
@@ -589,8 +606,10 @@ export function HomeScreen({
               areaLabel={activeRequest.areaLabel || areaLabel}
               radiusKm={activeRequest.searchRadiusKm || radiusKm}
               createdAt={activeRequest.createdAt}
-              matchFound={matchFound}
+              matchFound={matchFound || readyOffersCount > 0}
               nearbyCount={nearbyCount}
+              readyOffersCount={readyOffersCount}
+              onOpenOfferPicker={openOfferPickerPopup}
               onFindCandidates={() =>
                 navigation.navigate('LiveMap', {
                   focusActiveSearch: true,

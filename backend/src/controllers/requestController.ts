@@ -3,13 +3,16 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { ExchangeRequest } from '../models/ExchangeRequest.js';
+import { Match } from '../models/Match.js';
 import { IUser, User } from '../models/User.js';
 import {
   acceptBroadcastRequest,
+  cleanupBroadcastOffersAndNotify,
   expireStaleRequestsAndMatches,
   findCompatibleMatchesForRequest,
   findNearbyOnlinePeersForRequest,
   notifyNearbyCompatibleUsers,
+  respondToBroadcastRequest,
 } from '../services/matchingService.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { assertUserCanTransact } from '../services/fraudGuard.js';
@@ -256,12 +259,40 @@ export async function getActiveRequestAndMatches(req: Request, res: Response): P
   }).sort({ createdAt: -1 });
 
   if (!activeRequest) {
-    res.json({ success: true, data: { request: null, candidates: [], nearbyPeers: [] } });
+    res.json({
+      success: true,
+      data: { request: null, candidates: [], nearbyPeers: [], incomingOffers: [] },
+    });
     return;
   }
 
   const t0 = Date.now();
-  const candidates = await findCompatibleMatchesForRequest(activeRequest, req.user!);
+  const [candidates, pendingOfferDocs] = await Promise.all([
+    findCompatibleMatchesForRequest(activeRequest, req.user!),
+    Match.find({
+      receiverRequestId: activeRequest._id,
+      receiverId: req.user!._id,
+      status: 'PENDING',
+      expiresAt: { $gt: new Date() },
+    })
+      .sort({ matchScore: -1, createdAt: 1 })
+      .populate('requesterId'),
+  ]);
+  const incomingOffers = pendingOfferDocs.map((m) => {
+    const peerUser = m.requesterId as unknown as IUser;
+    return {
+      matchId: m._id.toString(),
+      requestId: activeRequest._id.toString(),
+      peer: peerUser.toPublicProfile(),
+      direction: m.direction,
+      amount: m.agreedAmount,
+      distanceKm: m.distanceKm,
+      etaMinutes: estimateMeetupEtaMinutes(m.distanceKm),
+      matchScore: m.matchScore,
+      areaLabel: peerUser.currentAreaLabel || peerUser.preferredMeetupArea || 'Nearby zone',
+      createdAt: m.createdAt,
+    };
+  });
   const nearbyPeers = await findNearbyOnlinePeersForRequest(
     activeRequest,
     req.user!,
@@ -300,6 +331,7 @@ export async function getActiveRequestAndMatches(req: Request, res: Response): P
       },
       candidates,
       nearbyPeers,
+      incomingOffers,
       dispatchTelemetry: activeDispatchTelemetry,
     },
   });
@@ -351,22 +383,34 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
   const viewerRadiusKm = queryRadiusKm ?? activeUserReq?.searchRadiusKm ?? 25;
   const broadcastScanMaxKm = Math.max(viewerRadiusKm, MAX_SUPPORTED_RADIUS_KM);
 
-  const nearbyRequests = await ExchangeRequest.aggregate([
-    {
-      $geoNear: {
-        near: { type: 'Point', coordinates: centerCoords },
-        distanceField: 'distanceMeters',
-        maxDistance: broadcastScanMaxKm * 1000,
-        spherical: true,
-        query: {
-          status: 'SEARCHING',
-          expiresAt: { $gt: now },
-          userId: { $nin: [user._id, ...blockedIds] },
+  const [nearbyRequests, myPendingOffers] = await Promise.all([
+    ExchangeRequest.aggregate([
+      {
+        $geoNear: {
+          near: { type: 'Point', coordinates: centerCoords },
+          distanceField: 'distanceMeters',
+          maxDistance: broadcastScanMaxKm * 1000,
+          spherical: true,
+          query: {
+            status: 'SEARCHING',
+            expiresAt: { $gt: now },
+            userId: { $nin: [user._id, ...blockedIds] },
+            note: { $not: /^BROADCAST_OFFER:/ },
+          },
         },
       },
-    },
-    { $limit: 30 },
+      { $limit: 30 },
+    ]),
+    Match.find({
+      requesterId: user._id,
+      status: 'PENDING',
+      expiresAt: { $gt: now },
+    }).select('receiverRequestId'),
   ]);
+
+  const alreadyRespondedReqIds = new Set(
+    myPendingOffers.map((m) => m.receiverRequestId.toString())
+  );
 
   const populated = await ExchangeRequest.populate(nearbyRequests, { path: 'userId' });
   const broadcasts = populated
@@ -379,6 +423,7 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
       return (
         owner &&
         owner.accountStatus === 'ACTIVE' &&
+        !alreadyRespondedReqIds.has(r._id.toString()) &&
         !(owner.blockedUsers || []).some((b) => b.toString() === user._id.toString()) &&
         distKm <= allowedRadiusKm
       );
@@ -463,6 +508,36 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
     });
 
   res.json({ success: true, data: { broadcasts, onlinePeers } });
+}
+
+export async function respondBroadcast(req: Request, res: Response): Promise<void> {
+  const requestId = String(req.params.requestId);
+  if (!Types.ObjectId.isValid(requestId)) {
+    throw new AppError('Invalid request ID.', 400, 'INVALID_ID');
+  }
+  const body = req.body as z.infer<typeof acceptBroadcastSchema>;
+  const result = await respondToBroadcastRequest({
+    acceptor: req.user!,
+    requestId,
+    latitude: body.latitude,
+    longitude: body.longitude,
+    areaLabel: body.areaLabel,
+  });
+
+  res.json({
+    success: true,
+    data: {
+      status: 'PENDING_OFFER',
+      alreadySent: result.alreadySent,
+      match: {
+        id: result.match._id.toString(),
+        status: result.match.status,
+        agreedAmount: result.match.agreedAmount,
+        distanceKm: result.distanceKm,
+        etaMinutes: result.etaMinutes,
+      },
+    },
+  });
 }
 
 export async function acceptBroadcast(req: Request, res: Response): Promise<void> {
@@ -570,7 +645,6 @@ export async function updateRequestLocation(req: Request, res: Response): Promis
 
   const candidates = await findCompatibleMatchesForRequest(request, req.user!);
   void notifyNearbyCompatibleUsers(request, req.user!).catch(() => undefined);
-  void notifyNearbyCompatibleUsers(request, req.user!).catch(() => undefined);
   void broadcastLiveUserLocation({
     userId: req.user!._id.toString(),
     latitude,
@@ -611,6 +685,11 @@ export async function cancelExchangeRequest(req: Request, res: Response): Promis
   if (!request) {
     throw new AppError('Active request not found.', 404, 'REQUEST_NOT_FOUND');
   }
+
+  await cleanupBroadcastOffersAndNotify({
+    requestId: request._id.toString(),
+    reason: 'The requester cancelled their swap request.',
+  });
 
   res.json({
     success: true,

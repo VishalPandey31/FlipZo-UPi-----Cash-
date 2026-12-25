@@ -10,6 +10,7 @@ import {
   getMyRequests,
   getNearbyBroadcasts,
   rejectBroadcast,
+  respondBroadcast,
   updateRadiusSchema,
   updateRequestLocation,
   updateRequestLocationSchema,
@@ -31,6 +32,11 @@ router.post(
 router.get('/', asyncHandler(getMyRequests));
 router.get('/active', asyncHandler(getActiveRequestAndMatches));
 router.get('/nearby-broadcasts', asyncHandler(getNearbyBroadcasts));
+router.post(
+  '/:requestId/respond-broadcast',
+  validateBody(acceptBroadcastSchema),
+  asyncHandler(respondBroadcast)
+);
 router.post(
   '/:requestId/accept-broadcast',
   validateBody(acceptBroadcastSchema),

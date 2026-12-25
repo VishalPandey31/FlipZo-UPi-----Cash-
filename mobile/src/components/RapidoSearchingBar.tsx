@@ -11,6 +11,8 @@ export function RapidoSearchingBar({
   createdAt,
   matchFound,
   nearbyCount,
+  readyOffersCount = 0,
+  onOpenOfferPicker,
   onFindCandidates,
   onExpandRadius,
   onCancel,
@@ -22,6 +24,8 @@ export function RapidoSearchingBar({
   createdAt?: string | Date;
   matchFound?: boolean;
   nearbyCount?: number;
+  readyOffersCount?: number;
+  onOpenOfferPicker?: () => void;
   onFindCandidates?: () => void;
   onExpandRadius?: (nextKm: number) => void;
   onCancel: () => void;
@@ -79,15 +83,18 @@ export function RapidoSearchingBar({
     return () => loop.stop();
   }, [matchFound, pulseAnim]);
 
-  const stageText = matchFound
-    ? 'Match Found! Tap popup to Accept & Confirm'
-    : elapsed < 4
-      ? `Locking GPS zone (${areaLabel || 'Nearby'})...`
-      : elapsed < 9
-        ? `Pinging verified peers within ${radiusKm || 5} km...`
-        : nearbyCount && nearbyCount > 0
-          ? `${nearbyCount} peer(s) found! Waiting for mutual accept...`
-          : `Scanning live radar (${radiusKm || 5} km)...`;
+  const stageText =
+    readyOffersCount > 0
+      ? `${readyOffersCount} verified peer${readyOffersCount > 1 ? 's' : ''} accepted! Tap below to pick 1 winner`
+      : matchFound
+        ? 'Match Found! Tap popup to Accept & Confirm'
+        : elapsed < 4
+          ? `Locking GPS zone (${areaLabel || 'Nearby'})...`
+          : elapsed < 9
+            ? `Pinging verified peers within ${radiusKm || 5} km...`
+            : nearbyCount && nearbyCount > 0
+              ? `${nearbyCount} peer(s) found! Waiting for mutual accept...`
+              : `Scanning live radar (${radiusKm || 5} km)...`;
 
   const barWidth = progressAnim.interpolate({
     inputRange: [0, 1],
@@ -135,6 +142,18 @@ export function RapidoSearchingBar({
       </View>
 
       <View style={styles.footerRow}>
+        {readyOffersCount > 0 && onOpenOfferPicker ? (
+          <Pressable
+            onPress={onOpenOfferPicker}
+            style={[styles.actionPill, { backgroundColor: '#10B981', borderColor: '#059669' }]}
+          >
+            <Ionicons name="people" size={13} color="#FFF" />
+            <Text style={[styles.actionText, { color: '#FFF' }]}>
+              Pick from {readyOffersCount} Ready →
+            </Text>
+          </Pressable>
+        ) : null}
+
         {onFindCandidates ? (
           <Pressable onPress={onFindCandidates} style={styles.actionPill}>
             <Ionicons name="flash" size={13} color={Colors.primaryDark} />

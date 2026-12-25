@@ -6,7 +6,7 @@ import { ExchangeDirection, ExchangeRequest, IExchangeRequest } from '../models/
 import { IMatch, Match } from '../models/Match.js';
 import { Message } from '../models/Message.js';
 import { IUser, PublicUserProfile, User } from '../models/User.js';
-import { emitToMatchRoom, emitToUser } from '../socket/index.js';
+import { emitGlobal, emitToMatchRoom, emitToUser } from '../socket/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
   approximateCoordinates,
@@ -841,6 +841,12 @@ export async function acceptBroadcastRequest(params: {
     ...acceptPayload,
     ...(requesterUser ? { counterparty: requesterUser.toPublicProfile() } : {}),
   });
+  emitGlobal('broadcast:closed', {
+    requestId: claimedRequesterReq._id.toString(),
+    winningMatchId: match._id.toString(),
+    winnerUserId: params.acceptor._id.toString(),
+    reason: 'Another nearby FlipZo peer just claimed this request!',
+  });
 
   await createAndDispatchNotification({
     userId: match.requesterId,
@@ -859,6 +865,266 @@ export async function acceptBroadcastRequest(params: {
   });
 
   return { match, exchangeRecord };
+}
+
+export async function cleanupBroadcastOffersAndNotify(params: {
+  requestId: string;
+  winningMatchId?: string;
+  winnerUserId?: string;
+  reason?: string;
+}): Promise<void> {
+  const { requestId, winningMatchId, winnerUserId, reason } = params;
+  const offerTag = `BROADCAST_OFFER:${requestId}`;
+
+  // Reject any remaining PENDING offers tied to this broadcast request
+  const losingMatches = await Match.find({
+    ...(winningMatchId ? { _id: { $ne: new Types.ObjectId(winningMatchId) } } : {}),
+    receiverRequestId: new Types.ObjectId(requestId),
+    status: 'PENDING',
+  }).select('_id requesterId requesterRequestId');
+
+  if (losingMatches.length > 0) {
+    await Match.updateMany(
+      { _id: { $in: losingMatches.map((m) => m._id) }, status: 'PENDING' },
+      { $set: { status: 'REJECTED' } }
+    );
+    for (const lm of losingMatches) {
+      emitToUser(lm.requesterId.toString(), 'broadcast:closed', {
+        requestId,
+        winningMatchId,
+        winnerUserId,
+        takenByOther: true,
+        reason: reason || 'Requester selected another nearby FlipZo peer!',
+      });
+    }
+  }
+
+  // Cancel any temporary auto-created SEARCHING offer placeholder requests tied to this broadcast
+  await ExchangeRequest.updateMany(
+    {
+      note: offerTag,
+      status: 'SEARCHING',
+    },
+    { $set: { status: 'CANCELLED' } }
+  );
+
+  emitGlobal('broadcast:closed', {
+    requestId,
+    winningMatchId,
+    winnerUserId,
+    takenByOther: Boolean(winningMatchId),
+    reason: reason || 'This nearby request has already been matched.',
+  });
+}
+
+/**
+ * inDrive / Rapido offer-picker responder flow:
+ * Multiple nearby online peers can respond "I'm Ready" on a broadcast request without locking out
+ * other candidates. Each creates a PENDING offer so the requester can review & pick 1 peer.
+ */
+export async function respondToBroadcastRequest(params: {
+  acceptor: IUser;
+  requestId: string;
+  latitude?: number;
+  longitude?: number;
+  areaLabel?: string;
+}) {
+  await expireStaleRequestsAndMatches();
+  const now = new Date();
+
+  const targetReq = await ExchangeRequest.findOne({
+    _id: params.requestId,
+    status: 'SEARCHING',
+    expiresAt: { $gt: now },
+  });
+
+  if (!targetReq) {
+    throw new AppError(
+      'This nearby request has already been matched, cancelled, or expired.',
+      409,
+      'REQUEST_ALREADY_MATCHED'
+    );
+  }
+
+  if (targetReq.userId.toString() === params.acceptor._id.toString()) {
+    throw new AppError('You cannot respond to your own request.', 400, 'SELF_MATCH_FORBIDDEN');
+  }
+
+  const requesterUser = await User.findById(targetReq.userId);
+  if (!requesterUser || requesterUser.accountStatus !== 'ACTIVE') {
+    throw new AppError('Requester account is unavailable.', 409, 'USER_UNAVAILABLE');
+  }
+
+  const isBlocked =
+    params.acceptor.blockedUsers.some((id) => id.toString() === requesterUser._id.toString()) ||
+    requesterUser.blockedUsers.some((id) => id.toString() === params.acceptor._id.toString());
+  if (isBlocked) {
+    throw new AppError('Cannot respond to this user.', 403, 'USER_BLOCKED');
+  }
+
+  await assertUsersCanMatch(
+    requesterUser,
+    params.acceptor,
+    targetReq.amount,
+    params.acceptor._id
+  );
+
+  // Return cleanly if this peer already sent a live PENDING offer for this broadcast
+  const existingOffer = await Match.findOne({
+    requesterId: params.acceptor._id,
+    receiverId: requesterUser._id,
+    receiverRequestId: targetReq._id,
+    status: 'PENDING',
+    expiresAt: { $gt: now },
+  });
+
+  const accCoords: [number, number] =
+    params.longitude !== undefined && params.latitude !== undefined
+      ? [params.longitude, params.latitude]
+      : params.acceptor.currentLocation?.coordinates || targetReq.location.coordinates;
+
+  if (params.latitude !== undefined && params.longitude !== undefined) {
+    params.acceptor.currentLocation = { type: 'Point', coordinates: accCoords };
+    params.acceptor.lastLocationAt = now;
+    if (params.areaLabel) params.acceptor.currentAreaLabel = params.areaLabel;
+    await params.acceptor.save();
+  }
+
+  const distanceKm = haversineDistanceKm(targetReq.location.coordinates, accCoords);
+  const etaMinutes = Math.max(2, Math.round(distanceKm * 12));
+
+  if (existingOffer) {
+    return {
+      match: existingOffer,
+      alreadySent: true,
+      distanceKm,
+      etaMinutes,
+    };
+  }
+
+  // Cancel any orphaned auto-created offer placeholder belonging to this responder if its target ended
+  const staleOfferReq = await ExchangeRequest.findOne({
+    userId: params.acceptor._id,
+    status: 'SEARCHING',
+    note: { $regex: /^BROADCAST_OFFER:/ },
+  });
+  if (staleOfferReq) {
+    const prevTargetId = staleOfferReq.note?.replace('BROADCAST_OFFER:', '') || '';
+    const stillActiveTarget =
+      Types.ObjectId.isValid(prevTargetId) &&
+      (await ExchangeRequest.exists({
+        _id: new Types.ObjectId(prevTargetId),
+        status: 'SEARCHING',
+        expiresAt: { $gt: now },
+      }));
+    const hasPendingOnPrev = await Match.exists({
+      requesterRequestId: staleOfferReq._id,
+      status: 'PENDING',
+      expiresAt: { $gt: now },
+    });
+    if (!stillActiveTarget || !hasPendingOnPrev) {
+      staleOfferReq.status = 'CANCELLED';
+      await staleOfferReq.save();
+    }
+  }
+
+  const oppositeDir = getOppositeDirection(targetReq.direction);
+  let acceptorReq = await ExchangeRequest.findOne({
+    userId: params.acceptor._id,
+    status: 'SEARCHING',
+    expiresAt: { $gt: now },
+  });
+
+  if (!acceptorReq) {
+    const newId = new Types.ObjectId();
+    acceptorReq = await ExchangeRequest.create({
+      _id: newId,
+      userId: params.acceptor._id,
+      direction: oppositeDir,
+      amount: targetReq.amount,
+      minimumMatchAmount: targetReq.amount,
+      maximumMatchAmount: targetReq.amount,
+      allowPartialMatch: false,
+      location: { type: 'Point', coordinates: accCoords },
+      approximateLocation: {
+        type: 'Point',
+        coordinates: approximateCoordinates(accCoords[0], accCoords[1], newId.toString()),
+      },
+      areaLabel:
+        params.areaLabel ||
+        params.acceptor.currentAreaLabel ||
+        params.acceptor.preferredMeetupArea ||
+        'Nearby area',
+      searchRadiusKm: targetReq.searchRadiusKm,
+      status: 'SEARCHING',
+      note: `BROADCAST_OFFER:${targetReq._id.toString()}`,
+      expiresAt: targetReq.expiresAt,
+    });
+  }
+
+  const score = computeMatchScore({
+    requesterAmount: targetReq.amount,
+    agreedAmount: targetReq.amount,
+    compatibilityType: 'EXACT',
+    distanceKm,
+    maxRadiusKm: targetReq.searchRadiusKm,
+    candidateUser: params.acceptor,
+  });
+
+  // Note: requesterId = acceptor (helper offering), receiverId = requesterUser (picks 1 winner!)
+  const match = await Match.create({
+    requesterId: params.acceptor._id,
+    receiverId: requesterUser._id,
+    requesterRequestId: acceptorReq._id,
+    receiverRequestId: targetReq._id,
+    requestIds: [acceptorReq._id, targetReq._id],
+    direction: targetReq.direction,
+    agreedAmount: targetReq.amount,
+    distanceKm,
+    matchScore: score.total,
+    scoreBreakdown: score.breakdown,
+    status: 'PENDING',
+    expiresAt: targetReq.expiresAt,
+  });
+
+  const offerPayload = {
+    matchId: match._id.toString(),
+    requestId: targetReq._id.toString(),
+    peer: params.acceptor.toPublicProfile(),
+    direction: targetReq.direction,
+    amount: targetReq.amount,
+    distanceKm,
+    etaMinutes,
+    matchScore: score.total,
+    areaLabel:
+      params.areaLabel ||
+      params.acceptor.currentAreaLabel ||
+      params.acceptor.preferredMeetupArea ||
+      'Nearby zone',
+    createdAt: match.createdAt,
+  };
+
+  emitToUser(requesterUser._id.toString(), 'broadcast:offer_received', offerPayload);
+  emitToUser(requesterUser._id.toString(), 'match:invitation', {
+    matchId: match._id.toString(),
+    requester: params.acceptor.toPublicProfile(),
+    direction: targetReq.direction,
+    agreedAmount: targetReq.amount,
+    distanceKm,
+    etaMinutes,
+    matchScore: score.total,
+    areaLabel: offerPayload.areaLabel,
+  });
+
+  await createAndDispatchNotification({
+    userId: requesterUser._id,
+    type: 'MATCH_REQUEST_RECEIVED',
+    title: `${params.acceptor.name} is ready for ₹${targetReq.amount.toLocaleString('en-IN')}!`,
+    body: `${params.acceptor.name} (${distanceKm.toFixed(1)} km away) accepted your request. Tap to pick your match!`,
+    data: { matchId: match._id.toString(), requestId: targetReq._id.toString() },
+  });
+
+  return { match, alreadySent: false, distanceKm, etaMinutes };
 }
 
 /**
@@ -1055,6 +1321,21 @@ export async function acceptMatchInvitation(params: {
     targetId: match._id.toString(),
     metadata: { agreedAmount: match.agreedAmount },
   });
+
+  await Promise.all([
+    cleanupBroadcastOffersAndNotify({
+      requestId: match.receiverRequestId.toString(),
+      winningMatchId: match._id.toString(),
+      winnerUserId: match.requesterId.toString(),
+      reason: 'Requester chose another nearby peer for this swap!',
+    }),
+    cleanupBroadcastOffersAndNotify({
+      requestId: match.requesterRequestId.toString(),
+      winningMatchId: match._id.toString(),
+      winnerUserId: match.receiverId.toString(),
+      reason: 'This peer just matched with someone else!',
+    }),
+  ]);
 
   return { match, exchangeRecord };
 }

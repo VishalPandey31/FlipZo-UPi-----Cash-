@@ -8,6 +8,7 @@ import {
   Image,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -17,8 +18,8 @@ import { resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatINR } from '../theme/colors';
-import { CandidateMatch, ExchangeDirection, PublicUser } from '../types';
+import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
+import { BroadcastOfferItem, CandidateMatch, ExchangeDirection, PublicUser } from '../types';
 
 export type DispatchPopupPayload =
   | {
@@ -31,6 +32,29 @@ export type DispatchPopupPayload =
       etaMinutes?: number;
       areaLabel?: string;
       note?: string;
+    }
+  | {
+      kind: 'OFFER_WAITING';
+      matchId: string;
+      requestId: string;
+      peer?: PublicUser;
+      direction: ExchangeDirection;
+      amount: number;
+      distanceKm: number;
+      etaMinutes?: number;
+      areaLabel?: string;
+    }
+  | {
+      kind: 'OFFER_PICKER';
+      requestId: string;
+      amount: number;
+      direction: ExchangeDirection;
+      offers: BroadcastOfferItem[];
+    }
+  | {
+      kind: 'BROADCAST_TAKEN';
+      requestId: string;
+      reason: string;
     }
   | {
       kind: 'COMPATIBLE_MATCH';
@@ -68,9 +92,13 @@ export type DispatchPopupPayload =
     };
 
 type MatchFoundListener = (found: boolean) => void;
+type OffersCountListener = (count: number) => void;
+
 const foundListeners = new Set<MatchFoundListener>();
+const offerCountListeners = new Set<OffersCountListener>();
 let popupOpener: ((p: DispatchPopupPayload) => void) | null = null;
 let popupDismissHook: (() => void) | null = null;
+let offerPickerOpener: (() => void) | null = null;
 
 export function dismissActiveDispatchPopup(): void {
   popupDismissHook?.();
@@ -83,6 +111,13 @@ export function subscribeMatchFound(cb: MatchFoundListener): () => void {
   };
 }
 
+export function subscribeIncomingOffersCount(cb: OffersCountListener): () => void {
+  offerCountListeners.add(cb);
+  return () => {
+    offerCountListeners.delete(cb);
+  };
+}
+
 export function notifyMatchFoundState(found: boolean): void {
   foundListeners.forEach((fn) => fn(found));
 }
@@ -92,14 +127,79 @@ export function triggerDispatchPopup(payload: DispatchPopupPayload): void {
   popupOpener?.(payload);
 }
 
+export function openOfferPickerPopup(): void {
+  offerPickerOpener?.();
+}
+
+function PeerMiniAvatar({
+  uri,
+  name,
+  size = 44,
+}: {
+  uri?: string | null;
+  name: string;
+  size?: number;
+}) {
+  const [failed, setFailed] = useState(false);
+  const resolved = resolveMediaUrl(uri);
+  useEffect(() => {
+    setFailed(false);
+  }, [uri]);
+
+  if (resolved && !failed) {
+    return (
+      <Image
+        source={{ uri: resolved }}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          borderWidth: 2,
+          borderColor: '#DDD6FE',
+        }}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: Colors.primary,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text style={{ color: '#FFF', fontSize: Math.round(size * 0.38), fontWeight: '900' }}>
+        {(name[0] || 'F').toUpperCase()}
+      </Text>
+    </View>
+  );
+}
+
 export function LiveMatchPopupModal() {
   const { isAuthenticated, user, kycPromptVisible } = useAuth();
   const { socket } = useSocket();
   const [popup, setPopup] = useState<DispatchPopupPayload | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pickingMatchId, setPickingMatchId] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [incomingOffers, setIncomingOffers] = useState<BroadcastOfferItem[]>([]);
+
   const dismissedKeysRef = useRef<Set<string>>(new Set());
+  const offerIdsRef = useRef<Set<string>>(new Set());
+  const incomingOffersRef = useRef<BroadcastOfferItem[]>([]);
+  const minimizedOfferCountRef = useRef<number>(0);
+  const waitingMatchRef = useRef<{ matchId: string; requestId: string } | null>(null);
+
+  useEffect(() => {
+    incomingOffersRef.current = incomingOffers;
+    offerIdsRef.current = new Set(incomingOffers.map((o) => o.matchId));
+    offerCountListeners.forEach((fn) => fn(incomingOffers.length));
+  }, [incomingOffers]);
 
   const isRouteBlockedForPopup = useCallback(() => {
     if (kycPromptVisible) return true;
@@ -113,36 +213,60 @@ export function LiveMatchPopupModal() {
     );
   }, [kycPromptVisible]);
 
-  const showPopup = useCallback((next: DispatchPopupPayload) => {
-    if (isRouteBlockedForPopup()) return;
-    if (
-      !user?.isAvailable &&
-      (next.kind === 'BROADCAST_REQUEST' || next.kind === 'COMPATIBLE_MATCH')
-    ) {
-      return;
-    }
-    const key =
-      next.kind === 'BROADCAST_REQUEST'
-        ? `bc:${next.requestId}`
-        : next.kind === 'COMPATIBLE_MATCH'
-          ? `cm:${next.targetRequestId}`
-          : next.kind === 'MATCH_INVITATION'
-            ? `inv:${next.matchId}`
-            : `acc:${next.matchId}`;
-    if (dismissedKeysRef.current.has(key)) return;
-    setErr('');
-    setAvatarFailed(false);
-    setPopup(next);
-    notifyMatchFoundState(true);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-  }, [isRouteBlockedForPopup, user?.isAvailable]);
+  const keyForPayload = (next: DispatchPopupPayload): string => {
+    if (next.kind === 'BROADCAST_REQUEST') return `bc:${next.requestId}`;
+    if (next.kind === 'OFFER_WAITING') return `wait:${next.requestId}:${next.matchId}`;
+    if (next.kind === 'OFFER_PICKER') return `picker:${next.requestId}`;
+    if (next.kind === 'BROADCAST_TAKEN') return `taken:${next.requestId}`;
+    if (next.kind === 'COMPATIBLE_MATCH') return `cm:${next.targetRequestId}`;
+    if (next.kind === 'MATCH_INVITATION') return `inv:${next.matchId}`;
+    return `acc:${next.matchId}`;
+  };
+
+  const showPopup = useCallback(
+    (next: DispatchPopupPayload) => {
+      if (isRouteBlockedForPopup() && next.kind !== 'BROADCAST_TAKEN') return;
+      if (
+        !user?.isAvailable &&
+        (next.kind === 'BROADCAST_REQUEST' || next.kind === 'COMPATIBLE_MATCH')
+      ) {
+        return;
+      }
+      if (next.kind === 'OFFER_WAITING') {
+        waitingMatchRef.current = { matchId: next.matchId, requestId: next.requestId };
+      }
+      const key = keyForPayload(next);
+      if (next.kind !== 'OFFER_PICKER' && next.kind !== 'BROADCAST_TAKEN' && dismissedKeysRef.current.has(key)) {
+        return;
+      }
+      setErr('');
+      setAvatarFailed(false);
+      setPopup(next);
+      notifyMatchFoundState(true);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+    },
+    [isRouteBlockedForPopup, user?.isAvailable]
+  );
 
   useEffect(() => {
     popupOpener = showPopup;
     popupDismissHook = () => setPopup(null);
+    offerPickerOpener = () => {
+      const list = incomingOffersRef.current;
+      if (list.length > 0) {
+        showPopup({
+          kind: 'OFFER_PICKER',
+          requestId: list[0].requestId,
+          amount: list[0].amount,
+          direction: list[0].direction,
+          offers: list,
+        });
+      }
+    };
     return () => {
       if (popupOpener === showPopup) popupOpener = null;
       popupDismissHook = null;
+      offerPickerOpener = null;
     };
   }, [showPopup]);
 
@@ -152,7 +276,7 @@ export function LiveMatchPopupModal() {
     }
   }, [kycPromptVisible]);
 
-  // Real-time Socket.IO Listeners (Rapido / Uber / Blinkit dispatch events)
+  // Real-time Socket.IO Listeners (Rapido / Uber / inDrive Offer-Picker events)
   useEffect(() => {
     if (!socket || !isAuthenticated) return;
 
@@ -178,6 +302,70 @@ export function LiveMatchPopupModal() {
         etaMinutes: d.etaMinutes,
         areaLabel: d.areaLabel,
         note: d.note,
+      });
+    };
+
+    const onOfferReceived = (offer: BroadcastOfferItem) => {
+      if (!offer?.matchId || !offer?.peer) return;
+      offerIdsRef.current.add(offer.matchId);
+      setIncomingOffers((prev) => {
+        const filtered = prev.filter((o) => o.matchId !== offer.matchId && o.peer.id !== offer.peer.id);
+        const updated = [...filtered, offer].sort(
+          (a, b) => a.distanceKm - b.distanceKm || b.matchScore - a.matchScore
+        );
+        if (!isRouteBlockedForPopup()) {
+          setErr('');
+          setPopup({
+            kind: 'OFFER_PICKER',
+            requestId: offer.requestId,
+            amount: offer.amount,
+            direction: offer.direction,
+            offers: updated,
+          });
+          notifyMatchFoundState(true);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+        }
+        return updated;
+      });
+    };
+
+    const onBroadcastClosed = (d: {
+      requestId: string;
+      winningMatchId?: string;
+      winnerUserId?: string;
+      takenByOther?: boolean;
+      reason?: string;
+    }) => {
+      if (!d?.requestId) return;
+      dismissedKeysRef.current.add(`bc:${d.requestId}`);
+      setIncomingOffers((prev) => prev.filter((o) => o.requestId !== d.requestId));
+
+      const isWinnerMe = d.winnerUserId && user?.id && d.winnerUserId === user.id;
+      const wasWaitingThis = waitingMatchRef.current?.requestId === d.requestId;
+      if (wasWaitingThis) {
+        waitingMatchRef.current = null;
+      }
+
+      setPopup((curr) => {
+        const matchesThisBroadcast =
+          curr &&
+          ((curr.kind === 'BROADCAST_REQUEST' && curr.requestId === d.requestId) ||
+            (curr.kind === 'OFFER_WAITING' && curr.requestId === d.requestId) ||
+            (curr.kind === 'OFFER_PICKER' && curr.requestId === d.requestId));
+
+        if (!matchesThisBroadcast || isWinnerMe) return curr;
+
+        setTimeout(() => {
+          setPopup((latest) =>
+            latest?.kind === 'BROADCAST_TAKEN' && latest.requestId === d.requestId ? null : latest
+          );
+        }, 2500);
+
+        return {
+          kind: 'BROADCAST_TAKEN',
+          requestId: d.requestId,
+          reason: d.reason || 'Request matched with another nearby peer!',
+        };
       });
     };
 
@@ -220,6 +408,7 @@ export function LiveMatchPopupModal() {
       areaLabel?: string;
     }) => {
       if (!d?.matchId || !d?.requester) return;
+      if (offerIdsRef.current.has(d.matchId)) return;
       showPopup({
         kind: 'MATCH_INVITATION',
         matchId: d.matchId,
@@ -244,6 +433,8 @@ export function LiveMatchPopupModal() {
       exchangeCode?: string;
     }) => {
       if (!d?.matchId) return;
+      waitingMatchRef.current = null;
+      setIncomingOffers([]);
       showPopup({
         kind: 'MATCH_ACCEPTED',
         matchId: d.matchId,
@@ -258,28 +449,70 @@ export function LiveMatchPopupModal() {
     };
 
     socket.on('rapido:broadcast_request', onBroadcast);
+    socket.on('broadcast:offer_received', onOfferReceived);
+    socket.on('broadcast:closed', onBroadcastClosed);
     socket.on('nearby:compatible_request', onCompatible);
     socket.on('match:invitation', onInvitation);
     socket.on('match:accepted', onAccepted);
     return () => {
       socket.off('rapido:broadcast_request', onBroadcast);
+      socket.off('broadcast:offer_received', onOfferReceived);
+      socket.off('broadcast:closed', onBroadcastClosed);
       socket.off('nearby:compatible_request', onCompatible);
       socket.off('match:invitation', onInvitation);
       socket.off('match:accepted', onAccepted);
     };
-  }, [isAuthenticated, showPopup, socket, user?.id]);
+  }, [isAuthenticated, isRouteBlockedForPopup, showPopup, socket, user?.id]);
 
-  // 5s Smart Background Dispatch Fallback (catches invitations, compatible matches & nearby broadcasts on both phones)
+  // 12s Smart Background Dispatch Fallback (catches offers, invitations & broadcasts on both phones)
   useEffect(() => {
     if (!isAuthenticated) return;
     const poll = async () => {
-      if (popup || isRouteBlockedForPopup()) return;
       try {
         const [invRes, reqRes, bcRes] = await Promise.all([
           api.get('/matches/invitations').catch(() => null),
           api.get('/requests/active').catch(() => null),
           user?.isAvailable ? api.get('/requests/nearby-broadcasts').catch(() => null) : Promise.resolve(null),
         ]);
+
+        const activeReq = reqRes?.data?.data?.request as {
+          id?: string;
+          amount?: number;
+          direction?: ExchangeDirection;
+        } | null;
+        const freshOffers = (reqRes?.data?.data?.incomingOffers || []) as BroadcastOfferItem[];
+        setIncomingOffers(freshOffers);
+
+        if (isRouteBlockedForPopup()) return;
+
+        // Priority 1: Requester has responders waiting -> open / update OFFER_PICKER!
+        if (activeReq?.id && freshOffers.length > 0) {
+          if (popup?.kind === 'OFFER_PICKER') {
+            setPopup({
+              kind: 'OFFER_PICKER',
+              requestId: activeReq.id,
+              amount: activeReq.amount || freshOffers[0].amount,
+              direction: activeReq.direction || freshOffers[0].direction,
+              offers: freshOffers,
+            });
+            return;
+          }
+          if (!popup && freshOffers.length > minimizedOfferCountRef.current) {
+            showPopup({
+              kind: 'OFFER_PICKER',
+              requestId: activeReq.id,
+              amount: activeReq.amount || freshOffers[0].amount,
+              direction: activeReq.direction || freshOffers[0].direction,
+              offers: freshOffers,
+            });
+            return;
+          }
+        } else {
+          minimizedOfferCountRef.current = 0;
+        }
+
+        if (popup) return;
+
         const invites = (invRes?.data?.data?.invitations || []) as Array<{
           id: string;
           role: string;
@@ -289,7 +522,8 @@ export function LiveMatchPopupModal() {
           direction: ExchangeDirection;
           requester: PublicUser;
         }>;
-        const incomingInv = invites.find((i) => i.role === 'RECEIVER');
+        const offerIdSet = new Set(freshOffers.map((o) => o.matchId));
+        const incomingInv = invites.find((i) => i.role === 'RECEIVER' && !offerIdSet.has(i.id));
         if (incomingInv) {
           showPopup({
             kind: 'MATCH_INVITATION',
@@ -303,7 +537,6 @@ export function LiveMatchPopupModal() {
           return;
         }
 
-        const activeReq = reqRes?.data?.data?.request as { id?: string } | null;
         const candidates = (reqRes?.data?.data?.candidates || []) as CandidateMatch[];
         if (activeReq?.id && candidates.length > 0) {
           const best = candidates[0];
@@ -354,7 +587,7 @@ export function LiveMatchPopupModal() {
     };
 
     const initialDelay = setTimeout(() => void poll(), 3500);
-    const timer = setInterval(() => void poll(), 15000);
+    const timer = setInterval(() => void poll(), 12000);
     return () => {
       clearTimeout(initialDelay);
       clearInterval(timer);
@@ -362,15 +595,7 @@ export function LiveMatchPopupModal() {
   }, [isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {
-    const key =
-      p.kind === 'BROADCAST_REQUEST'
-        ? `bc:${p.requestId}`
-        : p.kind === 'COMPATIBLE_MATCH'
-          ? `cm:${p.targetRequestId}`
-          : p.kind === 'MATCH_INVITATION'
-            ? `inv:${p.matchId}`
-            : `acc:${p.matchId}`;
-    dismissedKeysRef.current.add(key);
+    dismissedKeysRef.current.add(keyForPayload(p));
   };
 
   const handleDecline = async () => {
@@ -381,6 +606,9 @@ export function LiveMatchPopupModal() {
       dismissKey(popup);
       if (popup.kind === 'BROADCAST_REQUEST') {
         await api.post(`/requests/${popup.requestId}/reject-broadcast`).catch(() => undefined);
+      } else if (popup.kind === 'OFFER_WAITING') {
+        waitingMatchRef.current = null;
+        await api.post(`/matches/${popup.matchId}/reject`).catch(() => undefined);
       } else if (popup.kind === 'MATCH_INVITATION') {
         await api.post(`/matches/${popup.matchId}/reject`).catch(() => undefined);
       } else if (popup.kind === 'MATCH_ACCEPTED') {
@@ -400,6 +628,15 @@ export function LiveMatchPopupModal() {
     setBusy(true);
     setErr('');
     try {
+      if (popup.kind === 'OFFER_WAITING') {
+        dismissKey(popup);
+        setPopup(null);
+        return;
+      }
+      if (popup.kind === 'BROADCAST_TAKEN') {
+        setPopup(null);
+        return;
+      }
       if (popup.kind === 'BROADCAST_REQUEST') {
         let gps: { latitude?: number; longitude?: number } = {};
         try {
@@ -411,16 +648,29 @@ export function LiveMatchPopupModal() {
         } catch {
           // Optional GPS
         }
-        const res = await api.post(`/requests/${popup.requestId}/accept-broadcast`, {
+        const res = await api.post(`/requests/${popup.requestId}/respond-broadcast`, {
           ...gps,
           areaLabel: popup.areaLabel || 'Meetup Area',
         });
-        const matchId = res.data.data.match.id as string;
-        dismissKey(popup);
-        setPopup(null);
-        if (navigationRef.isReady()) {
-          navigationRef.navigate('MatchRoom', { matchId });
-        }
+        const matchData = res.data.data.match as {
+          id: string;
+          distanceKm?: number;
+          etaMinutes?: number;
+        };
+        dismissedKeysRef.current.add(`bc:${popup.requestId}`);
+        waitingMatchRef.current = { matchId: matchData.id, requestId: popup.requestId };
+        setPopup({
+          kind: 'OFFER_WAITING',
+          matchId: matchData.id,
+          requestId: popup.requestId,
+          peer: popup.peer,
+          direction: popup.direction,
+          amount: popup.amount,
+          distanceKm: matchData.distanceKm ?? popup.distanceKm,
+          etaMinutes: matchData.etaMinutes ?? popup.etaMinutes,
+          areaLabel: popup.areaLabel,
+        });
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       } else if (popup.kind === 'COMPATIBLE_MATCH') {
         const res = await api.post('/matching/invite', {
           requesterRequestId: popup.requesterRequestId,
@@ -461,13 +711,211 @@ export function LiveMatchPopupModal() {
         setPopup(null);
         return;
       }
+      if (errCode === 'REQUEST_ALREADY_MATCHED') {
+        dismissedKeysRef.current.add(keyForPayload(popup));
+        setPopup({
+          kind: 'BROADCAST_TAKEN',
+          requestId: popup.kind === 'BROADCAST_REQUEST' ? popup.requestId : '',
+          reason: getApiErrorMessage(e),
+        });
+        return;
+      }
       setErr(getApiErrorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const handlePickOffer = async (offer: BroadcastOfferItem) => {
+    if (pickingMatchId) return;
+    setPickingMatchId(offer.matchId);
+    setErr('');
+    try {
+      await api.post(`/matches/${offer.matchId}/accept`);
+      dismissedKeysRef.current.add(`picker:${offer.requestId}`);
+      setIncomingOffers([]);
+      minimizedOfferCountRef.current = 0;
+      setPopup(null);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      if (navigationRef.isReady()) {
+        navigationRef.navigate('MatchRoom', { matchId: offer.matchId });
+      }
+    } catch (e) {
+      const errCode = axios.isAxiosError(e)
+        ? (e.response?.data as { error?: { code?: string } } | undefined)?.error?.code
+        : undefined;
+      if (errCode === 'KYC_GATE_INCOMPLETE') {
+        setPopup(null);
+        return;
+      }
+      setErr(getApiErrorMessage(e));
+    } finally {
+      setPickingMatchId(null);
+    }
+  };
+
+  const handleDismissOffer = async (offer: BroadcastOfferItem) => {
+    setErr('');
+    try {
+      await api.post(`/matches/${offer.matchId}/reject`).catch(() => undefined);
+      setIncomingOffers((prev) => {
+        const next = prev.filter((o) => o.matchId !== offer.matchId);
+        if (next.length === 0) {
+          setPopup(null);
+          notifyMatchFoundState(false);
+        } else {
+          setPopup({
+            kind: 'OFFER_PICKER',
+            requestId: offer.requestId,
+            amount: offer.amount,
+            direction: offer.direction,
+            offers: next,
+          });
+        }
+        return next;
+      });
+    } catch (e) {
+      setErr(getApiErrorMessage(e));
+    }
+  };
+
   if (!popup) return null;
+
+  // Special Mode 1: Broadcast Taken / Claimed by Another Nearby Peer
+  if (popup.kind === 'BROADCAST_TAKEN') {
+    return (
+      <Modal visible transparent animationType="fade" onRequestClose={() => setPopup(null)}>
+        <View style={styles.backdrop}>
+          <View style={[styles.card, { borderColor: '#FDE68A', backgroundColor: '#0F172A' }]}>
+            <View style={[styles.badge, { backgroundColor: '#FEF3C7' }]}>
+              <Text style={[styles.badgeText, { color: '#92400E' }]}>⚡ REQUEST TAKEN</Text>
+            </View>
+            <Text style={[styles.peerName, { color: '#FFF', fontSize: 16 }]}>
+              Another Nearby Peer Selected
+            </Text>
+            <Text style={{ fontSize: 13, color: '#CBD5E1', lineHeight: 19 }}>
+              {popup.reason}
+            </Text>
+            <Pressable
+              onPress={() => setPopup(null)}
+              style={[styles.acceptBtn, { flex: 0, backgroundColor: '#334155', paddingVertical: 12 }]}
+            >
+              <Text style={styles.acceptText}>Got It</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    );
+  }
+
+  // Special Mode 2: Multi-Responder Picker for Requester (inDrive-style Peer Chooser)
+  if (popup.kind === 'OFFER_PICKER') {
+    const offersList = incomingOffers.length > 0 ? incomingOffers : popup.offers;
+    return (
+      <Modal
+        visible
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          minimizedOfferCountRef.current = offersList.length;
+          setPopup(null);
+        }}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.card}>
+            <View style={[styles.badge, { backgroundColor: '#DCFCE7' }]}>
+              <Text style={styles.badgeText}>
+                ⚡ {offersList.length} READY PEER{offersList.length > 1 ? 'S' : ''} FOR {formatINR(popup.amount)}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 15, fontWeight: '900', color: Colors.navy }}>
+              Choose 1 Verified Peer to Exchange With
+            </Text>
+            <Text style={{ fontSize: 12, color: Colors.textMuted, marginTop: -6 }}>
+              Picking 1 peer locks the match and closes this popup for everyone else automatically.
+            </Text>
+
+            {err ? (
+              <View style={styles.errBox}>
+                <Text style={styles.errText}>{err}</Text>
+              </View>
+            ) : null}
+
+            <ScrollView style={{ maxHeight: 330 }} contentContainerStyle={{ gap: 10 }}>
+              {offersList.map((offer) => {
+                const name = offer.peer.verifiedLegalName || offer.peer.name || 'Verified Peer';
+                const kycVerified = Boolean(offer.peer.verificationStatus?.identityVerified);
+                const busyThis = pickingMatchId === offer.matchId;
+                return (
+                  <View key={offer.matchId} style={styles.offerCard}>
+                    <View style={styles.offerTop}>
+                      <PeerMiniAvatar uri={offer.peer.profileImage} name={name} size={44} />
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Text style={styles.offerName} numberOfLines={1}>
+                            {name}
+                          </Text>
+                          {kycVerified ? (
+                            <Ionicons name="shield-checkmark" size={14} color="#059669" />
+                          ) : null}
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
+                          <Text style={styles.offerMeta}>
+                            ★ {offer.peer.reputation?.score?.toFixed(1) || '5.0'} · {offer.peer.reputation?.completedExchanges || 0} swaps
+                          </Text>
+                          <View style={styles.scoreBadge}>
+                            <Text style={styles.scoreBadgeText}>{Math.round(offer.matchScore)}% Match</Text>
+                          </View>
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.offerDistStrip}>
+                      <Ionicons name="location" size={13} color={Colors.primaryDark} />
+                      <Text style={styles.offerDistText} numberOfLines={1}>
+                        {formatDistanceCompact(offer.distanceKm)} away (~{offer.etaMinutes} min) · {offer.areaLabel}
+                      </Text>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Pressable
+                        onPress={() => void handleDismissOffer(offer)}
+                        disabled={Boolean(pickingMatchId)}
+                        style={styles.offerSkipBtn}
+                      >
+                        <Text style={styles.offerSkipText}>Skip</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void handlePickOffer(offer)}
+                        disabled={Boolean(pickingMatchId)}
+                        style={styles.offerPickBtn}
+                      >
+                        {busyThis ? (
+                          <ActivityIndicator size="small" color="#FFF" />
+                        ) : (
+                          <Text style={styles.offerPickText}>Pick &amp; Start Match →</Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => {
+                minimizedOfferCountRef.current = offersList.length;
+                setPopup(null);
+              }}
+              style={styles.waitMoreBtn}
+            >
+              <Text style={styles.waitMoreText}>Wait for More Peers / Minimize</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    );
+  }
 
   const peer = popup.peer;
   const peerName = peer?.verifiedLegalName || peer?.name || 'Verified FlipZo Peer';
@@ -497,20 +945,31 @@ export function LiveMatchPopupModal() {
       : '';
 
   const badgeTitle =
-    popup.kind === 'MATCH_ACCEPTED'
-      ? '🎉 MATCH CONFIRMED!'
-      : popup.kind === 'MATCH_INVITATION'
-        ? '🤝 NEW MATCH INVITATION'
-        : '⚡ NEW MATCH FOUND';
+    popup.kind === 'OFFER_WAITING'
+      ? '⏳ OFFER SENT · WAITING FOR REQUESTER'
+      : popup.kind === 'MATCH_ACCEPTED'
+        ? '🎉 MATCH CONFIRMED!'
+        : popup.kind === 'MATCH_INVITATION'
+          ? '🤝 NEW MATCH INVITATION'
+          : '⚡ NEW MATCH FOUND';
 
   const acceptLabel =
-    popup.kind === 'MATCH_ACCEPTED'
-      ? 'Open Match Room →'
-      : popup.kind === 'COMPATIBLE_MATCH'
-        ? 'Accept & Send Invite'
-        : 'Accept Match';
+    popup.kind === 'OFFER_WAITING'
+      ? 'Keep Browsing (Minimize)'
+      : popup.kind === 'MATCH_ACCEPTED'
+        ? 'Open Match Room →'
+        : popup.kind === 'COMPATIBLE_MATCH'
+          ? 'Accept & Send Invite'
+          : popup.kind === 'BROADCAST_REQUEST'
+            ? "I'm Ready · Send Offer →"
+            : 'Accept Match';
 
-  const declineLabel = popup.kind === 'MATCH_ACCEPTED' ? 'Decline (Cancel)' : 'Decline';
+  const declineLabel =
+    popup.kind === 'OFFER_WAITING'
+      ? 'Withdraw Offer'
+      : popup.kind === 'MATCH_ACCEPTED'
+        ? 'Decline (Cancel)'
+        : 'Decline';
 
   return (
     <Modal
@@ -518,13 +977,30 @@ export function LiveMatchPopupModal() {
       transparent
       animationType="slide"
       onRequestClose={() => {
-        if (!busy) void handleDecline();
+        if (busy) return;
+        if (popup.kind === 'OFFER_WAITING') {
+          setPopup(null);
+        } else {
+          void handleDecline();
+        }
       }}
     >
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{badgeTitle}</Text>
+          <View
+            style={[
+              styles.badge,
+              popup.kind === 'OFFER_WAITING' && { backgroundColor: '#FEF3C7' },
+            ]}
+          >
+            <Text
+              style={[
+                styles.badgeText,
+                popup.kind === 'OFFER_WAITING' && { color: '#92400E' },
+              ]}
+            >
+              {badgeTitle}
+            </Text>
           </View>
 
           <View style={styles.peerRow}>
@@ -589,6 +1065,15 @@ export function LiveMatchPopupModal() {
             </Text>
           </View>
 
+          {popup.kind === 'OFFER_WAITING' ? (
+            <View style={styles.waitingStrip}>
+              <ActivityIndicator size="small" color={Colors.primary} />
+              <Text style={styles.waitingStripText}>
+                Waiting for {peerName.split(' ')[0]} to choose 1 peer. Jaise hi select honge, Match Room automatic open ho jayega!
+              </Text>
+            </View>
+          ) : null}
+
           {err ? (
             <View style={styles.errBox}>
               <Text style={styles.errText}>{err}</Text>
@@ -599,7 +1084,14 @@ export function LiveMatchPopupModal() {
             <Pressable onPress={() => void handleDecline()} disabled={busy} style={styles.declineBtn}>
               <Text style={styles.declineText}>{declineLabel}</Text>
             </Pressable>
-            <Pressable onPress={() => void handleAccept()} disabled={busy} style={styles.acceptBtn}>
+            <Pressable
+              onPress={() => void handleAccept()}
+              disabled={busy}
+              style={[
+                styles.acceptBtn,
+                popup.kind === 'OFFER_WAITING' && { backgroundColor: Colors.primary },
+              ]}
+            >
               {busy ? (
                 <ActivityIndicator color="#FFF" />
               ) : (
@@ -697,6 +1189,18 @@ const styles = StyleSheet.create({
     borderColor: '#EDE9FE',
   },
   metaText: { flex: 1, fontSize: 12, fontWeight: '700', color: Colors.navy },
+  waitingStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F5F3FF',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  waitingStripText: { flex: 1, fontSize: 12, fontWeight: '700', color: Colors.primaryDark, lineHeight: 17 },
   errBox: { backgroundColor: Colors.dangerBg, borderRadius: 12, padding: 10 },
   errText: { fontSize: 12, fontWeight: '700', color: Colors.danger },
   btnRow: { flexDirection: 'row', gap: 10, marginTop: 2 },
@@ -709,7 +1213,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
-  declineText: { fontSize: 14, fontWeight: '900', color: Colors.danger },
+  declineText: { fontSize: 13, fontWeight: '900', color: Colors.danger },
   acceptBtn: {
     flex: 1.5,
     backgroundColor: '#10B981',
@@ -717,5 +1221,53 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
-  acceptText: { fontSize: 14, fontWeight: '900', color: '#FFF' },
+  acceptText: { fontSize: 13, fontWeight: '900', color: '#FFF' },
+  offerCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    padding: 12,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  offerTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  offerName: { fontSize: 14, fontWeight: '900', color: Colors.navy },
+  offerMeta: { fontSize: 11, fontWeight: '700', color: Colors.textMuted },
+  offerDistStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#F5F3FF',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  offerDistText: { flex: 1, fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
+  offerSkipBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offerSkipText: { fontSize: 12, fontWeight: '800', color: Colors.danger },
+  offerPickBtn: {
+    flex: 1,
+    backgroundColor: '#10B981',
+    borderRadius: 11,
+    paddingVertical: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offerPickText: { fontSize: 12, fontWeight: '900', color: '#FFF' },
+  waitMoreBtn: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  waitMoreText: { fontSize: 12, fontWeight: '800', color: Colors.textMuted },
 });
