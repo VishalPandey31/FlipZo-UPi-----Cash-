@@ -80,6 +80,10 @@ const exchangeRequestSchema = new Schema<IExchangeRequest>(
 exchangeRequestSchema.index({ location: '2dsphere' });
 exchangeRequestSchema.index({ status: 1, direction: 1, expiresAt: 1 });
 exchangeRequestSchema.index({ userId: 1, status: 1, createdAt: -1 });
+exchangeRequestSchema.index(
+  { userId: 1 },
+  { unique: true, partialFilterExpression: { status: 'SEARCHING' } }
+);
 exchangeRequestSchema.index({ expiresAt: 1 });
 
 export const ExchangeRequest = mongoose.model<IExchangeRequest>(

@@ -100,28 +100,40 @@ export async function createExchangeRequest(req: Request, res: Response): Promis
   const tempId = new Types.ObjectId();
   const approxCoords = approximateCoordinates(body.longitude, body.latitude, tempId.toString());
 
-  const newRequest = await ExchangeRequest.create({
-    _id: tempId,
-    userId: user._id,
-    direction: body.direction,
-    amount: body.amount,
-    minimumMatchAmount: minAmt,
-    maximumMatchAmount: maxAmt,
-    allowPartialMatch: body.allowPartialMatch,
-    location: {
-      type: 'Point',
-      coordinates: [body.longitude, body.latitude],
-    },
-    approximateLocation: {
-      type: 'Point',
-      coordinates: approxCoords,
-    },
-    areaLabel: body.areaLabel,
-    searchRadiusKm: body.searchRadiusKm,
-    status: 'SEARCHING',
-    note: body.note || '',
-    expiresAt: new Date(Date.now() + body.expiryMinutes * 60 * 1000),
-  });
+  let newRequest;
+  try {
+    newRequest = await ExchangeRequest.create({
+      _id: tempId,
+      userId: user._id,
+      direction: body.direction,
+      amount: body.amount,
+      minimumMatchAmount: minAmt,
+      maximumMatchAmount: maxAmt,
+      allowPartialMatch: body.allowPartialMatch,
+      location: {
+        type: 'Point',
+        coordinates: [body.longitude, body.latitude],
+      },
+      approximateLocation: {
+        type: 'Point',
+        coordinates: approxCoords,
+      },
+      areaLabel: body.areaLabel,
+      searchRadiusKm: body.searchRadiusKm,
+      status: 'SEARCHING',
+      note: body.note || '',
+      expiresAt: new Date(Date.now() + body.expiryMinutes * 60 * 1000),
+    });
+  } catch (err) {
+    if ((err as { code?: number })?.code === 11000) {
+      throw new AppError(
+        'You already have an active searching request. Cancel or complete it before creating another.',
+        409,
+        'ACTIVE_REQUEST_EXISTS'
+      );
+    }
+    throw err;
+  }
 
   // Ensure user is marked available & save live location for Rapido peer radar
   user.currentLocation = {

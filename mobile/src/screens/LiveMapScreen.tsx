@@ -58,6 +58,7 @@ export function LiveMapScreen({
     direction: string;
     searchRadiusKm?: number;
     areaLabel?: string;
+    createdAt?: string;
   } | null>(null);
   const [selected, setSelected] = useState<RapidoBroadcastItem | null>(null);
   const [selectedOnline, setSelectedOnline] = useState<NearbyOnlinePeer | null>(null);
@@ -385,6 +386,7 @@ export function LiveMapScreen({
             direction={activeRequest.direction}
             areaLabel={activeRequest.areaLabel || areaName}
             radiusKm={activeRequest.searchRadiusKm || radiusKm}
+            createdAt={activeRequest.createdAt}
             matchFound={visiblePeers.length > 0}
             nearbyCount={visiblePeers.length + visibleOnlinePeers.length}
             onFindCandidates={() => navigation.navigate('CreateRequest')}
@@ -433,6 +435,8 @@ export function LiveMapScreen({
               }}
               onSelectMapPoint={(lat, lng) => void updateMyPosition(lat, lng)}
               interactive
+              scanning={Boolean(activeRequest)}
+              matchFound={visiblePeers.length > 0}
             />
 
             {/* Floating Live Route Badge */}

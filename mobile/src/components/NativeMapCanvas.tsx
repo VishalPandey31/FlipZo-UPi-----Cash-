@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { resolveMediaUrl } from '../config/env';
 import { Colors, formatDistanceCompact } from '../theme/colors';
@@ -272,6 +272,8 @@ export function NativeMapCanvas({
   peerLiveSpot,
   interactive = true,
   height,
+  scanning = false,
+  matchFound = false,
 }: {
   centerLat: number;
   centerLng: number;
@@ -290,6 +292,8 @@ export function NativeMapCanvas({
   peerLiveSpot?: MapSpotMarker | null;
   interactive?: boolean;
   height?: number;
+  scanning?: boolean;
+  matchFound?: boolean;
 }) {
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 360,
@@ -300,6 +304,57 @@ export function NativeMapCanvas({
   const [webMapFailed, setWebMapFailed] = useState(false);
   const webViewRef = useRef<{ injectJavaScript?: (script: string) => void } | null>(null);
   const lastInjectedJsonRef = useRef<string>('');
+
+  const pulseA = useRef(new Animated.Value(0)).current;
+  const pulseB = useRef(new Animated.Value(0)).current;
+  const blinkAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (!scanning) {
+      pulseA.setValue(0);
+      pulseB.setValue(0);
+      blinkAnim.setValue(1);
+      return;
+    }
+
+    const waveLoop = Animated.loop(
+      Animated.parallel([
+        Animated.sequence([
+          Animated.timing(pulseA, {
+            toValue: 1,
+            duration: 1800,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(pulseA, { toValue: 0, duration: 0, useNativeDriver: true }),
+        ]),
+        Animated.sequence([
+          Animated.delay(900),
+          Animated.timing(pulseB, {
+            toValue: 1,
+            duration: 1800,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(pulseB, { toValue: 0, duration: 0, useNativeDriver: true }),
+        ]),
+      ])
+    );
+
+    const blinkLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(blinkAnim, { toValue: 0.25, duration: 550, useNativeDriver: true }),
+        Animated.timing(blinkAnim, { toValue: 1, duration: 550, useNativeDriver: true }),
+      ])
+    );
+
+    waveLoop.start();
+    blinkLoop.start();
+    return () => {
+      waveLoop.stop();
+      blinkLoop.stop();
+    };
+  }, [blinkAnim, pulseA, pulseB, scanning]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const { width: w, height: h } = e.nativeEvent.layout;
@@ -513,6 +568,51 @@ export function NativeMapCanvas({
         />
       )}
 
+      {/* 60fps Native Radar Scanning Ripples & Blinking Status Pill */}
+      {scanning && (
+        <>
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.radarRipple,
+              matchFound && styles.radarRippleFound,
+              {
+                opacity: pulseA.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.75, 0.25, 0] }),
+                transform: [
+                  { scale: pulseA.interpolate({ inputRange: [0, 1], outputRange: [0.35, 2.25] }) },
+                ],
+              },
+            ]}
+          />
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.radarRipple,
+              matchFound && styles.radarRippleFound,
+              {
+                opacity: pulseB.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.75, 0.25, 0] }),
+                transform: [
+                  { scale: pulseB.interpolate({ inputRange: [0, 1], outputRange: [0.35, 2.25] }) },
+                ],
+              },
+            ]}
+          />
+          <View pointerEvents="none" style={[styles.scanPill, matchFound && styles.scanPillFound]}>
+            <Animated.View
+              style={[
+                styles.scanDot,
+                { backgroundColor: matchFound || peers.length > 0 ? '#10B981' : '#F59E0B', opacity: blinkAnim },
+              ]}
+            />
+            <Text style={[styles.scanText, matchFound && { color: '#065F46' }]}>
+              {peers.length > 0
+                ? `Found ${peers.length} nearby user${peers.length > 1 ? 's' : ''} (${radiusKm} km)`
+                : `Finding nearby users within ${radiusKm} km...`}
+            </Text>
+          </View>
+        </>
+      )}
+
       {/* Native Overlays (shown on Home radar preview or if WebView hasn't mounted yet) */}
       {(!showInteractiveWebView || !webMapReady) && (
         <>
@@ -630,4 +730,48 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   peerPinText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
+  radarRipple: {
+    position: 'absolute',
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    borderWidth: 2.5,
+    borderColor: 'rgba(109, 40, 217, 0.75)',
+    backgroundColor: 'rgba(124, 58, 237, 0.14)',
+  },
+  radarRippleFound: {
+    borderColor: 'rgba(16, 185, 129, 0.8)',
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+  },
+  scanPill: {
+    position: 'absolute',
+    top: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+  },
+  scanPillFound: {
+    backgroundColor: 'rgba(236, 253, 245, 0.96)',
+    borderColor: '#6EE7B7',
+  },
+  scanDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  scanText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.primaryDark,
+  },
 });

@@ -8,6 +8,7 @@ export function RapidoSearchingBar({
   direction,
   areaLabel,
   radiusKm,
+  createdAt,
   matchFound,
   nearbyCount,
   onFindCandidates,
@@ -18,20 +19,33 @@ export function RapidoSearchingBar({
   direction: string;
   areaLabel?: string;
   radiusKm?: number;
+  createdAt?: string | Date;
   matchFound?: boolean;
   nearbyCount?: number;
   onFindCandidates?: () => void;
   onExpandRadius?: (nextKm: number) => void;
   onCancel: () => void;
 }) {
-  const [elapsed, setElapsed] = useState(0);
+  const computeElapsed = () => {
+    if (!createdAt) return 0;
+    const ms = Date.now() - new Date(createdAt).getTime();
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  };
+  const [elapsed, setElapsed] = useState(computeElapsed);
   const progressAnim = useRef(new Animated.Value(0.18)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+    setElapsed(computeElapsed());
+    const t = setInterval(() => {
+      if (createdAt) {
+        setElapsed(computeElapsed());
+      } else {
+        setElapsed((s) => s + 1);
+      }
+    }, 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [createdAt]);
 
   useEffect(() => {
     if (matchFound) {

@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -76,6 +77,7 @@ export function CreateRequestScreen({
   const [searchingPlaces, setSearchingPlaces] = useState(false);
 
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [activeCreatedAt, setActiveCreatedAt] = useState<string | undefined>(undefined);
   const [candidates, setCandidates] = useState<CandidateMatch[]>([]);
   const [nearbyPeers, setNearbyPeers] = useState<NearbyOnlinePeer[]>([]);
   const [invitedIds, setInvitedIds] = useState<string[]>([]);
@@ -117,35 +119,42 @@ export function CreateRequestScreen({
     try {
       const res = await api.get('/requests/active');
       const data = res.data?.data as {
-        request?: { id: string; amount: number; direction: ExchangeDirection; searchRadiusKm: number; areaLabel: string } | null;
+        request?: {
+          id: string;
+          amount: number;
+          direction: ExchangeDirection;
+          searchRadiusKm: number;
+          areaLabel: string;
+          createdAt?: string;
+        } | null;
         candidates?: CandidateMatch[];
         nearbyPeers?: NearbyOnlinePeer[];
       };
       if (data?.request?.id) {
         setActiveRequestId(data.request.id);
+        setActiveCreatedAt(data.request.createdAt);
+        setAmount(String(data.request.amount));
+        setDirection(data.request.direction);
+        setRadiusKm(data.request.searchRadiusKm);
+        if (data.request.areaLabel) setAreaLabel(data.request.areaLabel);
         setCandidates(data.candidates || []);
         setNearbyPeers(data.nearbyPeers || []);
+        setStep(5);
       } else {
         setActiveRequestId(null);
+        setActiveCreatedAt(undefined);
       }
     } catch {
       // Ignore transient poll error
     }
   }, []);
 
-  useEffect(() => {
-    void (async () => {
-      if (!coords) await detectGps();
-      const res = await api.get('/requests/active').catch(() => null);
-      const data = res?.data?.data;
-      if (data?.request?.id) {
-        setActiveRequestId(data.request.id);
-        setCandidates(data.candidates || []);
-        setNearbyPeers(data.nearbyPeers || []);
-        setStep(5);
-      }
-    })();
-  }, [coords, detectGps]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!coords) void detectGps();
+      void loadActiveAndMatches();
+    }, [coords, detectGps, loadActiveAndMatches])
+  );
 
   useEffect(() => {
     if (!socket || step !== 5) return;
@@ -209,8 +218,10 @@ export function CreateRequestScreen({
         ...(note.trim() ? { note: note.trim() } : {}),
       });
       const createdReqId = res.data.data.request.id as string;
+      const createdTs = res.data.data.request.createdAt as string | undefined;
       const foundCandidates = (res.data.data.candidates || []) as CandidateMatch[];
       setActiveRequestId(createdReqId);
+      setActiveCreatedAt(createdTs);
       setCandidates(foundCandidates);
       await loadActiveAndMatches();
       setStep(5);
@@ -578,9 +589,10 @@ export function CreateRequestScreen({
               direction={direction}
               areaLabel={areaLabel}
               radiusKm={radiusKm}
+              createdAt={activeCreatedAt}
               matchFound={candidates.length > 0}
               nearbyCount={candidates.length}
-              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' })}
+              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google', radiusKm })}
               onExpandRadius={expandRadius}
               onCancel={cancelActive}
             />
@@ -612,7 +624,9 @@ export function CreateRequestScreen({
                 }))}
                 onlinePeers={nearbyPeers}
                 height={200}
-                interactive
+                interactive={false}
+                scanning={Boolean(activeRequestId)}
+                matchFound={candidates.length > 0}
               />
             </View>
             <View style={styles.card}>

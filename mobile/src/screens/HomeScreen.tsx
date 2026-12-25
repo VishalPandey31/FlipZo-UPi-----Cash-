@@ -65,6 +65,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
     direction: string;
     searchRadiusKm?: number;
     areaLabel?: string;
+    createdAt?: string;
   } | null>(null);
   const [matchFound, setMatchFound] = useState(false);
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
@@ -212,6 +213,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         direction: string;
         searchRadiusKm?: number;
         areaLabel?: string;
+        createdAt?: string;
       };
       const candidates = (res.data.data.candidates || []) as CandidateMatch[];
       setActiveRequest(createdReq);
@@ -427,7 +429,9 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               }
               style={styles.studioFullBtn}
             >
-              <Text style={styles.studioFullText}>5-Step Flow →</Text>
+              <Text style={styles.studioFullText}>
+                {activeRequest ? 'View Active Request →' : '5-Step Flow →'}
+              </Text>
             </Pressable>
           </View>
           <View style={styles.dirRow}>
@@ -569,9 +573,10 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               direction={activeRequest.direction}
               areaLabel={activeRequest.areaLabel || areaLabel}
               radiusKm={activeRequest.searchRadiusKm || radiusKm}
+              createdAt={activeRequest.createdAt}
               matchFound={matchFound}
               nearbyCount={nearbyCount}
-              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' })}
+              onFindCandidates={() => navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google', radiusKm: activeRequest.searchRadiusKm || radiusKm })}
               onExpandRadius={handleExpandRadiusHome}
               onCancel={handleCancelRequest}
             />
@@ -619,6 +624,8 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               peers={broadcasts}
               onlinePeers={onlinePeers}
               interactive={false}
+              scanning={Boolean(activeRequest)}
+              matchFound={matchFound}
               onSelectPeer={(p) =>
                 triggerDispatchPopup({
                   kind: 'BROADCAST_REQUEST',
