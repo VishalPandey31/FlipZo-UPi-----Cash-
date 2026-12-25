@@ -16,16 +16,19 @@ export interface MapSpotMarker {
   lat: number;
   lng: number;
   label: string;
+  distFromYouText?: string;
+  distFromPeerText?: string;
+  distText?: string;
 }
 
 function getZoomForRadius(radiusKm: number): number {
-  if (radiusKm <= 2) return 15;
-  if (radiusKm <= 6) return 14;
-  if (radiusKm <= 15) return 13;
-  if (radiusKm <= 30) return 12;
-  if (radiusKm <= 65) return 10;
-  if (radiusKm <= 130) return 9;
-  return 8;
+  if (radiusKm <= 2) return 13;
+  if (radiusKm <= 6) return 12;
+  if (radiusKm <= 15) return 11;
+  if (radiusKm <= 30) return 10;
+  if (radiusKm <= 65) return 9;
+  if (radiusKm <= 130) return 8;
+  return 7;
 }
 
 function latLngToTileFloat(lat: number, lng: number, zoom: number): { x: number; y: number } {
@@ -74,6 +77,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
     .peer-pill { margin-bottom: 3px; color: #FFF; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 99px; box-shadow: 0 2px 6px rgba(0,0,0,0.28); white-space: nowrap; }
     .peer-circle { width: 32px; height: 32px; border-radius: 50%; background: #EDE9FE; border: 3px solid #6D28D9; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; color: #4C1D95; box-shadow: 0 2px 8px rgba(0,0,0,0.25); overflow: hidden; }
     .spot-pill { background: #10B981; color: #FFF; font-size: 10px; font-weight: 800; padding: 4px 8px; border-radius: 10px; border: 2px solid #FFF; box-shadow: 0 3px 8px rgba(0,0,0,0.25); white-space: nowrap; }
+    .dist-tag { color: #FFF; font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 99px; border: 1.5px solid #FFF; box-shadow: 0 2px 6px rgba(15,23,42,0.28); white-space: nowrap; text-align: center; }
   </style>
 </head>
 <body>
@@ -101,6 +105,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         var tileLayer = null;
         var overlays = L.layerGroup().addTo(map);
         var lastCenterKey = '';
+        var lastBoundsKey = '';
 
         map.on('click', function (e) {
           post({ type: 'mapTap', lat: e.latlng.lat, lng: e.latlng.lng });
@@ -159,21 +164,35 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
             });
           }
 
-          var baseZoom = state.zoom || 14;
-          var nextCenterKey = state.centerLat.toFixed(4) + ',' + state.centerLng.toFixed(4) + ',' + baseZoom + ',' + (state.bottomPadPx || 0);
-          if (lastCenterKey !== nextCenterKey) {
-            lastCenterKey = nextCenterKey;
-            // Shift visual center slightly upward when bottom floating card covers bottom of map
-            map.setView([state.centerLat, state.centerLng], baseZoom, { animate: false });
-            if (state.bottomPadPx && state.bottomPadPx > 20) {
-              map.panBy([0, Math.round(state.bottomPadPx * 0.35)], { animate: false });
+          var baseZoom = state.zoom || 12;
+          var fitPts = [[state.centerLat, state.centerLng]];
+          if (state.peerLiveSpot) fitPts.push([state.peerLiveSpot.lat, state.peerLiveSpot.lng]);
+          if (state.meetupSpot) fitPts.push([state.meetupSpot.lat, state.meetupSpot.lng]);
+          var usedFitBounds = false;
+          if (state.fitParticipants && fitPts.length >= 2) {
+            usedFitBounds = true;
+            var nextBoundsKey = fitPts.map(function (pt) { return pt[0].toFixed(3) + ',' + pt[1].toFixed(3); }).join('|');
+            if (lastBoundsKey !== nextBoundsKey) {
+              lastBoundsKey = nextBoundsKey;
+              map.fitBounds(L.latLngBounds(fitPts), { padding: [46, 46], maxZoom: 14, animate: false });
+            }
+          }
+          if (!usedFitBounds) {
+            var nextCenterKey = state.centerLat.toFixed(4) + ',' + state.centerLng.toFixed(4) + ',' + baseZoom + ',' + (state.bottomPadPx || 0);
+            if (lastCenterKey !== nextCenterKey) {
+              lastCenterKey = nextCenterKey;
+              // Shift visual center slightly upward when bottom floating card covers bottom of map
+              map.setView([state.centerLat, state.centerLng], baseZoom, { animate: false });
+              if (state.bottomPadPx && state.bottomPadPx > 20) {
+                map.panBy([0, Math.round(state.bottomPadPx * 0.35)], { animate: false });
+              }
             }
           }
 
           overlays.clearLayers();
 
           // Always show a visible Blinkit-style neighborhood radar zone circle around You, plus wider scan boundary if zoomed
-          var haloMeters = baseZoom >= 15 ? 420 : baseZoom === 14 ? 850 : baseZoom === 13 ? 1700 : baseZoom === 12 ? 3600 : (state.radiusKm || 25) * 1000;
+          var haloMeters = baseZoom >= 14 ? 700 : baseZoom === 13 ? 1300 : baseZoom === 12 ? 2600 : baseZoom === 11 ? 5200 : (state.radiusKm || 25) * 1000;
           L.circle([state.centerLat, state.centerLng], {
             radius: haloMeters,
             color: '#60A5FA',
@@ -205,13 +224,45 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           }
 
           if (state.meetupSpot) {
+            if (!state.routeCoordinates || state.routeCoordinates.length < 2) {
+              L.polyline([[state.centerLat, state.centerLng], [state.meetupSpot.lat, state.meetupSpot.lng]], {
+                color: '#6D28D9', weight: 4, opacity: 0.9
+              }).addTo(overlays);
+            }
+            if (state.meetupSpot.distFromYouText) {
+              var midYouLat = (state.centerLat + state.meetupSpot.lat) / 2;
+              var midYouLng = (state.centerLng + state.meetupSpot.lng) / 2;
+              var youTagIcon = L.divIcon({
+                className: '',
+                html: '<div class="dist-tag" style="background:#6D28D9">You → ' + String(state.meetupSpot.distFromYouText) + '</div>',
+                iconSize: [110, 20],
+                iconAnchor: [55, 10]
+              });
+              L.marker([midYouLat, midYouLng], { icon: youTagIcon, zIndexOffset: 750 }).addTo(overlays);
+            }
+            if (state.peerLiveSpot) {
+              L.polyline([[state.peerLiveSpot.lat, state.peerLiveSpot.lng], [state.meetupSpot.lat, state.meetupSpot.lng]], {
+                color: '#059669', weight: 3.5, dashArray: '6,5', opacity: 0.9
+              }).addTo(overlays);
+              if (state.meetupSpot.distFromPeerText) {
+                var midPeerLat = (state.peerLiveSpot.lat + state.meetupSpot.lat) / 2;
+                var midPeerLng = (state.peerLiveSpot.lng + state.meetupSpot.lng) / 2;
+                var peerTagIcon = L.divIcon({
+                  className: '',
+                  html: '<div class="dist-tag" style="background:#059669">Peer → ' + String(state.meetupSpot.distFromPeerText) + '</div>',
+                  iconSize: [110, 20],
+                  iconAnchor: [55, 10]
+                });
+                L.marker([midPeerLat, midPeerLng], { icon: peerTagIcon, zIndexOffset: 750 }).addTo(overlays);
+              }
+            }
             var spotIcon = L.divIcon({
               className: '',
               html: '<div class="spot-pill">📍 ' + String(state.meetupSpot.label || 'Meetup').slice(0, 22) + '</div>',
               iconSize: [140, 26],
               iconAnchor: [70, 13]
             });
-            L.marker([state.meetupSpot.lat, state.meetupSpot.lng], { icon: spotIcon }).addTo(overlays);
+            L.marker([state.meetupSpot.lat, state.meetupSpot.lng], { icon: spotIcon, zIndexOffset: 880 }).addTo(overlays);
           }
           if (state.peerLiveSpot) {
             var liveIcon = L.divIcon({
@@ -220,10 +271,25 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
               iconSize: [92, 66],
               iconAnchor: [46, 62]
             });
-            L.marker([state.peerLiveSpot.lat, state.peerLiveSpot.lng], { icon: liveIcon }).addTo(overlays);
-            if (!state.routeCoordinates || state.routeCoordinates.length < 2) {
+            L.marker([state.peerLiveSpot.lat, state.peerLiveSpot.lng], { icon: liveIcon, zIndexOffset: 860 }).addTo(overlays);
+            if (!state.meetupSpot && (!state.routeCoordinates || state.routeCoordinates.length < 2)) {
               L.polyline([[state.centerLat, state.centerLng], [state.peerLiveSpot.lat, state.peerLiveSpot.lng]], {
                 color: '#6D28D9', weight: 3, dashArray: '6,6'
+              }).addTo(overlays);
+              if (state.peerLiveSpot.distText) {
+                var midDirectLat = (state.centerLat + state.peerLiveSpot.lat) / 2;
+                var midDirectLng = (state.centerLng + state.peerLiveSpot.lng) / 2;
+                var directTag = L.divIcon({
+                  className: '',
+                  html: '<div class="dist-tag" style="background:#0F172A">↔ ' + String(state.peerLiveSpot.distText) + '</div>',
+                  iconSize: [96, 20],
+                  iconAnchor: [48, 10]
+                });
+                L.marker([midDirectLat, midDirectLng], { icon: directTag, zIndexOffset: 750 }).addTo(overlays);
+              }
+            } else if (state.meetupSpot) {
+              L.polyline([[state.centerLat, state.centerLng], [state.peerLiveSpot.lat, state.peerLiveSpot.lng]], {
+                color: '#64748B', weight: 2, dashArray: '4,6', opacity: 0.6
               }).addTo(overlays);
             }
           }
@@ -304,6 +370,7 @@ export function NativeMapCanvas({
   onRecenterPress,
   recenterBottomOffset = 14,
   fullBleed = false,
+  fitParticipants = false,
 }: {
   centerLat: number;
   centerLng: number;
@@ -328,6 +395,7 @@ export function NativeMapCanvas({
   onRecenterPress?: () => void;
   recenterBottomOffset?: number;
   fullBleed?: boolean;
+  fitParticipants?: boolean;
 }) {
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 360,
@@ -420,7 +488,7 @@ export function NativeMapCanvas({
     }
   };
 
-  const effectiveZoom = Math.max(7, Math.min(18, getZoomForRadius(radiusKm) + zoomOffset));
+  const effectiveZoom = Math.max(5, Math.min(18, getZoomForRadius(radiusKm) + zoomOffset));
   const bottomPadPx = fullBleed ? 120 : 0;
 
   const mapStateJson = useMemo(
@@ -431,6 +499,7 @@ export function NativeMapCanvas({
         radiusKm,
         zoom: effectiveZoom,
         bottomPadPx,
+        fitParticipants,
         mode,
         mapboxToken: mapboxToken || '',
         selectedRequestId: selectedRequestId || null,
@@ -462,6 +531,7 @@ export function NativeMapCanvas({
       centerLat,
       centerLng,
       effectiveZoom,
+      fitParticipants,
       mapboxToken,
       meetupSpot,
       mode,

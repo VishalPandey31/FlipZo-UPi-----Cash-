@@ -16,9 +16,99 @@ import {
   verifyMeetupOtp,
 } from '../services/matchingService.js';
 import { resolveParticipantExchangeRole } from '../services/exchangeProofService.js';
-import { emitToMatchRoom } from '../socket/index.js';
-import { findMapboxSafeSpotsAroundMidpoint } from '../services/mapsService.js';
+import { emitToMatchRoom, emitToUser } from '../socket/index.js';
+import {
+  findMapboxSafeSpotsAroundMidpoint,
+  reverseGeocodeLocation,
+  searchIndianPlaces,
+} from '../services/mapsService.js';
+import { estimateMeetupEtaMinutes } from '../services/spatialDispatch.js';
 import { AppError } from '../utils/AppError.js';
+import { haversineDistanceKm } from '../utils/security.js';
+
+function isValidCoordPair(coords?: number[]): coords is [number, number] {
+  return (
+    Array.isArray(coords) &&
+    coords.length === 2 &&
+    Number.isFinite(coords[0]) &&
+    Number.isFinite(coords[1]) &&
+    (coords[0] !== 0 || coords[1] !== 0)
+  );
+}
+
+async function resolveAcceptedMatchCoordinates(params: {
+  match: InstanceType<typeof Match>;
+  reqUser: IUser;
+  recUser: IUser;
+  viewerUserId: string;
+}): Promise<{
+  myLocation?: [number, number];
+  peerLocation?: [number, number];
+  peerAreaLabel?: string;
+  livePeerDistanceKm?: number;
+  livePeerEtaMinutes?: number;
+  myDistanceToMeetupKm?: number;
+  myEtaToMeetupMinutes?: number;
+  peerDistanceToMeetupKm?: number;
+  peerEtaToMeetupMinutes?: number;
+}> {
+  const { match, reqUser, recUser, viewerUserId } = params;
+  if (!['ACCEPTED', 'DISPUTED', 'COMPLETED'].includes(match.status)) {
+    return {};
+  }
+
+  const isRequester = reqUser._id.toString() === viewerUserId;
+  const meUser = isRequester ? reqUser : recUser;
+  const peerUser = isRequester ? recUser : reqUser;
+
+  let myCoords: [number, number] | undefined = isValidCoordPair(meUser.currentLocation?.coordinates)
+    ? [meUser.currentLocation!.coordinates[0], meUser.currentLocation!.coordinates[1]]
+    : undefined;
+  let peerCoords: [number, number] | undefined = isValidCoordPair(peerUser.currentLocation?.coordinates)
+    ? [peerUser.currentLocation!.coordinates[0], peerUser.currentLocation!.coordinates[1]]
+    : undefined;
+
+  if (!myCoords || !peerCoords) {
+    const reqs = await ExchangeRequest.find({ _id: { $in: match.requestIds } }).select(
+      'userId approximateLocation'
+    );
+    for (const r of reqs) {
+      if (!myCoords && r.userId.toString() === meUser._id.toString() && isValidCoordPair(r.approximateLocation?.coordinates)) {
+        myCoords = [r.approximateLocation.coordinates[0], r.approximateLocation.coordinates[1]];
+      }
+      if (!peerCoords && r.userId.toString() === peerUser._id.toString() && isValidCoordPair(r.approximateLocation?.coordinates)) {
+        peerCoords = [r.approximateLocation.coordinates[0], r.approximateLocation.coordinates[1]];
+      }
+    }
+  }
+
+  const livePeerDistanceKm =
+    myCoords && peerCoords ? haversineDistanceKm(myCoords, peerCoords) : match.distanceKm;
+  const livePeerEtaMinutes = estimateMeetupEtaMinutes(livePeerDistanceKm);
+
+  const meetupCoords = isValidCoordPair(match.meetupPoint?.coordinates)
+    ? [match.meetupPoint!.coordinates[0], match.meetupPoint!.coordinates[1]] as [number, number]
+    : undefined;
+
+  const myDistanceToMeetupKm =
+    meetupCoords && myCoords ? haversineDistanceKm(myCoords, meetupCoords) : undefined;
+  const peerDistanceToMeetupKm =
+    meetupCoords && peerCoords ? haversineDistanceKm(peerCoords, meetupCoords) : undefined;
+
+  return {
+    myLocation: myCoords,
+    peerLocation: peerCoords,
+    peerAreaLabel: peerUser.currentAreaLabel || peerUser.preferredMeetupArea,
+    livePeerDistanceKm,
+    livePeerEtaMinutes,
+    myDistanceToMeetupKm,
+    myEtaToMeetupMinutes:
+      myDistanceToMeetupKm !== undefined ? estimateMeetupEtaMinutes(myDistanceToMeetupKm) : undefined,
+    peerDistanceToMeetupKm,
+    peerEtaToMeetupMinutes:
+      peerDistanceToMeetupKm !== undefined ? estimateMeetupEtaMinutes(peerDistanceToMeetupKm) : undefined,
+  };
+}
 
 export const inviteMatchSchema = z.object({
   requesterRequestId: z.string().min(10),
@@ -207,6 +297,13 @@ export async function getMatchDetail(req: Request, res: Response): Promise<void>
   const record = await ExchangeRecord.findOne({ matchId: match._id });
 
   const isRequester = reqUser._id.toString() === userId;
+  const coordMetrics = await resolveAcceptedMatchCoordinates({
+    match,
+    reqUser,
+    recUser,
+    viewerUserId: userId,
+  });
+
   res.json({
     success: true,
     data: {
@@ -218,10 +315,25 @@ export async function getMatchDetail(req: Request, res: Response): Promise<void>
         direction: match.direction,
         agreedAmount: match.agreedAmount,
         distanceKm: match.distanceKm,
+        livePeerDistanceKm: coordMetrics.livePeerDistanceKm,
+        livePeerEtaMinutes: coordMetrics.livePeerEtaMinutes,
+        myLocation: coordMetrics.myLocation,
+        peerLocation: coordMetrics.peerLocation,
+        peerAreaLabel: coordMetrics.peerAreaLabel,
         matchScore: match.matchScore,
         scoreBreakdown: match.scoreBreakdown,
         status: match.status,
-        meetupPoint: match.meetupPoint,
+        meetupPoint: match.meetupPoint
+          ? {
+              label: match.meetupPoint.label,
+              coordinates: match.meetupPoint.coordinates,
+              proposedBy: match.meetupPoint.proposedBy?.toString(),
+              myDistanceToMeetupKm: coordMetrics.myDistanceToMeetupKm,
+              myEtaToMeetupMinutes: coordMetrics.myEtaToMeetupMinutes,
+              peerDistanceToMeetupKm: coordMetrics.peerDistanceToMeetupKm,
+              peerEtaToMeetupMinutes: coordMetrics.peerEtaToMeetupMinutes,
+            }
+          : undefined,
         meetupOtpVerified: match.meetupOtpVerified,
         meetupOtpVerifiedAt: match.meetupOtpVerifiedAt,
         meetupOtpCode: isRequester ? match.meetupOtpCode : undefined,
@@ -307,16 +419,69 @@ export async function setMeetupPoint(req: Request, res: Response): Promise<void>
     _id: matchId,
     $or: [{ requesterId: userId }, { receiverId: userId }],
     status: 'ACCEPTED',
-  });
+  })
+    .populate('requesterId')
+    .populate('receiverId');
 
   if (!match) {
     throw new AppError('Accepted match not found.', 404, 'MATCH_NOT_FOUND');
   }
 
+  let resolvedLabel = label.trim();
+  let resolvedLat = latitude;
+  let resolvedLng = longitude;
+
+  const reqUser = match.requesterId as unknown as IUser;
+  const recUser = match.receiverId as unknown as IUser;
+  const preMetrics = await resolveAcceptedMatchCoordinates({
+    match,
+    reqUser,
+    recUser,
+    viewerUserId: userId.toString(),
+  });
+
+  const biasLat =
+    preMetrics.myLocation && preMetrics.peerLocation
+      ? (preMetrics.myLocation[1] + preMetrics.peerLocation[1]) / 2
+      : preMetrics.myLocation?.[1] ?? preMetrics.peerLocation?.[1];
+  const biasLng =
+    preMetrics.myLocation && preMetrics.peerLocation
+      ? (preMetrics.myLocation[0] + preMetrics.peerLocation[0]) / 2
+      : preMetrics.myLocation?.[0] ?? preMetrics.peerLocation?.[0];
+
+  if (env.NODE_ENV !== 'test') {
+    if (resolvedLat !== undefined && resolvedLng !== undefined) {
+      if (/^(selected map point|pinned spot|map pin)$/i.test(resolvedLabel)) {
+        try {
+          const rev = await reverseGeocodeLocation(resolvedLat, resolvedLng);
+          if (rev?.areaLabel) resolvedLabel = rev.areaLabel;
+        } catch {
+          // Keep default label cleanly
+        }
+      }
+    } else {
+      try {
+        const searchRes = await searchIndianPlaces(resolvedLabel, biasLat, biasLng);
+        const top = searchRes.places[0];
+        if (top) {
+          resolvedLat = top.latitude;
+          resolvedLng = top.longitude;
+          if (!resolvedLabel || resolvedLabel.length < 4) {
+            resolvedLabel = top.label;
+          }
+        }
+      } catch {
+        // Leave coordinates unset if offline/unavailable
+      }
+    }
+  }
+
   match.meetupPoint = {
-    label,
+    label: resolvedLabel.slice(0, 160),
     coordinates:
-      latitude !== undefined && longitude !== undefined ? [longitude, latitude] : undefined,
+      resolvedLat !== undefined && resolvedLng !== undefined
+        ? [resolvedLng, resolvedLat]
+        : undefined,
     proposedBy: userId,
   };
   await match.save();
@@ -326,14 +491,36 @@ export async function setMeetupPoint(req: Request, res: Response): Promise<void>
     { $set: { completionStatus: 'MEETUP_PLANNED' } }
   );
 
-  emitToMatchRoom(match._id.toString(), 'match:meetup_updated', {
-    matchId: match._id.toString(),
-    meetupPoint: match.meetupPoint,
+  const postMetrics = await resolveAcceptedMatchCoordinates({
+    match,
+    reqUser,
+    recUser,
+    viewerUserId: userId.toString(),
   });
+
+  const payload = {
+    matchId: match._id.toString(),
+    meetupPoint: {
+      label: match.meetupPoint.label,
+      coordinates: match.meetupPoint.coordinates,
+      proposedBy: userId.toString(),
+    },
+  };
+  emitToMatchRoom(match._id.toString(), 'match:meetup_updated', payload);
+  emitToUser(reqUser._id.toString(), 'match:meetup_updated', payload);
+  emitToUser(recUser._id.toString(), 'match:meetup_updated', payload);
 
   res.json({
     success: true,
-    data: { meetupPoint: match.meetupPoint },
+    data: {
+      meetupPoint: {
+        ...payload.meetupPoint,
+        myDistanceToMeetupKm: postMetrics.myDistanceToMeetupKm,
+        myEtaToMeetupMinutes: postMetrics.myEtaToMeetupMinutes,
+        peerDistanceToMeetupKm: postMetrics.peerDistanceToMeetupKm,
+        peerEtaToMeetupMinutes: postMetrics.peerEtaToMeetupMinutes,
+      },
+    },
   });
 }
 

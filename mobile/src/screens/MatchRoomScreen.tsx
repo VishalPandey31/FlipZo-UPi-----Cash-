@@ -98,9 +98,27 @@ export function MatchRoomScreen({
         api.get(`/matches/${matchId}`),
         api.get(`/chat/${matchId}/messages`),
       ]);
-      setMatch(mRes.data.data.match);
+      const loadedMatch = mRes.data.data.match as ActiveMatchDetail;
+      setMatch(loadedMatch);
       setRecord(mRes.data.data.exchangeRecord);
       setMessages(cRes.data.data.messages || []);
+      if (loadedMatch.peerLocation?.length === 2) {
+        setPeerLiveLoc((prev) =>
+          prev || {
+            lat: loadedMatch.peerLocation![1],
+            lng: loadedMatch.peerLocation![0],
+            areaLabel: loadedMatch.peerAreaLabel,
+          }
+        );
+      }
+      if (loadedMatch.myLocation?.length === 2) {
+        setMyLiveCoords((prev) =>
+          prev || {
+            lat: loadedMatch.myLocation![1],
+            lng: loadedMatch.myLocation![0],
+          }
+        );
+      }
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
@@ -499,6 +517,35 @@ export function MatchRoomScreen({
         ? 2
         : 1;
   const meetupCoords = match.meetupPoint?.coordinates;
+  const resolvedMyCoords =
+    myLiveCoords ||
+    (match.myLocation?.length === 2
+      ? { lat: match.myLocation[1], lng: match.myLocation[0] }
+      : null);
+  const resolvedPeerCoords =
+    peerLiveLoc ||
+    (match.peerLocation?.length === 2
+      ? { lat: match.peerLocation[1], lng: match.peerLocation[0], areaLabel: match.peerAreaLabel }
+      : null);
+  const directDistKm =
+    resolvedMyCoords && resolvedPeerCoords
+      ? haversineKm(resolvedMyCoords.lat, resolvedMyCoords.lng, resolvedPeerCoords.lat, resolvedPeerCoords.lng)
+      : match.livePeerDistanceKm ?? match.distanceKm;
+  const myToMeetupKm =
+    resolvedMyCoords && meetupCoords?.length === 2
+      ? haversineKm(resolvedMyCoords.lat, resolvedMyCoords.lng, meetupCoords[1], meetupCoords[0])
+      : match.meetupPoint?.myDistanceToMeetupKm;
+  const peerToMeetupKm =
+    resolvedPeerCoords && meetupCoords?.length === 2
+      ? haversineKm(resolvedPeerCoords.lat, resolvedPeerCoords.lng, meetupCoords[1], meetupCoords[0])
+      : match.meetupPoint?.peerDistanceToMeetupKm;
+  const approxEta = (km?: number) => {
+    if (km === undefined) return undefined;
+    if (km <= 0.15) return 2;
+    if (km <= 0.8) return Math.max(2, Math.round(km * 12));
+    return Math.max(4, Math.round((km / 18) * 60 + 2));
+  };
+  const firstPeerName = legalName.split(' ')[0] || 'Peer';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -509,12 +556,8 @@ export function MatchRoomScreen({
         <View style={{ flex: 1 }}>
           <Text style={styles.topTitle}>{legalName}</Text>
           <Text style={styles.topSub}>
-            {formatINR(match.agreedAmount)} ·{' '}
-            {myLiveCoords && peerLiveLoc
-              ? `${formatDistanceCompact(
-                  haversineKm(myLiveCoords.lat, myLiveCoords.lng, peerLiveLoc.lat, peerLiveLoc.lng)
-                )} live`
-              : record?.completionStatus || match.status}
+            {formatINR(match.agreedAmount)} · {formatDistanceCompact(directDistKm)} away ·{' '}
+            {record?.completionStatus || match.status}
           </Text>
         </View>
         <Pressable
@@ -573,14 +616,10 @@ export function MatchRoomScreen({
             <View style={styles.meetupRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.meta}>
-                  Meetup Spot (
-                  {myLiveCoords && peerLiveLoc
-                    ? `${haversineKm(myLiveCoords.lat, myLiveCoords.lng, peerLiveLoc.lat, peerLiveLoc.lng).toFixed(1)} km live`
-                    : `${match.distanceKm.toFixed(1)} km away`}
-                  )
+                  You ↔ {firstPeerName}: {formatDistanceCompact(directDistKm)} (~{approxEta(directDistKm) ?? match.livePeerEtaMinutes ?? 5} min)
                 </Text>
-                <Text style={styles.cardTitle} numberOfLines={1}>
-                  {match.meetupPoint?.label || 'Public Meetup Point (Pick below or in chat)'}
+                <Text style={styles.cardTitle} numberOfLines={2}>
+                  {match.meetupPoint?.label || 'Tap map or pick a spot below to set Meetup Point'}
                 </Text>
               </View>
               <Pressable
@@ -597,36 +636,81 @@ export function MatchRoomScreen({
               </Pressable>
             </View>
 
+            {/* Two-Way Distance Board: Direct You <-> Peer + Each User's Place -> Meetup Location */}
+            <View style={styles.distBoardRow}>
+              <View style={styles.distPillSlate}>
+                <Text style={styles.distLabel}>YOU ↔ {firstPeerName.toUpperCase()}</Text>
+                <Text style={styles.distValue}>{formatDistanceCompact(directDistKm)}</Text>
+                <Text style={styles.distEta}>~{approxEta(directDistKm)} min apart</Text>
+              </View>
+              <View style={styles.distPillViolet}>
+                <Text style={styles.distLabel}>YOUR PLACE → SPOT</Text>
+                <Text style={[styles.distValue, { color: Colors.primaryDark }]}>
+                  {myToMeetupKm !== undefined ? formatDistanceCompact(myToMeetupKm) : 'Set Spot'}
+                </Text>
+                <Text style={styles.distEta}>
+                  {myToMeetupKm !== undefined ? `~${approxEta(myToMeetupKm)} min` : 'Tap map/chip'}
+                </Text>
+              </View>
+              <View style={styles.distPillEmerald}>
+                <Text style={styles.distLabel}>{firstPeerName.toUpperCase()} → SPOT</Text>
+                <Text style={[styles.distValue, { color: '#047857' }]}>
+                  {peerToMeetupKm !== undefined ? formatDistanceCompact(peerToMeetupKm) : 'Set Spot'}
+                </Text>
+                <Text style={styles.distEta}>
+                  {peerToMeetupKm !== undefined ? `~${approxEta(peerToMeetupKm)} min` : 'Auto-synced'}
+                </Text>
+              </View>
+            </View>
+
             {/* In-App Live Meetup & Peer Google Map right inside MatchRoom */}
-            {(myLiveCoords || meetupCoords) && (
-              <NativeMapCanvas
-                centerLat={myLiveCoords?.lat || meetupCoords?.[1] || 19.076}
-                centerLng={myLiveCoords?.lng || meetupCoords?.[0] || 72.8777}
-                radiusKm={Math.max(2, Math.ceil(match.distanceKm || 2))}
-                mode="google"
-                mapboxToken={MAPBOX_PUBLIC_TOKEN}
-                peers={[]}
-                meetupSpot={
-                  meetupCoords?.length === 2
-                    ? {
-                        lat: meetupCoords[1],
-                        lng: meetupCoords[0],
-                        label: match.meetupPoint?.label || 'Meetup Spot',
-                      }
-                    : null
-                }
-                peerLiveSpot={
-                  peerLiveLoc
-                    ? {
-                        lat: peerLiveLoc.lat,
-                        lng: peerLiveLoc.lng,
-                        label: `${legalName.split(' ')[0]} · Live`,
-                      }
-                    : null
-                }
-                height={180}
-                interactive
-              />
+            {(resolvedMyCoords || meetupCoords || resolvedPeerCoords) && (
+              <View style={{ gap: 4 }}>
+                <NativeMapCanvas
+                  centerLat={resolvedMyCoords?.lat || meetupCoords?.[1] || resolvedPeerCoords?.lat || 19.076}
+                  centerLng={resolvedMyCoords?.lng || meetupCoords?.[0] || resolvedPeerCoords?.lng || 72.8777}
+                  radiusKm={Math.max(2, Math.ceil(directDistKm || match.distanceKm || 2))}
+                  mode="google"
+                  mapboxToken={MAPBOX_PUBLIC_TOKEN}
+                  peers={[]}
+                  fitParticipants
+                  onSelectMapPoint={(lat, lng) => {
+                    if (!isTerminal) {
+                      void handleSetMeetupSpot('Selected Map Point', lat, lng);
+                    }
+                  }}
+                  meetupSpot={
+                    meetupCoords?.length === 2
+                      ? {
+                          lat: meetupCoords[1],
+                          lng: meetupCoords[0],
+                          label: match.meetupPoint?.label || 'Meetup Spot',
+                          distFromYouText:
+                            myToMeetupKm !== undefined ? formatDistanceCompact(myToMeetupKm) : undefined,
+                          distFromPeerText:
+                            peerToMeetupKm !== undefined ? formatDistanceCompact(peerToMeetupKm) : undefined,
+                        }
+                      : null
+                  }
+                  peerLiveSpot={
+                    resolvedPeerCoords
+                      ? {
+                          lat: resolvedPeerCoords.lat,
+                          lng: resolvedPeerCoords.lng,
+                          label: `${firstPeerName} · ${formatDistanceCompact(directDistKm)}`,
+                          distText: formatDistanceCompact(directDistKm),
+                        }
+                      : null
+                  }
+                  height={240}
+                  interactive
+                />
+                {!isTerminal ? (
+                  <Text style={styles.meta}>
+                    Tip: Tap anywhere on the map or pick a safe spot below to update Meetup Spot &amp; see live distances for both users.
+                  </Text>
+                ) : null}
+              </View>
             )}
 
             {!isTerminal && (
@@ -1240,6 +1324,13 @@ const styles = StyleSheet.create({
   splitAmt: { fontSize: 16, fontWeight: '900', color: Colors.navy },
   splitSub: { fontSize: 10, color: Colors.textMuted },
   meetupRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  distBoardRow: { flexDirection: 'row', gap: 6 },
+  distPillSlate: { flex: 1, backgroundColor: '#F8FAFC', borderRadius: 12, padding: 8, borderWidth: 1, borderColor: '#E2E8F0', gap: 1 },
+  distPillViolet: { flex: 1, backgroundColor: '#F5F3FF', borderRadius: 12, padding: 8, borderWidth: 1, borderColor: '#DDD6FE', gap: 1 },
+  distPillEmerald: { flex: 1, backgroundColor: '#ECFDF5', borderRadius: 12, padding: 8, borderWidth: 1, borderColor: '#A7F3D0', gap: 1 },
+  distLabel: { fontSize: 9, fontWeight: '900', color: Colors.textMuted },
+  distValue: { fontSize: 13, fontWeight: '900', color: Colors.navy },
+  distEta: { fontSize: 10, fontWeight: '700', color: Colors.textMuted },
   dirMapBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.primary, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10 },
   dirMapText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
   receiptCard: { backgroundColor: '#ECFDF5', borderRadius: 18, padding: 16, alignItems: 'center', gap: 6, borderWidth: 1, borderColor: '#A7F3D0' },

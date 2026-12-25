@@ -228,6 +228,18 @@ export function HomeScreen({
   }, [loadDashboardAndBroadcasts, socket]);
 
   useEffect(() => {
+    if (!msg) return;
+    const t = setTimeout(() => setMsg(''), 4500);
+    return () => clearTimeout(t);
+  }, [msg]);
+
+  useEffect(() => {
+    if (!err) return;
+    const t = setTimeout(() => setErr(''), 6500);
+    return () => clearTimeout(t);
+  }, [err]);
+
+  useEffect(() => {
     if (!isFocused) return;
     const timer = setInterval(() => {
       void loadDashboardAndBroadcasts();
@@ -1015,7 +1027,7 @@ const styles = StyleSheet.create({
   gpsRetryText: { color: '#FFF', fontSize: 12, fontWeight: '800' },
   floatErr: {
     position: 'absolute',
-    top: 72,
+    top: 102,
     left: 14,
     right: 14,
     backgroundColor: 'rgba(254, 242, 242, 0.96)',
@@ -1024,11 +1036,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    zIndex: 25,
+    elevation: 6,
   },
   floatErrText: { fontSize: 12, fontWeight: '700', color: Colors.danger, textAlign: 'center' },
   floatOk: {
     position: 'absolute',
-    top: 72,
+    top: 102,
     left: 14,
     right: 14,
     backgroundColor: 'rgba(236, 253, 245, 0.96)',
@@ -1037,6 +1051,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    zIndex: 25,
+    elevation: 6,
   },
   floatOkText: { fontSize: 12, fontWeight: '700', color: '#047857', textAlign: 'center' },
   floatingBottomCardWrap: {

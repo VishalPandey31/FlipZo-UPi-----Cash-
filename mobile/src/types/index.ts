@@ -107,11 +107,21 @@ export interface ActiveMatchDetail {
   direction: ExchangeDirection;
   agreedAmount: number;
   distanceKm: number;
+  livePeerDistanceKm?: number;
+  livePeerEtaMinutes?: number;
+  myLocation?: [number, number];
+  peerLocation?: [number, number];
+  peerAreaLabel?: string;
   matchScore: number;
   status: string;
   meetupPoint?: {
     label: string;
     coordinates?: [number, number];
+    proposedBy?: string;
+    myDistanceToMeetupKm?: number;
+    myEtaToMeetupMinutes?: number;
+    peerDistanceToMeetupKm?: number;
+    peerEtaToMeetupMinutes?: number;
   };
   meetupOtpVerified: boolean;
   meetupOtpCode?: string;
