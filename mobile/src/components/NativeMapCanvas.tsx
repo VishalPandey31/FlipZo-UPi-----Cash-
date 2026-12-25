@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
@@ -274,6 +275,9 @@ export function NativeMapCanvas({
   height,
   scanning = false,
   matchFound = false,
+  showRadarSweep = false,
+  onRecenterPress,
+  recenterBottomOffset = 14,
 }: {
   centerLat: number;
   centerLng: number;
@@ -294,6 +298,9 @@ export function NativeMapCanvas({
   height?: number;
   scanning?: boolean;
   matchFound?: boolean;
+  showRadarSweep?: boolean;
+  onRecenterPress?: () => void;
+  recenterBottomOffset?: number;
 }) {
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 360,
@@ -308,6 +315,24 @@ export function NativeMapCanvas({
   const pulseA = useRef(new Animated.Value(0)).current;
   const pulseB = useRef(new Animated.Value(0)).current;
   const blinkAnim = useRef(new Animated.Value(1)).current;
+  const radarSpin = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!scanning && !showRadarSweep) {
+      radarSpin.setValue(0);
+      return;
+    }
+    const spinLoop = Animated.loop(
+      Animated.timing(radarSpin, {
+        toValue: 1,
+        duration: scanning ? 2200 : 4200,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      })
+    );
+    spinLoop.start();
+    return () => spinLoop.stop();
+  }, [radarSpin, scanning, showRadarSweep]);
 
   useEffect(() => {
     if (!scanning) {
@@ -568,7 +593,49 @@ export function NativeMapCanvas({
         />
       )}
 
-      {/* 60fps Native Radar Scanning Ripples & Blinking Status Pill */}
+      {/* Blinkit-style Circular Sweeping Radar Scanner Badge at Top-Center */}
+      {(scanning || showRadarSweep) && (
+        <View pointerEvents="none" style={styles.topRadarCluster}>
+          <View style={[styles.radarDish, scanning && styles.radarDishActive]}>
+            <View style={styles.radarDishRing} />
+            <Animated.View
+              style={[
+                styles.radarSweepArm,
+                {
+                  transform: [
+                    {
+                      rotate: radarSpin.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', '360deg'],
+                      }),
+                    },
+                  ],
+                },
+              ]}
+            >
+              <View style={styles.radarSweepBeam} />
+            </Animated.View>
+            <View style={styles.radarDishDot} />
+          </View>
+          {scanning ? (
+            <View style={[styles.scanPillInline, matchFound && styles.scanPillFound]}>
+              <Animated.View
+                style={[
+                  styles.scanDot,
+                  { backgroundColor: matchFound || peers.length > 0 ? '#10B981' : '#F59E0B', opacity: blinkAnim },
+                ]}
+              />
+              <Text style={[styles.scanText, matchFound && { color: '#065F46' }]}>
+                {peers.length > 0
+                  ? `Found ${peers.length} nearby user${peers.length > 1 ? 's' : ''} (${radiusKm} km)`
+                  : `Finding nearby users (${radiusKm} km)...`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      )}
+
+      {/* 60fps Native Radar Scanning Ripples */}
       {scanning && (
         <>
           <Animated.View
@@ -597,21 +664,17 @@ export function NativeMapCanvas({
               },
             ]}
           />
-          <View pointerEvents="none" style={[styles.scanPill, matchFound && styles.scanPillFound]}>
-            <Animated.View
-              style={[
-                styles.scanDot,
-                { backgroundColor: matchFound || peers.length > 0 ? '#10B981' : '#F59E0B', opacity: blinkAnim },
-              ]}
-            />
-            <Text style={[styles.scanText, matchFound && { color: '#065F46' }]}>
-              {peers.length > 0
-                ? `Found ${peers.length} nearby user${peers.length > 1 ? 's' : ''} (${radiusKm} km)`
-                : `Finding nearby users within ${radiusKm} km...`}
-            </Text>
-          </View>
         </>
       )}
+
+      {onRecenterPress ? (
+        <Pressable
+          onPress={onRecenterPress}
+          style={[styles.recenterFab, { bottom: recenterBottomOffset }]}
+        >
+          <Ionicons name="locate" size={20} color="#0F172A" />
+        </Pressable>
+      ) : null}
 
       {/* Native Overlays (shown on Home radar preview or if WebView hasn't mounted yet) */}
       {(!showInteractiveWebView || !webMapReady) && (
@@ -773,5 +836,87 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: Colors.primaryDark,
+  },
+  topRadarCluster: {
+    position: 'absolute',
+    top: 12,
+    alignItems: 'center',
+    gap: 6,
+  },
+  radarDish: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    borderWidth: 2,
+    borderColor: '#93C5FD',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+    shadowColor: '#2563EB',
+    shadowOpacity: 0.24,
+    shadowRadius: 8,
+  },
+  radarDishActive: {
+    borderColor: '#6D28D9',
+    shadowColor: '#6D28D9',
+  },
+  radarDishRing: {
+    position: 'absolute',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 1.2,
+    borderColor: 'rgba(37, 99, 235, 0.4)',
+  },
+  radarSweepArm: {
+    position: 'absolute',
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+  },
+  radarSweepBeam: {
+    width: 2.5,
+    height: 18,
+    borderRadius: 2,
+    backgroundColor: '#2563EB',
+    opacity: 0.85,
+  },
+  radarDishDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#2563EB',
+  },
+  scanPillInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 6,
+  },
+  recenterFab: {
+    position: 'absolute',
+    right: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
 });

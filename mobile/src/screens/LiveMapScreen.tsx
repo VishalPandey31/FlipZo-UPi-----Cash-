@@ -434,8 +434,9 @@ export function LiveMapScreen({
                 setSelectedOnline(op);
               }}
               onSelectMapPoint={(lat, lng) => void updateMyPosition(lat, lng)}
-              interactive
+              interactive={isFocused}
               scanning={Boolean(activeRequest)}
+              showRadarSweep
               matchFound={visiblePeers.length > 0}
             />
 
