@@ -515,7 +515,7 @@ export function LiveMapScreen({
                 </Text>
               </Pressable>
               <Pressable
-                onPress={() => setMapMode(mapMode === 'radar' ? 'streets' : 'radar')}
+                onPress={() => setMapMode('radar')}
                 style={[styles.floatPill, (mapMode === 'radar' || mapMode === 'streets') && styles.floatPillActive]}
               >
                 <Text
@@ -524,7 +524,7 @@ export function LiveMapScreen({
                     (mapMode === 'radar' || mapMode === 'streets') && { color: '#FFF' },
                   ]}
                 >
-                  {mapMode === 'radar' ? 'Radar Dark' : 'Radar'}
+                  Tactical Radar
                 </Text>
               </Pressable>
               <Pressable

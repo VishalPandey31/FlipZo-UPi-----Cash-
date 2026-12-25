@@ -60,7 +60,13 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body, #map { width: 100%; height: 100%; background: #EEF2F6; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
-    #map.radar-mode .leaflet-tile-pane { filter: invert(92%) hue-rotate(192deg) brightness(95%) contrast(94%) saturate(110%); }
+    #map.radar-mode { background: #060D1A !important; }
+    #map.radar-mode .leaflet-tile-pane { filter: invert(93%) hue-rotate(190deg) brightness(80%) contrast(108%) saturate(55%); }
+    .radar-ring-label { background: rgba(6, 13, 26, 0.90); color: #38BDF8; font-size: 9px; font-weight: 900; padding: 2px 6px; border-radius: 99px; border: 1px solid rgba(56, 189, 248, 0.65); white-space: nowrap; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.45); }
+    .radar-sweep-cone { width: 200px; height: 200px; border-radius: 50%; background: conic-gradient(from 0deg, rgba(16,185,129,0.42) 0deg, rgba(56,189,248,0.16) 38deg, rgba(16,185,129,0) 75deg); animation: radarSweepSpin 2.6s linear infinite; pointer-events: none; }
+    @keyframes radarSweepSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes radarPulseDot { 0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.78); } 70% { box-shadow: 0 0 0 14px rgba(16, 185, 129, 0); } 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); } }
+    #map.radar-mode .peer-circle { animation: radarPulseDot 1.6s infinite; border-color: #10B981 !important; }
     .leaflet-marker-icon { position: absolute !important; z-index: 650 !important; background: transparent !important; border: none !important; }
     .leaflet-control-attribution { display: none !important; }
     .you-pin-wrap { position: relative; width: 96px; height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; pointer-events: none; }
@@ -177,24 +183,67 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
 
           overlays.clearLayers();
 
-          // Always show a visible Blinkit-style neighborhood radar zone circle around You, plus wider scan boundary if zoomed
-          var haloMeters = baseZoom >= 14 ? 700 : baseZoom === 13 ? 1300 : baseZoom === 12 ? 2600 : baseZoom === 11 ? 5200 : (state.radiusKm || 25) * 1000;
-          L.circle([state.centerLat, state.centerLng], {
-            radius: haloMeters,
-            color: '#60A5FA',
-            weight: 1.5,
-            fillColor: '#3B82F6',
-            fillOpacity: 0.16
-          }).addTo(overlays);
+          // Visual radar rings: Tactical Radar draws 3 concentric distance rings + crosshairs + sonar cone!
+          var scanKm = state.radiusKm || 5;
+          if (state.mode === 'radar') {
+            var coneIcon = L.divIcon({
+              className: '',
+              html: '<div class="radar-sweep-cone"></div>',
+              iconSize: [200, 200],
+              iconAnchor: [100, 100]
+            });
+            L.marker([state.centerLat, state.centerLng], { icon: coneIcon, interactive: false, zIndexOffset: 200 }).addTo(overlays);
 
-          if ((state.radiusKm || 5) * 1000 > haloMeters * 1.4) {
-            L.circle([state.centerLat, state.centerLng], {
-              radius: (state.radiusKm || 5) * 1000,
-              color: '#7C3AED',
-              weight: 1.5,
-              dashArray: '6,6',
-              fillOpacity: 0.04
+            var latSpan = scanKm / 111;
+            var lngSpan = scanKm / (111 * Math.max(0.2, Math.cos(state.centerLat * Math.PI / 180)));
+            L.polyline([[state.centerLat - latSpan, state.centerLng], [state.centerLat + latSpan, state.centerLng]], {
+              color: '#38BDF8', weight: 1, dashArray: '4,6', opacity: 0.45
             }).addTo(overlays);
+            L.polyline([[state.centerLat, state.centerLng - lngSpan], [state.centerLat, state.centerLng + lngSpan]], {
+              color: '#38BDF8', weight: 1, dashArray: '4,6', opacity: 0.45
+            }).addTo(overlays);
+
+            var ringMultipliers = [0.25, 0.6, 1];
+            ringMultipliers.forEach(function (mult, idx) {
+              var rKm = Math.max(0.5, Math.round(scanKm * mult * 10) / 10);
+              var ringColor = idx === 2 ? '#10B981' : '#38BDF8';
+              L.circle([state.centerLat, state.centerLng], {
+                radius: rKm * 1000,
+                color: ringColor,
+                weight: idx === 2 ? 2 : 1.3,
+                dashArray: idx === 2 ? '8,5' : '4,5',
+                fillColor: ringColor,
+                fillOpacity: idx === 0 ? 0.12 : 0.04
+              }).addTo(overlays);
+              var edgeLat = state.centerLat + (rKm / 111);
+              var lblText = rKm >= 1 ? (Math.round(rKm * 10) / 10) + ' km' : Math.round(rKm * 1000) + ' m';
+              var lblIcon = L.divIcon({
+                className: '',
+                html: '<div class="radar-ring-label">' + lblText + '</div>',
+                iconSize: [58, 18],
+                iconAnchor: [29, 9]
+              });
+              L.marker([edgeLat, state.centerLng], { icon: lblIcon, interactive: false, zIndexOffset: 420 }).addTo(overlays);
+            });
+          } else {
+            var haloMeters = baseZoom >= 14 ? 700 : baseZoom === 13 ? 1300 : baseZoom === 12 ? 2600 : baseZoom === 11 ? 5200 : (state.radiusKm || 25) * 1000;
+            L.circle([state.centerLat, state.centerLng], {
+              radius: haloMeters,
+              color: '#60A5FA',
+              weight: 1.5,
+              fillColor: '#3B82F6',
+              fillOpacity: 0.16
+            }).addTo(overlays);
+
+            if (scanKm * 1000 > haloMeters * 1.4) {
+              L.circle([state.centerLat, state.centerLng], {
+                radius: scanKm * 1000,
+                color: '#7C3AED',
+                weight: 1.5,
+                dashArray: '6,6',
+                fillOpacity: 0.04
+              }).addTo(overlays);
+            }
           }
 
           var youIcon = L.divIcon({
@@ -825,6 +874,14 @@ export function NativeMapCanvas({
         </View>
       )}
 
+      {/* Tactical Radar Live Indicator Pill */}
+      {mode === 'radar' ? (
+        <View pointerEvents="none" style={styles.tacticalBadge}>
+          <Ionicons name="radio" size={13} color="#38BDF8" />
+          <Text style={styles.tacticalBadgeText}>TACTICAL RADAR · {radiusKm} km</Text>
+        </View>
+      ) : null}
+
       {/* Right-Side Map Zoom + Re-center GPS Controls */}
       <View style={[styles.mapControlsCol, { bottom: recenterBottomOffset }]}>
         <Pressable onPress={() => handleZoomStep(1)} style={styles.zoomFab}>
@@ -1042,6 +1099,27 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#F8FAFC',
+  },
+  tacticalBadge: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(6, 13, 26, 0.88)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.5)',
+    elevation: 6,
+  },
+  tacticalBadgeText: {
+    color: '#38BDF8',
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.4,
   },
   mapControlsCol: {
     position: 'absolute',

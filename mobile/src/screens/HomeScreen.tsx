@@ -936,11 +936,11 @@ export function HomeScreen({
                 <Text style={[styles.radText, homeMapMode === 'google' && { color: '#FFF' }]}>Google Maps</Text>
               </Pressable>
               <Pressable
-                onPress={() => setHomeMapMode(homeMapMode === 'streets' ? 'radar' : 'streets')}
-                style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, (homeMapMode === 'streets' || homeMapMode === 'radar') && styles.radPillActive]}
+                onPress={() => setHomeMapMode('radar')}
+                style={[styles.radPill, { flex: 1, paddingVertical: 8, alignItems: 'center' }, (homeMapMode === 'radar' || homeMapMode === 'streets') && styles.radPillActive]}
               >
-                <Text style={[styles.radText, (homeMapMode === 'streets' || homeMapMode === 'radar') && { color: '#FFF' }]}>
-                  {homeMapMode === 'radar' ? 'Radar Dark' : 'Radar'}
+                <Text style={[styles.radText, (homeMapMode === 'radar' || homeMapMode === 'streets') && { color: '#FFF' }]}>
+                  Tactical Radar
                 </Text>
               </Pressable>
               <Pressable
