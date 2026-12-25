@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
   Linking,
   Platform,
   Pressable,
@@ -17,7 +17,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FraudShieldChecklist } from '../components/FraudShieldChecklist';
 import { CapturedPhoto, NativeCameraModal } from '../components/NativeCameraModal';
 import { NativeMapCanvas } from '../components/NativeMapCanvas';
@@ -44,6 +44,19 @@ export function MatchRoomScreen({
 }) {
   const { matchId } = route.params;
   const { user } = useAuth();
+  const insets = useSafeAreaInsets();
+  const [kbHeight, setKbHeight] = useState(0);
+
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEvt, (e) => setKbHeight(Math.max(0, e.endCoordinates.height)));
+    const s2 = Keyboard.addListener(hideEvt, () => setKbHeight(0));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
   const { coords: globalLiveCoords } = useLiveLocation();
   const { socket } = useSocket();
 
@@ -577,8 +590,8 @@ export function MatchRoomScreen({
         </Pressable>
       </View>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+      <View style={{ flex: 1, paddingBottom: kbHeight > 0 ? Math.max(0, kbHeight - insets.bottom) : 0 }}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {err ? <Text style={styles.errBox}>{err}</Text> : null}
           {notice ? <Text style={styles.okBox}>{notice}</Text> : null}
 
@@ -1161,7 +1174,7 @@ export function MatchRoomScreen({
             </View>
           )}
         </ScrollView>
-      </KeyboardAvoidingView>
+      </View>
 
       {receiptOpen && record ? (
         <View style={styles.receiptModalBg}>

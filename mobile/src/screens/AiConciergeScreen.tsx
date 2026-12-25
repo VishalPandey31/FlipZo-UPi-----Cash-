@@ -5,7 +5,9 @@ import * as Speech from 'expo-speech';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Animated,
+  Easing,
+  Keyboard,
   Linking,
   Platform,
   Pressable,
@@ -15,8 +17,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { API_BASE_URL, SERVER_ORIGIN } from '../config/env';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SERVER_ORIGIN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
@@ -44,6 +46,7 @@ interface ChatTurn {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  timeText?: string;
   candidates?: CandidateMatch[];
   activeRequestId?: string;
   complaint?: ComplaintCard;
@@ -58,40 +61,90 @@ interface CallHistoryRow {
   aiResolutionSummary?: string;
 }
 
-const PURPOSES: Array<{ id: CallPurpose; label: string; autoPrompt: string }> = [
+const PURPOSES: Array<{
+  id: CallPurpose;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  autoPrompt: string;
+}> = [
   {
     id: 'NO_MATCH_FOUND',
     label: 'Find Peer',
+    icon: 'locate',
     autoPrompt: 'Please check nearby compatible matches for me across a wider radius.',
   },
   {
     id: 'ACTIVE_MATCH_OTP',
     label: 'Match / OTP',
+    icon: 'key',
     autoPrompt: 'I need help with my active match, coordination, and 4-digit Meetup OTP.',
   },
   {
     id: 'VERIFICATION_HELP',
     label: 'KYC Help',
+    icon: 'shield-checkmark',
     autoPrompt: 'Please check my verification status and tell me what is pending.',
   },
   {
     id: 'EXCHANGE_DISPUTE',
     label: 'Dispute',
+    icon: 'alert-circle',
     autoPrompt: 'I have a payment or cash exchange dispute and need urgent help.',
   },
   {
     id: 'GENERAL_SUPPORT',
     label: 'General',
+    icon: 'help-buoy',
     autoPrompt: 'Hello FlipZo AI, explain how FlipZo safe meetup and limits work.',
   },
 ];
 
-const QUICK_PROMPTS = [
-  'Find nearby users within 10km',
-  'Check my active match & OTP status',
-  'How do I complete KYC approval faster?',
-  'Counterparty paid less / UPI dispute',
+const QUICK_CARDS: Array<{
+  title: string;
+  sub: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  color: string;
+  bg: string;
+  prompt: string;
+}> = [
+  {
+    title: 'Nearby Peers',
+    sub: 'Scan within 10km',
+    icon: 'radio',
+    color: '#6D28D9',
+    bg: '#F3EEFF',
+    prompt: 'Find nearby users within 10km',
+  },
+  {
+    title: 'Match & OTP',
+    sub: 'Active meetup status',
+    icon: 'key-outline',
+    color: '#059669',
+    bg: '#ECFDF5',
+    prompt: 'Check my active match & OTP status',
+  },
+  {
+    title: 'KYC Speedup',
+    sub: 'Aadhaar & PAN guide',
+    icon: 'shield-checkmark-outline',
+    color: '#2563EB',
+    bg: '#EFF6FF',
+    prompt: 'How do I complete KYC approval faster?',
+  },
+  {
+    title: 'Fraud / Dispute',
+    sub: 'Urgent payment help',
+    icon: 'warning-outline',
+    color: '#DC2626',
+    bg: '#FEF2F2',
+    prompt: 'Counterparty paid less / UPI dispute',
+  },
 ];
+
+function nowTimeLabel() {
+  const d = new Date();
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export function AiConciergeScreen({
   route,
@@ -107,7 +160,8 @@ export function AiConciergeScreen({
   navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const { user } = useAuth();
-  const [mode, setMode] = useState<'CALL' | 'CHAT'>(route?.params?.initialMode || 'CALL');
+  const insets = useSafeAreaInsets();
+  const [mode, setMode] = useState<'CALL' | 'CHAT'>(route?.params?.initialMode || 'CHAT');
   const [language, setLanguage] = useState<'HINGLISH' | 'ENGLISH' | 'MARATHI'>('HINGLISH');
   const [purpose, setPurpose] = useState<CallPurpose>(route?.params?.initialPurpose || 'NO_MATCH_FOUND');
   const [phoneInput, setPhoneInput] = useState(user?.phone || '');
@@ -126,9 +180,10 @@ export function AiConciergeScreen({
     {
       id: 'welcome',
       role: 'assistant',
+      timeText: nowTimeLabel(),
       content: route?.params?.peerName
         ? `Namaste! Aap ${route.params.peerName} ke meetup coordination ya safety help ke liye yahin FlipZo AI Voice Call ya Chat kar sakte ho.`
-        : 'Namaste! Main FlipZo AI Support Agent hoon. Aap match dhoondhne, KYC verification ya kisi dispute/fraud help ke liye live AI Voice Call ya Chat kar sakte ho.',
+        : 'Namaste! Main FlipZo AI Support Agent hoon. Aap match dhoondhne, KYC verification, ya kisi payment dispute ke liye mujhse Hinglish ya English me puch sakte ho!',
     },
   ]);
   const [input, setInput] = useState('');
@@ -137,7 +192,35 @@ export function AiConciergeScreen({
   const [invitingId, setInvitingId] = useState<string | null>(null);
   const [callNotice, setCallNotice] = useState('');
   const [err, setErr] = useState('');
+  const [kbHeight, setKbHeight] = useState(0);
+
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const orbPulse = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const subShow = Keyboard.addListener(showEvt, (e) => {
+      setKbHeight(Math.max(0, e.endCoordinates.height));
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 90);
+    });
+    const subHide = Keyboard.addListener(hideEvt, () => setKbHeight(0));
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(orbPulse, { toValue: 1, duration: 1200, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+        Animated.timing(orbPulse, { toValue: 0, duration: 1200, easing: Easing.in(Easing.quad), useNativeDriver: true }),
+      ])
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [orbPulse]);
 
   useEffect(() => {
     if (user?.phone && !phoneInput) setPhoneInput(user.phone);
@@ -165,7 +248,6 @@ export function AiConciergeScreen({
     return () => clearInterval(t);
   }, [callStage]);
 
-  // Live poll PSTN / Bolna / Twilio call state when ringing
   useEffect(() => {
     if (!activeCallId || callStage !== 'RINGING') return;
     const poll = setInterval(async () => {
@@ -175,7 +257,6 @@ export function AiConciergeScreen({
           provider?: string;
           status?: string;
           aiResolutionSummary?: string;
-          failureReason?: string;
         };
         if (cr?.status) setPstnStatus(cr.status);
         if (cr?.provider) setCallProvider(cr.provider);
@@ -185,7 +266,12 @@ export function AiConciergeScreen({
           if (cr.aiResolutionSummary) {
             setTurns((prev) => [
               ...prev,
-              { id: `pstn-${Date.now()}`, role: 'assistant', content: cr.aiResolutionSummary! },
+              {
+                id: `pstn-${Date.now()}`,
+                role: 'assistant',
+                timeText: nowTimeLabel(),
+                content: cr.aiResolutionSummary!,
+              },
             ]);
           }
           setCallStage('ENDED');
@@ -220,11 +306,17 @@ export function AiConciergeScreen({
       if (!text || sending) return;
       setErr('');
       const channel = forceChannel || (callStage === 'CONNECTED' || mode === 'CALL' ? 'VOICE_CALL' : 'CHAT');
-      const nextUserTurn: ChatTurn = { id: `${Date.now()}-u`, role: 'user', content: text };
+      const nextUserTurn: ChatTurn = {
+        id: `${Date.now()}-u`,
+        role: 'user',
+        timeText: nowTimeLabel(),
+        content: text,
+      };
       const updated = [...turns, nextUserTurn];
       setTurns(updated);
       if (!customText) setInput('');
       setSending(true);
+      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
 
       try {
         let coords: { latitude?: number; longitude?: number } = {};
@@ -261,6 +353,7 @@ export function AiConciergeScreen({
           {
             id: `${Date.now()}-a`,
             role: 'assistant',
+            timeText: nowTimeLabel(),
             content: reply,
             candidates: d?.candidates,
             activeRequestId: d?.activeRequestId,
@@ -306,6 +399,10 @@ export function AiConciergeScreen({
       setCallNotice(res.data?.data?.message || 'Connecting FlipZo AI Voice Support...');
       setMode('CALL');
       setCallStage('RINGING');
+      void api
+        .get('/ai/call/history')
+        .then((r) => setCallHistory(r.data?.data?.calls || []))
+        .catch(() => undefined);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
     } catch (e) {
       setErr(getApiErrorMessage(e));
@@ -336,7 +433,7 @@ export function AiConciergeScreen({
         .catch(() => undefined);
     }
     setCallStage('ENDED');
-    setCallNotice(`Call ended (${formatTimer(callSeconds)}). Conversation summary saved below.`);
+    setCallNotice(`Call ended (${formatTimer(callSeconds)}). Summary added to chat!`);
   };
 
   const inviteCandidate = async (cand: CandidateMatch, reqId?: string) => {
@@ -350,8 +447,12 @@ export function AiConciergeScreen({
         });
         setCallNotice(`Match invitation sent to ${cand.user.name}!`);
       } else {
-        const res = await api.post(`/requests/${cand.requestId}/accept-broadcast`, {});
-        navigation.navigate('MatchRoom', { matchId: res.data.data.match.id });
+        const res = await api.post(`/requests/${cand.requestId}/respond-broadcast`, {});
+        setCallNotice(
+          res.data?.data?.status === 'PENDING_OFFER'
+            ? `Offer sent to ${cand.user.name}!`
+            : 'Match offer submitted!'
+        );
       }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -364,17 +465,27 @@ export function AiConciergeScreen({
   const formatTimer = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
+  const keyboardLift = kbHeight > 0 ? Math.max(0, kbHeight - insets.bottom) : 0;
+  const showComposer = mode === 'CHAT' || callStage === 'CONNECTED';
+
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+      {/* Modern Header */}
       <View style={styles.topBar}>
         <Pressable onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={20} color={Colors.navy} />
         </Pressable>
+        <View style={styles.aiHeaderAvatar}>
+          <Ionicons name="sparkles" size={16} color="#FFF" />
+        </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.topTitle}>FlipZo AI Call &amp; Chat</Text>
-          <Text style={styles.topSub}>
-            {pstnReady ? 'Phone + In-App Voice Ready' : '24×7 In-App Voice & Fraud Help'}
-          </Text>
+          <Text style={styles.topTitle}>FlipZo AI Concierge</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <View style={styles.onlineDotSmall} />
+            <Text style={styles.topSub}>
+              {pstnReady ? '24×7 AI Voice & Chat Ready' : 'Online · Instant Hinglish AI'}
+            </Text>
+          </View>
         </View>
         <View style={styles.langRow}>
           {(['HINGLISH', 'ENGLISH'] as const).map((l) => (
@@ -391,54 +502,79 @@ export function AiConciergeScreen({
         </View>
       </View>
 
-      {/* Mode Tabs */}
-      <View style={styles.modeSwitchRow}>
-        <Pressable
-          onPress={() => setMode('CALL')}
-          style={[styles.modeTab, mode === 'CALL' && styles.modeTabActive]}
-        >
-          <Ionicons name="call" size={14} color={mode === 'CALL' ? '#FFF' : Colors.navy} />
-          <Text style={[styles.modeTabText, mode === 'CALL' && { color: '#FFF' }]}>AI Voice Call</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setMode('CHAT')}
-          style={[styles.modeTab, mode === 'CHAT' && styles.modeTabActive]}
-        >
-          <Ionicons name="chatbubbles" size={14} color={mode === 'CHAT' ? '#FFF' : Colors.navy} />
-          <Text style={[styles.modeTabText, mode === 'CHAT' && { color: '#FFF' }]}>AI Live Chat</Text>
-        </Pressable>
+      {/* Segmented Modern Pill Switcher */}
+      <View style={styles.segmentWrap}>
+        <View style={styles.segmentTrack}>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              setMode('CALL');
+            }}
+            style={[styles.segmentBtn, mode === 'CALL' && styles.segmentBtnActive]}
+          >
+            <Ionicons name="call" size={14} color={mode === 'CALL' ? '#FFF' : Colors.navy} />
+            <Text style={[styles.segmentText, mode === 'CALL' && { color: '#FFF' }]}>AI Voice Studio</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setMode('CHAT')}
+            style={[styles.segmentBtn, mode === 'CHAT' && styles.segmentBtnActive]}
+          >
+            <Ionicons name="chatbubbles" size={14} color={mode === 'CHAT' ? '#FFF' : Colors.navy} />
+            <Text style={[styles.segmentText, mode === 'CHAT' && { color: '#FFF' }]}>AI Live Chat</Text>
+          </Pressable>
+        </View>
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <View style={{ flex: 1, paddingBottom: keyboardLift }}>
         <ScrollView
           ref={scrollRef}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          onContentSizeChange={() => {
+            if (mode === 'CHAT') scrollRef.current?.scrollToEnd({ animated: true });
+          }}
         >
-          {err ? <Text style={styles.errText}>{err}</Text> : null}
-          {callNotice ? <Text style={styles.okText}>{callNotice}</Text> : null}
+          {err ? (
+            <View style={styles.errCard}>
+              <Ionicons name="alert-circle" size={16} color={Colors.danger} />
+              <Text style={styles.errText}>{err}</Text>
+            </View>
+          ) : null}
+          {callNotice ? (
+            <View style={styles.okCard}>
+              <Ionicons name="checkmark-circle" size={16} color={Colors.success} />
+              <Text style={styles.okText}>{callNotice}</Text>
+            </View>
+          ) : null}
 
-          {/* RINGING STATE */}
+          {/* VOICE CALL STUDIO */}
           {mode === 'CALL' && callStage === 'RINGING' && (
-            <View style={styles.activeCallCard}>
-              <View style={styles.ringCircle}>
-                <Ionicons name="call" size={34} color="#FFF" />
-              </View>
-              <Text style={styles.activeCallTitle}>
+            <View style={styles.voiceHeroCard}>
+              <Animated.View
+                style={[
+                  styles.orbOuterRing,
+                  {
+                    transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.18] }) }],
+                  },
+                ]}
+              >
+                <View style={styles.orbInnerCircle}>
+                  <Ionicons name="call" size={32} color="#FFF" />
+                </View>
+              </Animated.View>
+              <Text style={styles.voiceHeroTitle}>
                 {callProvider === 'in-app-ai-call'
-                  ? 'Incoming FlipZo AI Voice Call'
+                  ? 'Incoming FlipZo AI Call'
                   : `Calling ${phoneInput} (${pstnStatus})...`}
               </Text>
-              <Text style={styles.activeCallSub}>
-                Purpose: {purpose} · Language: {language}
+              <Text style={styles.voiceHeroSub}>
+                Topic: {PURPOSES.find((p) => p.id === purpose)?.label} · Language: {language}
               </Text>
               <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 6 }}>
                 <Pressable onPress={answerInAppCall} style={[styles.answerBtn, { flex: 1 }]}>
                   <Ionicons name="call" size={16} color="#FFF" />
-                  <Text style={styles.answerText}>Answer Voice Call</Text>
+                  <Text style={styles.answerText}>Answer Live AI Call</Text>
                 </Pressable>
                 <Pressable onPress={endInAppCall} style={styles.declineCallBtn}>
                   <Ionicons name="close" size={18} color="#FFF" />
@@ -447,19 +583,28 @@ export function AiConciergeScreen({
             </View>
           )}
 
-          {/* CONNECTED LIVE CALL STATE */}
           {mode === 'CALL' && callStage === 'CONNECTED' && (
-            <View style={styles.activeCallCard}>
-              <View style={[styles.ringCircle, { backgroundColor: Colors.success }]}>
-                <Ionicons name={isSpeaking ? 'volume-high' : 'mic'} size={34} color="#FFF" />
-              </View>
-              <Text style={styles.activeCallTitle}>Connected · {formatTimer(callSeconds)}</Text>
-              <Text style={styles.activeCallSub}>
+            <View style={styles.voiceHeroCard}>
+              <Animated.View
+                style={[
+                  styles.orbOuterRing,
+                  {
+                    borderColor: 'rgba(16, 185, 129, 0.55)',
+                    transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.15] }) }],
+                  },
+                ]}
+              >
+                <View style={[styles.orbInnerCircle, { backgroundColor: '#10B981' }]}>
+                  <Ionicons name={isSpeaking ? 'volume-high' : 'mic'} size={32} color="#FFF" />
+                </View>
+              </Animated.View>
+              <Text style={styles.voiceHeroTitle}>Live Voice · {formatTimer(callSeconds)}</Text>
+              <Text style={styles.voiceHeroSub}>
                 {isSpeaking
-                  ? 'FlipZo AI is speaking...'
-                  : 'Ask anything below — AI will reply with live voice'}
+                  ? 'FlipZo AI bol raha hai...'
+                  : 'Neeche type karein — AI voice me reply karega'}
               </Text>
-              <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 4 }}>
+              <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 6 }}>
                 <Pressable
                   onPress={() => {
                     const nextMuted = !voiceMuted;
@@ -469,7 +614,7 @@ export function AiConciergeScreen({
                   style={[styles.ctrlBtn, { flex: 1 }, voiceMuted && { backgroundColor: '#F59E0B' }]}
                 >
                   <Ionicons name={voiceMuted ? 'volume-mute' : 'volume-high'} size={16} color="#FFF" />
-                  <Text style={styles.answerText}>{voiceMuted ? 'Unmute Voice' : 'Speaker On'}</Text>
+                  <Text style={styles.answerText}>{voiceMuted ? 'Muted' : 'Speaker On'}</Text>
                 </Pressable>
                 <Pressable onPress={endInAppCall} style={[styles.declineCallBtn, { flex: 1, borderRadius: 14 }]}>
                   <Ionicons name="call" size={16} color="#FFF" />
@@ -479,173 +624,298 @@ export function AiConciergeScreen({
             </View>
           )}
 
-          {/* CALL SETUP CARD */}
           {mode === 'CALL' && (callStage === 'SETUP' || callStage === 'ENDED') && (
-            <View style={styles.callCard}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Ionicons name="call" size={18} color="#FFF" />
-                <Text style={styles.callTitle}>
-                  {callStage === 'ENDED' ? 'Call Again / Choose Topic' : 'Start Live AI Support Call'}
+            <View style={{ gap: 12 }}>
+              <View style={styles.voiceHeroCard}>
+                <Animated.View
+                  style={[
+                    styles.orbOuterRing,
+                    {
+                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.1] }) }],
+                    },
+                  ]}
+                >
+                  <View style={styles.orbInnerCircle}>
+                    <Ionicons name="mic" size={30} color="#FFF" />
+                  </View>
+                </Animated.View>
+                <Text style={styles.voiceHeroTitle}>
+                  {callStage === 'ENDED' ? 'Voice Session Complete' : 'FlipZo Live AI Voice Studio'}
                 </Text>
-              </View>
-              <View style={styles.purposeRow}>
-                {PURPOSES.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    onPress={() => setPurpose(p.id)}
-                    style={[styles.purposeChip, purpose === p.id && styles.purposeChipActive]}
-                  >
-                    <Text style={[styles.purposeText, purpose === p.id && { color: Colors.primaryDark }]}>
-                      {p.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <TextInput
-                  value={phoneInput}
-                  onChangeText={setPhoneInput}
-                  keyboardType="phone-pad"
-                  placeholder="+919876543210"
-                  placeholderTextColor="#CBD5E1"
-                  style={styles.phoneInput}
-                />
-                <Pressable onPress={requestCallback} disabled={calling} style={styles.callBtn}>
-                  {calling ? (
-                    <ActivityIndicator size="small" color={Colors.primaryDark} />
-                  ) : (
-                    <Text style={styles.callBtnText}>Call Now</Text>
-                  )}
+                <Text style={styles.voiceHeroSub}>
+                  Instant Hindi/English AI call ya apne phone par callback paayein
+                </Text>
+
+                <Pressable onPress={answerInAppCall} style={styles.instantCallPrimaryBtn}>
+                  <Ionicons name="radio" size={17} color="#FFF" />
+                  <Text style={styles.instantCallPrimaryText}>Start Instant In-App AI Call →</Text>
                 </Pressable>
               </View>
-              <Pressable onPress={answerInAppCall} style={styles.instantVoiceLink}>
-                <Ionicons name="mic" size={14} color="#EDE9FE" />
-                <Text style={styles.instantVoiceText}>Or Answer Instant In-App Voice Call Right Now →</Text>
-              </Pressable>
+
+              <View style={styles.sectionCard}>
+                <Text style={styles.sectionHeading}>Select Topic</Text>
+                <View style={styles.purposeRow}>
+                  {PURPOSES.map((p) => (
+                    <Pressable
+                      key={p.id}
+                      onPress={() => setPurpose(p.id)}
+                      style={[styles.purposeChip, purpose === p.id && styles.purposeChipActive]}
+                    >
+                      <Ionicons
+                        name={p.icon}
+                        size={13}
+                        color={purpose === p.id ? '#FFF' : Colors.primaryDark}
+                      />
+                      <Text style={[styles.purposeText, purpose === p.id && { color: '#FFF' }]}>
+                        {p.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <Text style={[styles.sectionHeading, { marginTop: 4 }]}>Phone Callback Number</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput
+                    value={phoneInput}
+                    onChangeText={setPhoneInput}
+                    keyboardType="phone-pad"
+                    placeholder="+919876543210"
+                    placeholderTextColor="#94A3B8"
+                    style={styles.phoneInputLight}
+                  />
+                  <Pressable onPress={requestCallback} disabled={calling} style={styles.callbackBtn}>
+                    {calling ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <>
+                        <Ionicons name="call-outline" size={15} color="#FFF" />
+                        <Text style={styles.callbackBtnText}>Call Me</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+
+              {callHistory.length > 0 && (
+                <View style={styles.sectionCard}>
+                  <Text style={styles.sectionHeading}>Recent Support Calls ({callHistory.length})</Text>
+                  {callHistory.slice(0, 4).map((ch) => (
+                    <View key={ch._id} style={styles.histRow}>
+                      <View style={styles.histIcon}>
+                        <Ionicons name="call-outline" size={14} color={Colors.primaryDark} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.histTitle} numberOfLines={1}>
+                          {ch.purpose.replace(/_/g, ' ')}
+                        </Text>
+                        <Text style={styles.histSub} numberOfLines={1}>
+                          {ch.phone} · {ch.provider}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.histBadgePill,
+                          ch.status === 'COMPLETED' && { backgroundColor: '#DCFCE7' },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.histBadgeText,
+                            ch.status === 'COMPLETED' && { color: '#065F46' },
+                          ]}
+                        >
+                          {ch.status}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           )}
 
-          {/* Quick Prompts */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 2 }}>
-            {QUICK_PROMPTS.map((q) => (
-              <Pressable key={q} onPress={() => void sendMessage(q)} style={styles.quickChip}>
-                <Text style={styles.quickText}>{q}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-
-          {/* Chat & Call Transcript Thread + Actionable Match / Complaint Cards */}
-          <View style={styles.chatBox}>
-            {turns.map((t) => (
-              <View key={t.id} style={{ gap: 8 }}>
-                <View style={[styles.bubble, t.role === 'user' ? styles.userBubble : styles.aiBubble]}>
-                  <Text style={[styles.bubbleText, t.role === 'user' && { color: '#FFF' }]}>
-                    {t.content}
-                  </Text>
-                </View>
-
-                {t.candidates && t.candidates.length > 0 && (
-                  <View style={{ gap: 8 }}>
-                    {t.candidates.slice(0, 3).map((c) => (
-                      <View key={c.requestId} style={styles.candCard}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.candName}>
-                            {c.user.verifiedLegalName || c.user.name} · {formatINR(c.agreedAmount)}
-                          </Text>
-                          <Text style={styles.candMeta}>
-                            {formatDistanceCompact(c.distanceKm)} away · ★ {c.user.reputation?.score?.toFixed(1) || '5.0'} · {c.areaLabel}
-                          </Text>
-                        </View>
-                        <Pressable
-                          onPress={() => void inviteCandidate(c, t.activeRequestId)}
-                          disabled={invitingId === c.requestId}
-                          style={styles.inviteBtn}
-                        >
-                          <Text style={styles.inviteText}>
-                            {invitingId === c.requestId ? 'Sending...' : 'Invite'}
-                          </Text>
-                        </Pressable>
+          {/* LIVE CHAT WORKSPACE */}
+          {(mode === 'CHAT' || callStage === 'CONNECTED') && (
+            <View style={{ gap: 12 }}>
+              {/* Creative 2x2 Quick Prompts Grid on fresh chat */}
+              {mode === 'CHAT' && turns.length <= 1 ? (
+                <View style={styles.quickGrid}>
+                  {QUICK_CARDS.map((card) => (
+                    <Pressable
+                      key={card.title}
+                      onPress={() => void sendMessage(card.prompt)}
+                      style={styles.quickGridCard}
+                    >
+                      <View style={[styles.quickGridIcon, { backgroundColor: card.bg }]}>
+                        <Ionicons name={card.icon} size={18} color={card.color} />
                       </View>
+                      <Text style={styles.quickGridTitle}>{card.title}</Text>
+                      <Text style={styles.quickGridSub}>{card.sub}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {QUICK_CARDS.map((card) => (
+                      <Pressable
+                        key={card.title}
+                        onPress={() => void sendMessage(card.prompt)}
+                        style={styles.quickChip}
+                      >
+                        <Ionicons name={card.icon} size={13} color={card.color} />
+                        <Text style={styles.quickText}>{card.title}</Text>
+                      </Pressable>
                     ))}
                   </View>
-                )}
+                </ScrollView>
+              )}
 
-                {t.complaint && (
-                  <View style={styles.complaintCard}>
-                    <Text style={styles.complaintTitle}>
-                      Fraud Complaint Raised · {t.complaint.complaintCode}
-                    </Text>
-                    <Text style={styles.complaintSub}>
-                      Helpline: {t.complaint.helpline} · Cyber Portal ready
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                      <Pressable
-                        onPress={() => {
-                          const url = t.complaint!.pdfUrl.startsWith('http')
-                            ? t.complaint!.pdfUrl
-                            : `${SERVER_ORIGIN}${t.complaint!.pdfUrl}`;
-                          void Linking.openURL(url);
-                        }}
-                        style={[styles.complaintBtn, { flex: 1 }]}
-                      >
-                        <Text style={styles.complaintBtnText}>Download PDF</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => void Linking.openURL(t.complaint!.cyberPortalUrl || 'https://cybercrime.gov.in')}
-                        style={[styles.complaintBtn, { flex: 1, backgroundColor: '#1E293B' }]}
-                      >
-                        <Text style={styles.complaintBtnText}>1930 Portal</Text>
-                      </Pressable>
+              {/* Message Thread */}
+              <View style={styles.chatBox}>
+                {turns.map((t) => {
+                  const isUser = t.role === 'user';
+                  return (
+                    <View key={t.id} style={{ gap: 8 }}>
+                      <View style={[styles.msgRow, isUser && styles.msgRowUser]}>
+                        {!isUser ? (
+                          <View style={styles.botAvatarBadge}>
+                            <Ionicons name="sparkles" size={13} color="#FFF" />
+                          </View>
+                        ) : null}
+                        <View
+                          style={[
+                            styles.bubble,
+                            isUser ? styles.userBubble : styles.aiBubble,
+                          ]}
+                        >
+                          <Text style={[styles.bubbleText, isUser && { color: '#FFF' }]}>
+                            {t.content}
+                          </Text>
+                          {t.timeText ? (
+                            <Text style={[styles.timeText, isUser && { color: '#DDD6FE' }]}>
+                              {t.timeText}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </View>
+
+                      {t.candidates && t.candidates.length > 0 && (
+                        <View style={{ gap: 8, paddingLeft: 36 }}>
+                          {t.candidates.slice(0, 3).map((c) => (
+                            <View key={c.requestId} style={styles.candCard}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.candName}>
+                                  {c.user.verifiedLegalName || c.user.name} · {formatINR(c.agreedAmount)}
+                                </Text>
+                                <Text style={styles.candMeta}>
+                                  {formatDistanceCompact(c.distanceKm)} away · ★ {c.user.reputation?.score?.toFixed(1) || '5.0'} · {c.areaLabel}
+                                </Text>
+                              </View>
+                              <Pressable
+                                onPress={() => void inviteCandidate(c, t.activeRequestId)}
+                                disabled={invitingId === c.requestId}
+                                style={styles.inviteBtn}
+                              >
+                                <Text style={styles.inviteText}>
+                                  {invitingId === c.requestId ? 'Sending...' : 'Invite'}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          ))}
+                        </View>
+                      )}
+
+                      {t.complaint && (
+                        <View style={[styles.complaintCard, { marginLeft: 36 }]}>
+                          <Text style={styles.complaintTitle}>
+                            Fraud Complaint Raised · {t.complaint.complaintCode}
+                          </Text>
+                          <Text style={styles.complaintSub}>
+                            Helpline: {t.complaint.helpline} · Cyber Portal ready
+                          </Text>
+                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                            <Pressable
+                              onPress={() => {
+                                const url = t.complaint!.pdfUrl.startsWith('http')
+                                  ? t.complaint!.pdfUrl
+                                  : `${SERVER_ORIGIN}${t.complaint!.pdfUrl}`;
+                                void Linking.openURL(url);
+                              }}
+                              style={[styles.complaintBtn, { flex: 1 }]}
+                            >
+                              <Text style={styles.complaintBtnText}>Download PDF</Text>
+                            </Pressable>
+                            <Pressable
+                              onPress={() =>
+                                void Linking.openURL(
+                                  t.complaint!.cyberPortalUrl || 'https://cybercrime.gov.in'
+                                )
+                              }
+                              style={[styles.complaintBtn, { flex: 1, backgroundColor: '#1E293B' }]}
+                            >
+                              <Text style={styles.complaintBtnText}>1930 Portal</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+                {sending && (
+                  <View style={styles.msgRow}>
+                    <View style={styles.botAvatarBadge}>
+                      <Ionicons name="sparkles" size={13} color="#FFF" />
+                    </View>
+                    <View style={[styles.bubble, styles.aiBubble, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                      <ActivityIndicator size="small" color={Colors.primary} />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.textMuted }}>
+                        FlipZo AI is typing...
+                      </Text>
                     </View>
                   </View>
                 )}
               </View>
-            ))}
-            {sending && (
-              <View style={[styles.bubble, styles.aiBubble]}>
-                <ActivityIndicator size="small" color={Colors.primary} />
-              </View>
-            )}
-          </View>
-
-          {callHistory.length > 0 && mode === 'CALL' && callStage === 'SETUP' && (
-            <View style={styles.histCard}>
-              <Text style={styles.histHead}>Recent Support Calls ({callHistory.length})</Text>
-              {callHistory.slice(0, 3).map((ch) => (
-                <View key={ch._id} style={styles.histRow}>
-                  <Text style={styles.histSub} numberOfLines={1}>
-                    {ch.purpose} · {ch.phone}
-                  </Text>
-                  <Text style={styles.histBadge}>{ch.status}</Text>
-                </View>
-              ))}
             </View>
           )}
         </ScrollView>
 
-        <View style={styles.inputBar}>
-          <TextInput
-            value={input}
-            onChangeText={setInput}
-            placeholder={
-              callStage === 'CONNECTED'
-                ? 'Type during voice call — AI replies aloud...'
-                : 'Ask FlipZo AI anything (or type in Hinglish)...'
-            }
-            style={styles.chatInput}
-            onSubmitEditing={() => void sendMessage()}
-          />
-          <Pressable onPress={() => void sendMessage()} disabled={sending} style={styles.sendBtn}>
-            <Ionicons name="send" size={18} color="#FFF" />
-          </Pressable>
-        </View>
-      </KeyboardAvoidingView>
+        {/* Floating Composer Always Seated Directly Above Android Keyboard */}
+        {showComposer ? (
+          <View style={styles.inputBar}>
+            <TextInput
+              value={input}
+              onChangeText={setInput}
+              placeholder={
+                callStage === 'CONNECTED'
+                  ? 'Type during voice call — AI replies aloud...'
+                  : 'Ask FlipZo AI anything in Hinglish / EN...'
+              }
+              placeholderTextColor="#94A3B8"
+              style={styles.chatInput}
+              returnKeyType="send"
+              onFocus={() => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 140)}
+              onSubmitEditing={() => void sendMessage()}
+            />
+            <Pressable
+              onPress={() => void sendMessage()}
+              disabled={sending || !input.trim()}
+              style={[
+                styles.sendBtn,
+                (!input.trim() || sending) && { opacity: 0.55 },
+              ]}
+            >
+              <Ionicons name="send" size={17} color="#FFF" />
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: Colors.bg },
+  safe: { flex: 1, backgroundColor: '#F5F3FF' },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -654,202 +924,342 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     backgroundColor: '#FFF',
     borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
+    borderBottomColor: '#EDE9FE',
   },
   backBtn: { padding: 6 },
-  topTitle: { fontSize: 16, fontWeight: '900', color: Colors.navy },
-  topSub: { fontSize: 11, color: Colors.textMuted },
+  aiHeaderAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  onlineDotSmall: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#10B981',
+  },
+  topTitle: { fontSize: 15, fontWeight: '900', color: Colors.navy },
+  topSub: { fontSize: 11, fontWeight: '600', color: '#059669' },
   langRow: { flexDirection: 'row', gap: 4 },
-  langPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: '#F1F5F9' },
+  langPill: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 9, backgroundColor: '#F1F5F9' },
   langPillActive: { backgroundColor: Colors.primary },
-  langText: { fontSize: 10, fontWeight: '800', color: Colors.navy },
-  modeSwitchRow: {
-    flexDirection: 'row',
-    gap: 8,
+  langText: { fontSize: 10, fontWeight: '900', color: Colors.navy },
+  segmentWrap: {
     paddingHorizontal: 14,
     paddingVertical: 8,
     backgroundColor: '#FFF',
     borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
+    borderBottomColor: '#EDE9FE',
   },
-  modeTab: {
+  segmentTrack: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 14,
+    padding: 3,
+    gap: 4,
+  },
+  segmentBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: '#F1F5F9',
+    paddingVertical: 9,
+    borderRadius: 11,
   },
-  modeTabActive: { backgroundColor: Colors.primary },
-  modeTabText: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  segmentBtnActive: { backgroundColor: Colors.primary },
+  segmentText: { fontSize: 12, fontWeight: '900', color: Colors.navy },
   scroll: { padding: 14, gap: 12, paddingBottom: 20 },
-  errText: { backgroundColor: Colors.dangerBg, color: Colors.danger, padding: 10, borderRadius: 12, fontSize: 12, fontWeight: '700' },
-  okText: { backgroundColor: Colors.successBg, color: Colors.success, padding: 10, borderRadius: 12, fontSize: 12, fontWeight: '700' },
-  activeCallCard: {
-    backgroundColor: '#3B0764',
-    borderRadius: 22,
-    padding: 18,
+  errCard: {
+    flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    backgroundColor: Colors.dangerBg,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
+    borderRadius: 14,
+    padding: 10,
   },
-  ringCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
+  errText: { flex: 1, color: Colors.danger, fontSize: 12, fontWeight: '700' },
+  okCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.successBg,
+    borderRadius: 14,
+    padding: 10,
+  },
+  okText: { flex: 1, color: Colors.success, fontSize: 12, fontWeight: '700' },
+  voiceHeroCard: {
+    backgroundColor: '#12062B',
+    borderRadius: 24,
+    padding: 20,
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#4C1D95',
+    elevation: 6,
+  },
+  orbOuterRing: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: 'rgba(139, 92, 246, 0.22)',
+    borderWidth: 2,
+    borderColor: 'rgba(167, 139, 250, 0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbInnerCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  activeCallTitle: { color: '#FFF', fontSize: 17, fontWeight: '900', textAlign: 'center' },
-  activeCallSub: { color: '#DDD6FE', fontSize: 12, fontWeight: '600', textAlign: 'center' },
+  voiceHeroTitle: { color: '#FFF', fontSize: 17, fontWeight: '900', textAlign: 'center' },
+  voiceHeroSub: { color: '#CBD5E1', fontSize: 12, textAlign: 'center', lineHeight: 17 },
+  instantCallPrimaryBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#10B981',
+    borderRadius: 14,
+    paddingVertical: 13,
+    marginTop: 4,
+  },
+  instantCallPrimaryText: { color: '#FFF', fontSize: 13, fontWeight: '900' },
   answerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: Colors.success,
-    paddingVertical: 12,
+    backgroundColor: '#10B981',
     borderRadius: 14,
+    paddingVertical: 12,
   },
   ctrlBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingVertical: 11,
+    backgroundColor: Colors.primary,
     borderRadius: 14,
+    paddingVertical: 12,
   },
+  answerText: { color: '#FFF', fontSize: 13, fontWeight: '800' },
   declineCallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     backgroundColor: Colors.danger,
+    borderRadius: 24,
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 14,
   },
-  answerText: { color: '#FFF', fontSize: 13, fontWeight: '900' },
-  callCard: {
-    backgroundColor: '#4C1D95',
+  sectionCard: {
+    backgroundColor: '#FFF',
     borderRadius: 20,
     padding: 15,
     gap: 10,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
   },
-  callTitle: { color: '#FFF', fontSize: 15, fontWeight: '900' },
-  purposeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  sectionHeading: { fontSize: 13, fontWeight: '900', color: Colors.navy },
+  purposeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   purposeChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 99,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: Colors.primaryLight,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
   },
-  purposeChipActive: { backgroundColor: '#FFF' },
-  purposeText: { fontSize: 11, fontWeight: '800', color: '#EDE9FE' },
-  phoneInput: {
+  purposeChipActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  purposeText: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
+  phoneInputLight: {
     flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: Colors.border,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    color: '#FFF',
-    fontWeight: '700',
     fontSize: 13,
+    fontWeight: '700',
+    color: Colors.navy,
   },
-  callBtn: {
-    backgroundColor: '#FFF',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    justifyContent: 'center',
+  callbackBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.navy,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    justifyContent: 'center',
   },
-  callBtnText: { color: Colors.primaryDark, fontWeight: '900', fontSize: 13 },
-  instantVoiceLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 2 },
-  instantVoiceText: { color: '#EDE9FE', fontSize: 11, fontWeight: '800' },
+  callbackBtnText: { color: '#FFF', fontSize: 12, fontWeight: '900' },
+  histRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  histIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: Colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  histTitle: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  histSub: { fontSize: 11, color: Colors.textMuted },
+  histBadgePill: {
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  histBadgeText: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark },
+  quickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  quickGridCard: {
+    width: '48.3%',
+    backgroundColor: '#FFF',
+    borderRadius: 18,
+    padding: 13,
+    gap: 5,
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+    elevation: 2,
+  },
+  quickGridIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickGridTitle: { fontSize: 13, fontWeight: '900', color: Colors.navy, marginTop: 2 },
+  quickGridSub: { fontSize: 11, color: Colors.textMuted, fontWeight: '600' },
   quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     backgroundColor: '#FFF',
     borderWidth: 1,
     borderColor: '#DDD6FE',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
     borderRadius: 99,
-    marginRight: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
   },
-  quickText: { fontSize: 11, fontWeight: '700', color: Colors.primaryDark },
-  chatBox: { gap: 10 },
-  bubble: { maxWidth: '88%', borderRadius: 18, padding: 13 },
-  userBubble: { alignSelf: 'flex-end', backgroundColor: Colors.primary },
-  aiBubble: { alignSelf: 'flex-start', backgroundColor: '#FFF', borderWidth: 1, borderColor: '#E2E8F0' },
-  bubbleText: { fontSize: 13, lineHeight: 19, color: Colors.navy, fontWeight: '500' },
+  quickText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  chatBox: { gap: 12 },
+  msgRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  msgRowUser: {
+    justifyContent: 'flex-end',
+  },
+  botAvatarBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  bubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, maxWidth: '82%', gap: 3 },
+  aiBubble: {
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#EDE9FE',
+    borderBottomLeftRadius: 5,
+    elevation: 1,
+  },
+  userBubble: {
+    backgroundColor: Colors.primary,
+    borderBottomRightRadius: 5,
+  },
+  bubbleText: { fontSize: 13, lineHeight: 19, color: Colors.navy },
+  timeText: { fontSize: 9, fontWeight: '700', color: '#94A3B8', alignSelf: 'flex-end' },
   candCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#F5F3FF',
-    borderRadius: 14,
+    backgroundColor: '#FFF',
+    borderRadius: 16,
     padding: 12,
     borderWidth: 1,
     borderColor: '#DDD6FE',
   },
   candName: { fontSize: 13, fontWeight: '900', color: Colors.navy },
   candMeta: { fontSize: 11, color: Colors.textMuted, marginTop: 2 },
-  inviteBtn: { backgroundColor: Colors.primary, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  inviteBtn: { backgroundColor: Colors.primary, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   inviteText: { color: '#FFF', fontSize: 12, fontWeight: '800' },
   complaintCard: {
     backgroundColor: Colors.dangerBg,
     borderRadius: 16,
-    padding: 14,
+    padding: 12,
     borderWidth: 1,
     borderColor: Colors.dangerBorder,
     gap: 4,
   },
   complaintTitle: { fontSize: 13, fontWeight: '900', color: Colors.danger },
-  complaintSub: { fontSize: 11, color: '#7F1D1D', fontWeight: '600' },
+  complaintSub: { fontSize: 11, color: Colors.navy },
   complaintBtn: {
     backgroundColor: Colors.danger,
     borderRadius: 10,
     paddingVertical: 9,
     alignItems: 'center',
   },
-  complaintBtnText: { color: '#FFF', fontSize: 11, fontWeight: '900' },
-  histCard: {
-    backgroundColor: '#FFF',
-    borderRadius: 16,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    gap: 6,
-  },
-  histHead: { fontSize: 12, fontWeight: '900', color: Colors.navy },
-  histRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  histSub: { flex: 1, fontSize: 11, color: Colors.textMuted },
-  histBadge: { fontSize: 10, fontWeight: '800', color: Colors.primaryDark },
+  complaintBtnText: { color: '#FFF', fontSize: 11, fontWeight: '800' },
   inputBar: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     backgroundColor: '#FFF',
     borderTopWidth: 1,
-    borderTopColor: Colors.border,
+    borderTopColor: '#EDE9FE',
   },
   chatInput: {
     flex: 1,
     borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: 14,
-    paddingHorizontal: 14,
+    borderColor: '#DDD6FE',
+    borderRadius: 22,
+    paddingHorizontal: 15,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 13,
     color: Colors.navy,
+    backgroundColor: '#F8FAFC',
   },
   sendBtn: {
-    width: 46,
-    borderRadius: 14,
     backgroundColor: Colors.primary,
-    alignItems: 'center',
+    borderRadius: 22,
+    width: 44,
+    height: 44,
     justifyContent: 'center',
+    alignItems: 'center',
   },
 });
