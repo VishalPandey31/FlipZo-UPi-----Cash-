@@ -799,30 +799,11 @@ ${contextSnapshot}`,
       } catch {
         // Keep raw text
       }
-      if (/verified|trial|unverified|caller\s*id|21219/i.test(friendlyErr)) {
-        callRecord.provider = 'in-app-ai-call';
-        callRecord.status = 'RINGING';
-        callRecord.failureReason =
-          'Carrier trial only dials verified numbers; auto-routed to In-App AI Voice Call.';
-        await callRecord.save();
-        await recordAuditLog({
-          actorId: params.user?._id,
-          action: 'AI_CALLBACK_REQUESTED',
-          targetType: 'AiCallRequest',
-          targetId: callRecord._id.toString(),
-          metadata: {
-            purpose: params.purpose,
-            provider: 'in-app-ai-call',
-            fallbackFrom: 'twilio-pstn',
-          },
-        });
-        return callRecord;
-      }
       callRecord.status = 'FAILED';
       callRecord.failureReason = friendlyErr.slice(0, 240);
       await callRecord.save();
       throw new AppError(
-        `Twilio phone call failed for ${normalizedPhone}: ${friendlyErr}`,
+        `Twilio call failed for ${normalizedPhone}: ${friendlyErr}`,
         502,
         'PSTN_CALL_FAILED'
       );
