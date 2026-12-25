@@ -713,7 +713,7 @@ export function HomeScreen({
           )}
         </View>
 
-        {/* Tap-outside backdrop when Studio drawer is open so tapping anywhere outside immediately shows the full Map */}
+        {/* Tap anywhere outside expanded bottom sheet to return to Full Map */}
         {drawerExpanded ? (
           <Pressable
             onPress={() => setDrawerOpen(false)}
@@ -726,7 +726,8 @@ export function HomeScreen({
           style={[
             styles.drawerContainer,
             {
-              height: drawerMaxHeight + 48,
+              height: drawerMaxHeight + 40,
+              paddingBottom: 40,
               transform: [{ translateY }],
             },
           ]}
@@ -1389,14 +1390,15 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.22)',
-    zIndex: 10,
+    backgroundColor: 'rgba(15, 23, 42, 0.14)',
+    zIndex: 14,
   },
   drawerContainer: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: -48,
+    bottom: -40,
+    zIndex: 20,
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
@@ -1406,7 +1408,6 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     borderTopWidth: 1,
     borderColor: '#EDE9FE',
-    zIndex: 20,
   },
   drawerHandleArea: {
     height: DRAWER_PEEK_HEIGHT,
@@ -1423,7 +1424,7 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   drawerPeekLabel: { fontSize: 11, fontWeight: '800', color: '#475569' },
-  drawerScroll: { padding: 14, gap: 12, paddingBottom: 92 },
+  drawerScroll: { padding: 14, gap: 12, paddingBottom: 42 },
   studioCard: {
     backgroundColor: '#5B21B6',
     borderRadius: 22,
