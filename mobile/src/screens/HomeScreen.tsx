@@ -450,6 +450,7 @@ export function HomeScreen({
             scanning={Boolean(activeRequest)}
             matchFound={matchFound}
             showRadarSweep
+            fullBleed
             onRecenterPress={() => {
               manualLabelEditedRef.current = false;
               void refreshCurrentGps(true, true);
