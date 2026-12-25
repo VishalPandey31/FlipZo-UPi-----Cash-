@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -45,18 +46,32 @@ export function MatchRoomScreen({
   const { matchId } = route.params;
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
-  const [kbHeight, setKbHeight] = useState(0);
+  const { height: windowHeight } = useWindowDimensions();
+  const [kbLift, setKbLift] = useState(0);
+  const baseHeightRef = React.useRef(0);
+  const currHeightRef = React.useRef(0);
 
   useEffect(() => {
     const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const s1 = Keyboard.addListener(showEvt, (e) => setKbHeight(Math.max(0, e.endCoordinates.height)));
-    const s2 = Keyboard.addListener(hideEvt, () => setKbHeight(0));
+    const s1 = Keyboard.addListener(showEvt, (e) => {
+      const fromScreenY =
+        e.endCoordinates?.screenY > 100 && windowHeight > e.endCoordinates.screenY
+          ? windowHeight - e.endCoordinates.screenY
+          : 0;
+      const rawKb = Math.max(e.endCoordinates?.height || 0, fromScreenY);
+      const osShrink =
+        baseHeightRef.current > 0 && currHeightRef.current > 0
+          ? Math.max(0, baseHeightRef.current - currHeightRef.current)
+          : 0;
+      setKbLift(rawKb > 0 ? Math.max(0, rawKb - osShrink) + 12 : 0);
+    });
+    const s2 = Keyboard.addListener(hideEvt, () => setKbLift(0));
     return () => {
       s1.remove();
       s2.remove();
     };
-  }, []);
+  }, [windowHeight]);
   const { coords: globalLiveCoords } = useLiveLocation();
   const { socket } = useSocket();
 
@@ -561,7 +576,17 @@ export function MatchRoomScreen({
   const firstPeerName = legalName.split(' ')[0] || 'Peer';
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+    <SafeAreaView
+      style={styles.safe}
+      edges={['top']}
+      onLayout={(ev) => {
+        const h = ev.nativeEvent.layout.height;
+        currHeightRef.current = h;
+        if (kbLift === 0 && h > baseHeightRef.current) {
+          baseHeightRef.current = h;
+        }
+      }}
+    >
       <View style={styles.topBar}>
         <Pressable onPress={navigation.goBack} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={20} color={Colors.navy} />
@@ -590,7 +615,7 @@ export function MatchRoomScreen({
         </Pressable>
       </View>
 
-      <View style={{ flex: 1, paddingBottom: kbHeight > 0 ? Math.max(0, kbHeight - insets.bottom) : 0 }}>
+      <View style={{ flex: 1, paddingBottom: kbLift > 0 ? kbLift : insets.bottom }}>
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           {err ? <Text style={styles.errBox}>{err}</Text> : null}
           {notice ? <Text style={styles.okBox}>{notice}</Text> : null}

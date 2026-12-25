@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -161,6 +162,7 @@ export function AiConciergeScreen({
 }) {
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const [mode, setMode] = useState<'CALL' | 'CHAT'>(route?.params?.initialMode || 'CHAT');
   const [language, setLanguage] = useState<'HINGLISH' | 'ENGLISH' | 'MARATHI'>('HINGLISH');
   const [purpose, setPurpose] = useState<CallPurpose>(route?.params?.initialPurpose || 'NO_MATCH_FOUND');
@@ -192,24 +194,36 @@ export function AiConciergeScreen({
   const [invitingId, setInvitingId] = useState<string | null>(null);
   const [callNotice, setCallNotice] = useState('');
   const [err, setErr] = useState('');
-  const [kbHeight, setKbHeight] = useState(0);
+  const [kbLift, setKbLift] = useState(0);
 
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const orbPulse = useRef(new Animated.Value(0)).current;
+  const baseHeightRef = useRef(0);
+  const currHeightRef = useRef(0);
 
   useEffect(() => {
     const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const subShow = Keyboard.addListener(showEvt, (e) => {
-      setKbHeight(Math.max(0, e.endCoordinates.height));
+      const fromScreenY =
+        e.endCoordinates?.screenY > 100 && windowHeight > e.endCoordinates.screenY
+          ? windowHeight - e.endCoordinates.screenY
+          : 0;
+      const rawKb = Math.max(e.endCoordinates?.height || 0, fromScreenY);
+      const osShrink =
+        baseHeightRef.current > 0 && currHeightRef.current > 0
+          ? Math.max(0, baseHeightRef.current - currHeightRef.current)
+          : 0;
+      const needed = rawKb > 0 ? Math.max(0, rawKb - osShrink) + 12 : 0;
+      setKbLift(needed);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 90);
     });
-    const subHide = Keyboard.addListener(hideEvt, () => setKbHeight(0));
+    const subHide = Keyboard.addListener(hideEvt, () => setKbLift(0));
     return () => {
       subShow.remove();
       subHide.remove();
     };
-  }, []);
+  }, [windowHeight]);
 
   useEffect(() => {
     const anim = Animated.loop(
@@ -465,11 +479,21 @@ export function AiConciergeScreen({
   const formatTimer = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
-  const keyboardLift = kbHeight > 0 ? Math.max(0, kbHeight - insets.bottom) : 0;
+  const keyboardLift = kbLift > 0 ? kbLift : insets.bottom;
   const showComposer = mode === 'CHAT' || callStage === 'CONNECTED';
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+    <SafeAreaView
+      style={styles.safe}
+      edges={['top']}
+      onLayout={(ev) => {
+        const h = ev.nativeEvent.layout.height;
+        currHeightRef.current = h;
+        if (kbLift === 0 && h > baseHeightRef.current) {
+          baseHeightRef.current = h;
+        }
+      }}
+    >
       {/* Modern Header */}
       <View style={styles.topBar}>
         <Pressable onPress={() => navigation.goBack()} style={styles.backBtn}>
@@ -755,7 +779,11 @@ export function AiConciergeScreen({
                   ))}
                 </View>
               ) : (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingRight: 16 }}
+                >
                   <View style={{ flexDirection: 'row', gap: 8 }}>
                     {QUICK_CARDS.map((card) => (
                       <Pressable
