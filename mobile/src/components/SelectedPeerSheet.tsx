@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { resolveMediaUrl } from '../config/env';
 import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
@@ -27,6 +27,12 @@ export function SelectedPeerSheet({
   onMatchAction: () => void;
 }) {
   const peerUser = broadcast ? broadcast.requester : onlinePeer?.user;
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [peerUser?.profileImage]);
+
   if (!peerUser) return null;
 
   const coords = broadcast ? broadcast.approximateLocation : onlinePeer?.approximateLocation;
@@ -44,8 +50,12 @@ export function SelectedPeerSheet({
     <View style={styles.card}>
       <View style={styles.topRow}>
         <View style={styles.avatarWrap}>
-          {resolveMediaUrl(peerUser.profileImage) ? (
-            <Image source={{ uri: resolveMediaUrl(peerUser.profileImage)! }} style={styles.avatarImg} />
+          {resolveMediaUrl(peerUser.profileImage) && !avatarFailed ? (
+            <Image
+              source={{ uri: resolveMediaUrl(peerUser.profileImage)! }}
+              style={styles.avatarImg}
+              onError={() => setAvatarFailed(true)}
+            />
           ) : (
             <Text style={styles.avatarInitial}>{(displayName[0] || 'F').toUpperCase()}</Text>
           )}

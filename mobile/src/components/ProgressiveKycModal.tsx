@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../context/AuthContext';
+import { dismissActiveDispatchPopup } from './LiveMatchPopupModal';
 import { api } from '../services/api';
 import { Colors } from '../theme/colors';
 
@@ -125,6 +126,7 @@ export function ProgressiveKycModal({ onOpenVerification }: { onOpenVerification
             {!identityDone && !pendingReview && (
               <Pressable
                 onPress={() => {
+                  dismissActiveDispatchPopup();
                   closeKycPrompt();
                   onOpenVerification();
                 }}

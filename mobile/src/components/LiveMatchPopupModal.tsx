@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import axios from 'axios';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -69,6 +70,11 @@ export type DispatchPopupPayload =
 type MatchFoundListener = (found: boolean) => void;
 const foundListeners = new Set<MatchFoundListener>();
 let popupOpener: ((p: DispatchPopupPayload) => void) | null = null;
+let popupDismissHook: (() => void) | null = null;
+
+export function dismissActiveDispatchPopup(): void {
+  popupDismissHook?.();
+}
 
 export function subscribeMatchFound(cb: MatchFoundListener): () => void {
   foundListeners.add(cb);
@@ -87,14 +93,34 @@ export function triggerDispatchPopup(payload: DispatchPopupPayload): void {
 }
 
 export function LiveMatchPopupModal() {
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, user, kycPromptVisible } = useAuth();
   const { socket } = useSocket();
   const [popup, setPopup] = useState<DispatchPopupPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const dismissedKeysRef = useRef<Set<string>>(new Set());
 
+  const isRouteBlockedForPopup = useCallback(() => {
+    if (kycPromptVisible) return true;
+    if (!navigationRef.isReady()) return false;
+    const currentRoute = navigationRef.getCurrentRoute()?.name;
+    return (
+      currentRoute === 'VerificationGate' ||
+      currentRoute === 'MatchRoom' ||
+      currentRoute === 'Settings' ||
+      currentRoute === 'AdminConsole'
+    );
+  }, [kycPromptVisible]);
+
   const showPopup = useCallback((next: DispatchPopupPayload) => {
+    if (isRouteBlockedForPopup()) return;
+    if (
+      !user?.isAvailable &&
+      (next.kind === 'BROADCAST_REQUEST' || next.kind === 'COMPATIBLE_MATCH')
+    ) {
+      return;
+    }
     const key =
       next.kind === 'BROADCAST_REQUEST'
         ? `bc:${next.requestId}`
@@ -105,17 +131,26 @@ export function LiveMatchPopupModal() {
             : `acc:${next.matchId}`;
     if (dismissedKeysRef.current.has(key)) return;
     setErr('');
+    setAvatarFailed(false);
     setPopup(next);
     notifyMatchFoundState(true);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-  }, []);
+  }, [isRouteBlockedForPopup, user?.isAvailable]);
 
   useEffect(() => {
     popupOpener = showPopup;
+    popupDismissHook = () => setPopup(null);
     return () => {
       if (popupOpener === showPopup) popupOpener = null;
+      popupDismissHook = null;
     };
   }, [showPopup]);
+
+  useEffect(() => {
+    if (kycPromptVisible) {
+      setPopup(null);
+    }
+  }, [kycPromptVisible]);
 
   // Real-time Socket.IO Listeners (Rapido / Uber / Blinkit dispatch events)
   useEffect(() => {
@@ -238,7 +273,7 @@ export function LiveMatchPopupModal() {
   useEffect(() => {
     if (!isAuthenticated) return;
     const poll = async () => {
-      if (popup) return;
+      if (popup || isRouteBlockedForPopup()) return;
       try {
         const [invRes, reqRes, bcRes] = await Promise.all([
           api.get('/matches/invitations').catch(() => null),
@@ -324,7 +359,7 @@ export function LiveMatchPopupModal() {
       clearTimeout(initialDelay);
       clearInterval(timer);
     };
-  }, [isAuthenticated, popup, showPopup, user?.id, user?.isAvailable]);
+  }, [isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {
     const key =
@@ -418,6 +453,14 @@ export function LiveMatchPopupModal() {
         }
       }
     } catch (e) {
+      const errCode = axios.isAxiosError(e)
+        ? (e.response?.data as { error?: { code?: string } } | undefined)?.error?.code
+        : undefined;
+      if (errCode === 'KYC_GATE_INCOMPLETE') {
+        dismissKey(popup);
+        setPopup(null);
+        return;
+      }
       setErr(getApiErrorMessage(e));
     } finally {
       setBusy(false);
@@ -485,8 +528,12 @@ export function LiveMatchPopupModal() {
           </View>
 
           <View style={styles.peerRow}>
-            {peerAvatarUrl ? (
-              <Image source={{ uri: peerAvatarUrl }} style={styles.avatarImg} />
+            {peerAvatarUrl && !avatarFailed ? (
+              <Image
+                source={{ uri: peerAvatarUrl }}
+                style={styles.avatarImg}
+                onError={() => setAvatarFailed(true)}
+              />
             ) : (
               <View style={styles.avatarFallback}>
                 <Text style={styles.avatarInitial}>{peerName[0]?.toUpperCase() || 'F'}</Text>
