@@ -1,6 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Image,
+  LayoutChangeEvent,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { resolveMediaUrl } from '../config/env';
 import { Colors, formatDistanceCompact } from '../theme/colors';
@@ -58,8 +68,8 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
   <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.min.css" />
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #map { width: 100%; height: 100%; background: #EEF2F6; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body, #map { width: 100%; height: 100%; background: #EEF2F6; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
     #map.radar-mode { background: #060D1A !important; }
     #map.radar-mode .leaflet-tile-pane { filter: invert(93%) hue-rotate(190deg) brightness(80%) contrast(108%) saturate(55%); }
     .radar-ring-label { background: rgba(6, 13, 26, 0.90); color: #38BDF8; font-size: 9px; font-weight: 900; padding: 2px 6px; border-radius: 99px; border: 1px solid rgba(56, 189, 248, 0.65); white-space: nowrap; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.45); }
@@ -99,6 +109,13 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         var map = L.map('map', {
           zoomControl: false,
           attributionControl: false,
+          dragging: true,
+          touchZoom: true,
+          doubleClickZoom: true,
+          scrollWheelZoom: true,
+          bounceAtZoomLimits: true,
+          inertia: true,
+          inertiaDeceleration: 2600,
           fadeAnimation: true,
           zoomAnimation: true,
           markerZoomAnimation: true
@@ -107,8 +124,18 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         var overlays = L.layerGroup().addTo(map);
         var lastCenterKey = '';
         var lastBoundsKey = '';
+        var lastRadiusProp = null;
+        var userMovedMap = false;
+        var programmaticMove = false;
 
-        map.on('click', function (e) {
+        map.on('dragstart zoomstart', function () {
+          if (!programmaticMove) {
+            userMovedMap = true;
+          }
+        });
+
+        // Use long-press (contextmenu) to relocate manual pin so free panning & double-tap zoom never hijack fingers
+        map.on('contextmenu', function (e) {
           post({ type: 'mapTap', lat: e.latlng.lat, lng: e.latlng.lng });
         });
 
@@ -129,8 +156,19 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         var tileErrCount = 0;
         window.zoomFlipZoMap = function (delta) {
           if (!map) return;
+          userMovedMap = true;
           if (delta > 0) map.zoomIn();
           else map.zoomOut();
+        };
+        window.recenterFlipZoMap = function (lat, lng, zoom, bottomPadPx) {
+          if (!map) return;
+          userMovedMap = false;
+          programmaticMove = true;
+          map.setView([lat, lng], zoom || 12, { animate: true });
+          if (bottomPadPx && bottomPadPx > 20) {
+            map.panBy([0, Math.round(bottomPadPx * 0.35)], { animate: true });
+          }
+          setTimeout(function () { programmaticMove = false; }, 350);
         };
         window.updateFlipZoMap = function (state) {
           if (!state) return;
@@ -161,23 +199,31 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           if (state.peerLiveSpot) fitPts.push([state.peerLiveSpot.lat, state.peerLiveSpot.lng]);
           if (state.meetupSpot) fitPts.push([state.meetupSpot.lat, state.meetupSpot.lng]);
           var usedFitBounds = false;
-          if (state.fitParticipants && fitPts.length >= 2) {
+          if (state.fitParticipants && fitPts.length >= 2 && !userMovedMap) {
             usedFitBounds = true;
             var nextBoundsKey = fitPts.map(function (pt) { return pt[0].toFixed(3) + ',' + pt[1].toFixed(3); }).join('|');
             if (lastBoundsKey !== nextBoundsKey) {
               lastBoundsKey = nextBoundsKey;
+              programmaticMove = true;
               map.fitBounds(L.latLngBounds(fitPts), { padding: [46, 46], maxZoom: 14, animate: false });
+              setTimeout(function () { programmaticMove = false; }, 120);
             }
           }
-          if (!usedFitBounds) {
+          if (lastRadiusProp !== state.radiusKm) {
+            lastRadiusProp = state.radiusKm;
+            userMovedMap = false;
+          }
+          if (!usedFitBounds && !userMovedMap) {
             var nextCenterKey = state.centerLat.toFixed(4) + ',' + state.centerLng.toFixed(4) + ',' + baseZoom + ',' + (state.bottomPadPx || 0);
             if (lastCenterKey !== nextCenterKey) {
               lastCenterKey = nextCenterKey;
               // Shift visual center slightly upward when bottom floating card covers bottom of map
+              programmaticMove = true;
               map.setView([state.centerLat, state.centerLng], baseZoom, { animate: false });
               if (state.bottomPadPx && state.bottomPadPx > 20) {
                 map.panBy([0, Math.round(state.bottomPadPx * 0.35)], { animate: false });
               }
+              setTimeout(function () { programmaticMove = false; }, 120);
             }
           }
 
@@ -439,6 +485,10 @@ export function NativeMapCanvas({
     height: height || 520,
   });
   const [zoomOffset, setZoomOffset] = useState(0);
+  const [nativePan, setNativePan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const nativePanBaseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const nativePanCurrRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pinchStartDistRef = useRef<number | null>(null);
   const [mapboxFailed, setMapboxFailed] = useState(false);
   const [webMapReady, setWebMapReady] = useState(false);
   const [webMapFailed, setWebMapFailed] = useState(false);
@@ -452,6 +502,9 @@ export function NativeMapCanvas({
 
   useEffect(() => {
     setZoomOffset(0);
+    setNativePan({ x: 0, y: 0 });
+    nativePanBaseRef.current = { x: 0, y: 0 };
+    nativePanCurrRef.current = { x: 0, y: 0 };
   }, [radiusKm]);
 
   useEffect(() => {
@@ -636,21 +689,69 @@ export function NativeMapCanvas({
 
   const staticMapUrl = '';
 
-  const centerTile = useMemo(
+  const tilePx = 256;
+  const baseCenterTile = useMemo(
     () => latLngToTileFloat(centerLat, centerLng, effectiveZoom),
     [centerLat, centerLng, effectiveZoom]
   );
 
-  const cx = Math.floor(centerTile.x);
-  const cy = Math.floor(centerTile.y);
-  const fracX = centerTile.x - cx;
-  const fracY = centerTile.y - cy;
+  // Allow full 1-finger drag + 2-finger pinch on native fallback whenever WebView isn't ready
+  const viewTileX = baseCenterTile.x - nativePan.x / tilePx;
+  const viewTileY = baseCenterTile.y - nativePan.y / tilePx;
+  const cx = Math.floor(viewTileX);
+  const cy = Math.floor(viewTileY);
+  const fracX = viewTileX - cx;
+  const fracY = viewTileY - cy;
 
-  // Native 5x5 grid at exact 256px Retina scale=2 tile size -> razor-sharp Google Maps streets with zero blur
-  const tilePx = 256;
   const visualCenterY = fullBleed ? stageSize.height * 0.42 : stageSize.height * 0.5;
   const gridLeft = Math.round(stageSize.width / 2 - (2 + fracX) * tilePx);
   const gridTop = Math.round(visualCenterY - (2 + fracY) * tilePx);
+  const youScreenX = stageSize.width / 2 + nativePan.x;
+  const youScreenY = visualCenterY + nativePan.y;
+
+  const fallbackPanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => interactive,
+        onMoveShouldSetPanResponder: (_, gs) => interactive && (Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2),
+        onPanResponderGrant: () => {
+          nativePanBaseRef.current = { ...nativePanCurrRef.current };
+          pinchStartDistRef.current = null;
+        },
+        onPanResponderMove: (evt, gs) => {
+          const touches = evt.nativeEvent.touches;
+          if (touches && touches.length >= 2) {
+            const dxT = touches[0].pageX - touches[1].pageX;
+            const dyT = touches[0].pageY - touches[1].pageY;
+            const dist = Math.hypot(dxT, dyT);
+            if (!pinchStartDistRef.current) {
+              pinchStartDistRef.current = dist;
+              return;
+            }
+            const ratio = dist / Math.max(1, pinchStartDistRef.current);
+            if (ratio > 1.32) {
+              pinchStartDistRef.current = dist;
+              setZoomOffset((z) => Math.min(4, z + 1));
+            } else if (ratio < 0.75) {
+              pinchStartDistRef.current = dist;
+              setZoomOffset((z) => Math.max(-5, z - 1));
+            }
+            return;
+          }
+          pinchStartDistRef.current = null;
+          const next = {
+            x: nativePanBaseRef.current.x + gs.dx,
+            y: nativePanBaseRef.current.y + gs.dy,
+          };
+          nativePanCurrRef.current = next;
+          setNativePan(next);
+        },
+        onPanResponderRelease: () => {
+          pinchStartDistRef.current = null;
+        },
+      }),
+    [interactive]
+  );
 
   const tiles = useMemo(() => {
     const out: Array<{ key: string; url: string; col: number; row: number }> = [];
@@ -680,6 +781,7 @@ export function NativeMapCanvas({
   return (
     <View
       onLayout={handleLayout}
+      {...(!showInteractiveWebView || !webMapReady ? fallbackPanResponder.panHandlers : {})}
       style={[
         styles.stage,
         fullBleed && styles.stageFullBleed,
@@ -737,7 +839,12 @@ export function NativeMapCanvas({
           domStorageEnabled
           mixedContentMode="always"
           allowsFullscreenVideo={false}
-          nestedScrollEnabled
+          scrollEnabled={false}
+          bounces={false}
+          overScrollMode="never"
+          setBuiltInZoomControls={false}
+          setDisplayZoomControls={false}
+          androidLayerType="hardware"
           onMessage={handleWebMessage}
           onError={() => setWebMapFailed(true)}
         />
@@ -749,7 +856,7 @@ export function NativeMapCanvas({
           pointerEvents="box-none"
           style={[
             styles.nativeOverlayCenter,
-            { top: visualCenterY },
+            { top: youScreenY, left: youScreenX },
           ]}
         >
           <View style={styles.outerRing} pointerEvents="none" />
@@ -767,10 +874,10 @@ export function NativeMapCanvas({
           const peerLat = p.approximateLocation?.[1] ?? centerLat;
           const peerLng = p.approximateLocation?.[0] ?? centerLng;
           const pt = latLngToTileFloat(peerLat, peerLng, effectiveZoom);
-          const dxPx = (pt.x - centerTile.x) * tilePx;
-          const dyPx = (pt.y - centerTile.y) * tilePx;
-          const leftPx = Math.max(16, Math.min(stageSize.width - 84, stageSize.width / 2 + dxPx - 40));
-          const topPx = Math.max(16, Math.min(stageSize.height - 48, visualCenterY + dyPx - 14));
+          const dxPx = (pt.x - viewTileX) * tilePx;
+          const dyPx = (pt.y - viewTileY) * tilePx;
+          const leftPx = stageSize.width / 2 + dxPx - 40;
+          const topPx = visualCenterY + dyPx - 14;
           const isSelected = selectedRequestId === p.requestId;
           const hasCash = p.direction === 'CASH_TO_UPI';
 
@@ -846,7 +953,7 @@ export function NativeMapCanvas({
 
       {/* 60fps Native Radar Scanning Ripples */}
       {scanning && (
-        <View pointerEvents="none" style={[styles.nativeOverlayCenter, { top: visualCenterY }]}>
+        <View pointerEvents="none" style={[styles.nativeOverlayCenter, { top: youScreenY, left: youScreenX }]}>
           <Animated.View
             style={[
               styles.radarRipple,
@@ -894,6 +1001,14 @@ export function NativeMapCanvas({
           <Pressable
             onPress={() => {
               setZoomOffset(0);
+              setNativePan({ x: 0, y: 0 });
+              nativePanBaseRef.current = { x: 0, y: 0 };
+              nativePanCurrRef.current = { x: 0, y: 0 };
+              if (interactive && webMapReady && webViewRef.current) {
+                webViewRef.current.injectJavaScript?.(
+                  `window.recenterFlipZoMap && window.recenterFlipZoMap(${Number(centerLat.toFixed(5))}, ${Number(centerLng.toFixed(5))}, ${getZoomForRadius(radiusKm)}, ${bottomPadPx}); true;`
+                );
+              }
               onRecenterPress();
             }}
             style={styles.recenterFab}
