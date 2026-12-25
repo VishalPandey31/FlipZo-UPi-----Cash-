@@ -75,16 +75,16 @@ const PURPOSES: Array<{
   {
     id: 'NO_MATCH_FOUND',
     label: 'Find Peer',
-    sub: 'Wide-radius live scan',
-    accent: '#6D28D9',
+    sub: 'Live 10km radar scan',
+    accent: '#7C3AED',
     tint: '#F3EEFF',
     icon: 'locate',
     autoPrompt: 'Please check nearby compatible matches for me across a wider radius.',
   },
   {
     id: 'ACTIVE_MATCH_OTP',
-    label: 'Match & OTP',
-    sub: '4-digit meetup PIN help',
+    label: 'Match / OTP',
+    sub: '4-digit meetup PIN',
     accent: '#059669',
     tint: '#ECFDF5',
     icon: 'key',
@@ -93,7 +93,7 @@ const PURPOSES: Array<{
   {
     id: 'VERIFICATION_HELP',
     label: 'KYC Speedup',
-    sub: 'Aadhaar, PAN & selfie',
+    sub: 'Aadhaar & PAN guide',
     accent: '#2563EB',
     tint: '#EFF6FF',
     icon: 'shield-checkmark',
@@ -101,8 +101,8 @@ const PURPOSES: Array<{
   },
   {
     id: 'EXCHANGE_DISPUTE',
-    label: 'Dispute & Fraud',
-    sub: 'Priority cyber-cell guard',
+    label: 'Dispute Shield',
+    sub: 'Urgent UPI / Cash help',
     accent: '#DC2626',
     tint: '#FEF2F2',
     icon: 'alert-circle',
@@ -110,14 +110,22 @@ const PURPOSES: Array<{
   },
   {
     id: 'GENERAL_SUPPORT',
-    label: 'General Support & Limits',
-    sub: 'Trust caps, fees & safety rules',
-    accent: '#475569',
+    label: 'General Concierge',
+    sub: 'Trust tiers, fees & meetup rules',
+    accent: '#0F172A',
     tint: '#F1F5F9',
     icon: 'help-buoy',
     autoPrompt: 'Hello FlipZo AI, explain how FlipZo safe meetup and limits work.',
   },
 ];
+
+function formatCallStatusLabel(status: string): { label: string; bg: string; color: string } {
+  const s = (status || '').toUpperCase();
+  if (s === 'COMPLETED') return { label: 'Completed', bg: '#DCFCE7', color: '#065F46' };
+  if (s === 'CONNECTED') return { label: 'Live Now', bg: '#D1FAE5', color: '#047857' };
+  if (s === 'FAILED') return { label: 'Cancelled', bg: '#FEE2E2', color: '#991B1B' };
+  return { label: 'Priority Queue', bg: '#EDE9FE', color: '#5B21B6' };
+}
 
 const QUICK_CARDS: Array<{
   title: string;
@@ -413,7 +421,7 @@ export function AiConciergeScreen({
         setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
       }
     },
-    [callStage, input, language, liveCoords, mode, purpose, sending, speakNativeVoice, turns]
+    [callStage, input, language, mode, purpose, sending, speakNativeVoice, turns]
   );
 
   const requestCallback = async () => {
@@ -603,16 +611,12 @@ export function AiConciergeScreen({
           {/* VOICE CALL STUDIO */}
           {mode === 'CALL' && callStage === 'RINGING' && (
             <View style={styles.voiceHeroCard}>
-              <View style={styles.heroStatusBar}>
-                <View style={styles.heroLivePill}>
-                  <View style={[styles.heroLiveDot, { backgroundColor: '#F59E0B' }]} />
-                  <Text style={styles.heroLiveLabel}>DIALING · {pstnStatus}</Text>
+              <View style={styles.voiceTopRow}>
+                <View style={styles.voiceLiveBadge}>
+                  <View style={styles.voiceLiveDot} />
+                  <Text style={styles.voiceLiveBadgeText}>CONNECTING PRIORITY LINE</Text>
                 </View>
-                <View style={styles.heroLangBadge}>
-                  <Text style={styles.heroLangBadgeText}>
-                    {PURPOSES.find((p) => p.id === purpose)?.label}
-                  </Text>
-                </View>
+                <Text style={styles.voiceLangTag}>{language === 'HINGLISH' ? 'HI + EN' : 'EN'}</Text>
               </View>
 
               <View style={styles.orbStageWrap}>
@@ -620,8 +624,8 @@ export function AiConciergeScreen({
                   style={[
                     styles.orbHaloOuter,
                     {
-                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1.24] }) }],
-                      opacity: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0.2] }),
+                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.24] }) }],
+                      opacity: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0.15] }),
                     },
                   ]}
                 />
@@ -629,7 +633,7 @@ export function AiConciergeScreen({
                   style={[
                     styles.orbOuterRing,
                     {
-                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.1] }) }],
+                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.14] }) }],
                     },
                   ]}
                 >
@@ -641,39 +645,33 @@ export function AiConciergeScreen({
 
               <Text style={styles.voiceHeroTitle}>
                 {callProvider === 'in-app-ai-call'
-                  ? 'Connecting FlipZo AI Desk...'
-                  : `Ringing ${phoneInput}`}
+                  ? 'FlipZo AI Voice Agent Ringing...'
+                  : `Dialing ${phoneInput}`}
               </Text>
               <Text style={styles.voiceHeroSub}>
-                {callProvider === 'in-app-ai-call'
-                  ? `Instant ${language === 'ENGLISH' ? 'English' : 'Hinglish'} voice agent ready to assist`
-                  : `Phone call triggered via ${callProvider} · Answer on your phone ya neeche In-App join karein`}
+                {PURPOSES.find((p) => p.id === purpose)?.label} · {pstnStatus === 'RINGING' ? 'Line ready to answer' : pstnStatus}
               </Text>
 
-              <View style={styles.callHudActions}>
-                <Pressable onPress={endInAppCall} style={styles.hudDeclineCircle}>
-                  <Ionicons name="close" size={22} color="#FFF" />
+              <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 6 }}>
+                <Pressable onPress={answerInAppCall} style={[styles.answerBtn, { flex: 1 }]}>
+                  <Ionicons name="call" size={16} color="#FFF" />
+                  <Text style={styles.answerText}>Answer Live AI Call</Text>
                 </Pressable>
-                <Pressable onPress={answerInAppCall} style={styles.hudAnswerPill}>
-                  <Ionicons name="call" size={18} color="#FFF" />
-                  <Text style={styles.answerText}>Answer In-App AI</Text>
+                <Pressable onPress={endInAppCall} style={styles.declineCallBtn}>
+                  <Ionicons name="close" size={18} color="#FFF" />
                 </Pressable>
               </View>
             </View>
           )}
 
           {mode === 'CALL' && callStage === 'CONNECTED' && (
-            <View style={[styles.voiceHeroCard, styles.voiceHeroConnected]}>
-              <View style={styles.heroStatusBar}>
-                <View style={styles.heroLivePill}>
-                  <View style={[styles.heroLiveDot, { backgroundColor: '#10B981' }]} />
-                  <Text style={styles.heroLiveLabel}>LIVE VOICE · {formatTimer(callSeconds)}</Text>
+            <View style={styles.voiceHeroCard}>
+              <View style={styles.voiceTopRow}>
+                <View style={[styles.voiceLiveBadge, { backgroundColor: 'rgba(16, 185, 129, 0.2)', borderColor: 'rgba(16, 185, 129, 0.5)' }]}>
+                  <View style={styles.voiceLiveDot} />
+                  <Text style={[styles.voiceLiveBadgeText, { color: '#6EE7B7' }]}>LIVE AUDIO · {formatTimer(callSeconds)}</Text>
                 </View>
-                <View style={styles.heroLangBadge}>
-                  <Text style={styles.heroLangBadgeText}>
-                    {language === 'ENGLISH' ? 'EN Voice' : 'Hinglish AI'}
-                  </Text>
-                </View>
+                <Text style={styles.voiceLangTag}>{isSpeaking ? 'SPEAKING' : 'LISTENING'}</Text>
               </View>
 
               <View style={styles.orbStageWrap}>
@@ -681,33 +679,39 @@ export function AiConciergeScreen({
                   style={[
                     styles.orbHaloOuter,
                     {
-                      borderColor: 'rgba(16, 185, 129, 0.5)',
-                      backgroundColor: 'rgba(16, 185, 129, 0.14)',
-                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.22] }) }],
+                      borderColor: 'rgba(16, 185, 129, 0.45)',
+                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.25] }) }],
                     },
                   ]}
                 />
-                <View style={[styles.orbOuterRing, { borderColor: 'rgba(52, 211, 153, 0.7)' }]}>
+                <Animated.View
+                  style={[
+                    styles.orbOuterRing,
+                    {
+                      borderColor: 'rgba(16, 185, 129, 0.65)',
+                      transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.12] }) }],
+                    },
+                  ]}
+                >
                   <View style={[styles.orbInnerCircle, { backgroundColor: '#10B981' }]}>
                     <Ionicons name={isSpeaking ? 'volume-high' : 'mic'} size={30} color="#FFF" />
                   </View>
-                </View>
+                </Animated.View>
               </View>
 
-              {/* Animated Equalizer Soundwave */}
               <View style={styles.eqRow}>
-                {[0.55, 0.95, 0.7, 1.0, 0.65, 0.9, 0.5].map((amp, idx) => (
+                {[0.5, 0.9, 1, 0.85, 0.55].map((amp, i) => (
                   <Animated.View
-                    key={idx}
+                    key={i}
                     style={[
                       styles.eqBar,
+                      { backgroundColor: '#34D399' },
                       {
-                        backgroundColor: isSpeaking ? '#34D399' : '#A78BFA',
                         transform: [
                           {
                             scaleY: orbPulse.interpolate({
                               inputRange: [0, 0.5, 1],
-                              outputRange: idx % 2 === 0 ? [0.45, amp * 1.4, 0.55] : [amp, 0.45, amp * 1.25],
+                              outputRange: [0.35, 0.4 + amp * (i % 2 === 0 ? 0.95 : 0.6), 0.35 + amp * 0.45],
                             }),
                           },
                         ],
@@ -717,50 +721,45 @@ export function AiConciergeScreen({
                 ))}
               </View>
 
-              <Text style={styles.voiceHeroTitle}>
-                {isSpeaking ? 'FlipZo AI Speaking...' : 'Connected & Listening'}
-              </Text>
+              <Text style={styles.voiceHeroTitle}>FlipZo Voice Concierge Active</Text>
               <Text style={styles.voiceHeroSub}>
-                Neeche chat box me message bhejein — AI turant padh kar voice reply karega
+                {isSpeaking
+                  ? 'FlipZo AI bol raha hai — voice aur chat dono sync hain'
+                  : 'Neeche message bhejein — AI voice me turant jawab dega'}
               </Text>
 
-              <View style={styles.callHudDock}>
+              <View style={{ flexDirection: 'row', gap: 10, width: '100%', marginTop: 6 }}>
                 <Pressable
                   onPress={() => {
                     const nextMuted = !voiceMuted;
                     setVoiceMuted(nextMuted);
                     if (nextMuted) void Speech.stop().catch(() => undefined);
                   }}
-                  style={[styles.dockBtn, voiceMuted && styles.dockBtnWarn]}
+                  style={[styles.ctrlBtn, { flex: 1 }, voiceMuted && { backgroundColor: '#F59E0B' }]}
                 >
-                  <Ionicons name={voiceMuted ? 'volume-mute' : 'volume-high'} size={18} color="#FFF" />
-                  <Text style={styles.dockBtnLabel}>{voiceMuted ? 'Muted' : 'Speaker'}</Text>
+                  <Ionicons name={voiceMuted ? 'volume-mute' : 'volume-high'} size={16} color="#FFF" />
+                  <Text style={styles.answerText}>{voiceMuted ? 'Muted' : 'Speaker On'}</Text>
                 </Pressable>
-                <Pressable onPress={() => setMode('CHAT')} style={styles.dockBtn}>
-                  <Ionicons name="chatbubble-ellipses" size={18} color="#FFF" />
-                  <Text style={styles.dockBtnLabel}>Full Chat</Text>
-                </Pressable>
-                <Pressable onPress={endInAppCall} style={[styles.dockBtn, styles.dockBtnDanger]}>
-                  <Ionicons name="call" size={18} color="#FFF" />
-                  <Text style={styles.dockBtnLabel}>End</Text>
+                <Pressable onPress={endInAppCall} style={[styles.declineCallBtn, { flex: 1, borderRadius: 14 }]}>
+                  <Ionicons name="call" size={16} color="#FFF" />
+                  <Text style={styles.answerText}>End Call</Text>
                 </Pressable>
               </View>
             </View>
           )}
 
           {mode === 'CALL' && (callStage === 'SETUP' || callStage === 'ENDED') && (
-            <View style={{ gap: 12 }}>
-              {/* Premium Concierge Voice HUD */}
+            <View style={{ gap: 14 }}>
+              {/* Flagship Uber/Rapido Priority Voice Studio Hero */}
               <View style={styles.voiceHeroCard}>
-                <View style={styles.heroStatusBar}>
-                  <View style={styles.heroLivePill}>
-                    <View style={styles.heroLiveDot} />
-                    <Text style={styles.heroLiveLabel}>CONCIERGE DESK · 24×7</Text>
+                <View style={styles.voiceTopRow}>
+                  <View style={styles.voiceLiveBadge}>
+                    <View style={styles.voiceLiveDot} />
+                    <Text style={styles.voiceLiveBadgeText}>PRIORITY VOICE LINE</Text>
                   </View>
-                  <View style={styles.heroLangBadge}>
-                    <Text style={styles.heroLangBadgeText}>
-                      {PURPOSES.find((p) => p.id === purpose)?.label}
-                    </Text>
+                  <View style={styles.latencyPill}>
+                    <Ionicons name="flash" size={11} color="#34D399" />
+                    <Text style={styles.latencyPillText}>Instant AI</Text>
                   </View>
                 </View>
 
@@ -769,8 +768,8 @@ export function AiConciergeScreen({
                     style={[
                       styles.orbHaloOuter,
                       {
-                        transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1.2] }) }],
-                        opacity: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0.15] }),
+                        transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.2] }) }],
+                        opacity: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0.16] }),
                       },
                     ]}
                   />
@@ -778,7 +777,7 @@ export function AiConciergeScreen({
                     style={[
                       styles.orbOuterRing,
                       {
-                        transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.07] }) }],
+                        transform: [{ scale: orbPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.09] }) }],
                       },
                     ]}
                   >
@@ -788,11 +787,11 @@ export function AiConciergeScreen({
                   </Animated.View>
                 </View>
 
-                {/* Equalizer Preview */}
+                {/* Live Acoustic Waveform Preview */}
                 <View style={styles.eqRow}>
-                  {[0.5, 0.9, 0.65, 1.0, 0.6, 0.85, 0.5].map((amp, idx) => (
+                  {[0.45, 0.85, 1, 0.78, 0.5, 0.9, 0.6].map((amp, i) => (
                     <Animated.View
-                      key={idx}
+                      key={i}
                       style={[
                         styles.eqBar,
                         {
@@ -800,7 +799,7 @@ export function AiConciergeScreen({
                             {
                               scaleY: orbPulse.interpolate({
                                 inputRange: [0, 0.5, 1],
-                                outputRange: idx % 2 === 0 ? [0.4, amp, 0.5] : [amp * 0.85, 0.4, amp],
+                                outputRange: [0.38, 0.42 + amp * (i % 2 === 0 ? 0.85 : 0.5), 0.35 + amp * 0.4],
                               }),
                             },
                           ],
@@ -811,137 +810,109 @@ export function AiConciergeScreen({
                 </View>
 
                 <Text style={styles.voiceHeroTitle}>
-                  {callStage === 'ENDED' ? 'Voice Session Saved' : 'Talk to FlipZo AI Concierge'}
+                  {callStage === 'ENDED' ? 'Voice Session Complete' : 'Talk Live with FlipZo AI'}
                 </Text>
                 <Text style={styles.voiceHeroSub}>
-                  {callStage === 'ENDED'
-                    ? 'Aapki call summary chat history me add ho gayi hai. Dubara start karein!'
-                    : 'Zero wait time · Live Hinglish/English voice help ya instant phone callback'}
+                  Selected Mode:{' '}
+                  <Text style={{ color: '#A78BFA', fontWeight: '800' }}>
+                    {PURPOSES.find((p) => p.id === purpose)?.label}
+                  </Text>{' '}
+                  · Speaks in {language === 'HINGLISH' ? 'Hinglish' : 'English'}
                 </Text>
 
                 <Pressable onPress={answerInAppCall} style={styles.instantCallPrimaryBtn}>
-                  <View style={styles.ctaIconBubble}>
-                    <Ionicons name="radio" size={16} color="#065F46" />
+                  <View style={styles.instantCallIconBadge}>
+                    <Ionicons name="mic" size={16} color="#064E3B" />
                   </View>
-                  <Text style={styles.instantCallPrimaryText}>Start Instant In-App AI Call</Text>
-                  <Ionicons name="arrow-forward-circle" size={20} color="#FFF" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.instantCallPrimaryText}>Tap to Start Live AI Voice</Text>
+                    <Text style={styles.instantCallSubText}>Hands-free speaker guide · Connects in 1s</Text>
+                  </View>
+                  <Ionicons name="arrow-forward-circle" size={24} color="#FFF" />
                 </Pressable>
-
-                {/* Micro Trust Strip */}
-                <View style={styles.trustStrip}>
-                  <View style={styles.trustChip}>
-                    <Ionicons name="flash" size={11} color="#34D399" />
-                    <Text style={styles.trustChipText}>Instant Reply</Text>
-                  </View>
-                  <View style={styles.trustChip}>
-                    <Ionicons name="shield-checkmark" size={11} color="#A78BFA" />
-                    <Text style={styles.trustChipText}>PIN-Safe AI</Text>
-                  </View>
-                  <View style={styles.trustChip}>
-                    <Ionicons name="call" size={11} color="#60A5FA" />
-                    <Text style={styles.trustChipText}>HD Callback</Text>
-                  </View>
-                </View>
               </View>
 
-              {/* Uber/Rapido Style 2x2 Topic Cards */}
+              {/* Blinkit / Rapido Style 2-Column Interactive Topic Deck */}
               <View style={styles.sectionCard}>
                 <View style={styles.sectionHeaderRow}>
                   <View>
                     <Text style={styles.sectionHeading}>What do you need help with?</Text>
-                    <Text style={styles.sectionSubHeading}>Tap a card to set your live call priority</Text>
+                    <Text style={styles.sectionSubText}>Select a topic before starting voice or callback</Text>
+                  </View>
+                  <View style={styles.topicReadyPill}>
+                    <Text style={styles.topicReadyText}>5 Modes</Text>
                   </View>
                 </View>
 
-                <View style={styles.topicGrid}>
-                  {PURPOSES.slice(0, 4).map((p) => {
+                <View style={styles.topicDeckGrid}>
+                  {PURPOSES.map((p, idx) => {
                     const active = purpose === p.id;
+                    const isLastFull = idx === PURPOSES.length - 1;
                     return (
                       <Pressable
                         key={p.id}
-                        onPress={() => setPurpose(p.id)}
-                        style={[styles.topicTile, active && styles.topicTileActive]}
+                        onPress={() => {
+                          setPurpose(p.id);
+                          void Haptics.selectionAsync().catch(() => undefined);
+                        }}
+                        style={[
+                          styles.topicTile,
+                          isLastFull && { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 12 },
+                          active && styles.topicTileActive,
+                        ]}
                       >
-                        <View style={styles.topicTileTop}>
-                          <View style={[styles.topicIconBox, { backgroundColor: p.tint }]}>
-                            <Ionicons name={p.icon} size={17} color={p.accent} />
-                          </View>
-                          {active ? (
-                            <View style={styles.topicCheck}>
-                              <Ionicons name="checkmark" size={11} color="#FFF" />
-                            </View>
-                          ) : null}
+                        <View style={[styles.topicTileIcon, { backgroundColor: active ? p.accent : p.tint }]}>
+                          <Ionicons name={p.icon} size={17} color={active ? '#FFF' : p.accent} />
                         </View>
-                        <Text style={styles.topicTileTitle}>{p.label}</Text>
-                        <Text style={styles.topicTileSub} numberOfLines={1}>
-                          {p.sub}
-                        </Text>
+                        <View style={isLastFull ? { flex: 1 } : undefined}>
+                          <Text style={[styles.topicTileTitle, active && { color: Colors.primaryDark }]}>
+                            {p.label}
+                          </Text>
+                          <Text style={styles.topicTileSub} numberOfLines={1}>
+                            {p.sub}
+                          </Text>
+                        </View>
+                        {active ? (
+                          <View style={[styles.topicCheckDot, isLastFull && { position: 'relative', top: 0, right: 0 }]}>
+                            <Ionicons name="checkmark" size={11} color="#FFF" />
+                          </View>
+                        ) : null}
                       </Pressable>
                     );
                   })}
                 </View>
-
-                {(() => {
-                  const gen = PURPOSES[4];
-                  const active = purpose === gen.id;
-                  return (
-                    <Pressable
-                      onPress={() => setPurpose(gen.id)}
-                      style={[styles.generalRowCard, active && styles.topicTileActive]}
-                    >
-                      <View style={[styles.topicIconBox, { backgroundColor: gen.tint }]}>
-                        <Ionicons name={gen.icon} size={16} color={gen.accent} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.topicTileTitle}>{gen.label}</Text>
-                        <Text style={styles.topicTileSub}>{gen.sub}</Text>
-                      </View>
-                      {active ? (
-                        <View style={styles.topicCheck}>
-                          <Ionicons name="checkmark" size={11} color="#FFF" />
-                        </View>
-                      ) : (
-                        <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
-                      )}
-                    </Pressable>
-                  );
-                })()}
               </View>
 
-              {/* Express Phone Callback Card */}
+              {/* Rapido / Uber Priority Phone Callback Strip */}
               <View style={styles.callbackCard}>
                 <View style={styles.sectionHeaderRow}>
-                  <View style={styles.callbackBadgeIcon}>
-                    <Ionicons name="phone-portrait-outline" size={18} color={Colors.primaryDark} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.sectionHeading}>Prefer a Real Phone Call?</Text>
-                    <Text style={styles.sectionSubHeading}>
-                      {pstnReady
-                        ? 'Live AI voice executive will call your number'
-                        : 'Instant callback queue · Answer on phone or in-app'}
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={styles.callbackIconBadge}>
+                      <Ionicons name="call" size={15} color="#0F172A" />
+                    </View>
+                    <View>
+                      <Text style={styles.sectionHeading}>Request Priority Phone Callback</Text>
+                      <Text style={styles.sectionSubText}>Prefer a direct call? Typical wait under 15 sec</Text>
+                    </View>
                   </View>
                 </View>
 
-                <View style={styles.phoneComboRow}>
-                  <View style={styles.flagBox}>
-                    <Text style={styles.flagText}>IN</Text>
-                  </View>
+                <View style={styles.callbackInputRow}>
+                  <Text style={styles.flagCode}>🇮🇳</Text>
                   <TextInput
                     value={phoneInput}
                     onChangeText={setPhoneInput}
                     keyboardType="phone-pad"
-                    placeholder="+919876543210"
+                    placeholder="+91 98765 43210"
                     placeholderTextColor="#94A3B8"
                     style={styles.phoneInputClean}
                   />
-                  <Pressable onPress={requestCallback} disabled={calling} style={styles.callbackBtnPill}>
+                  <Pressable onPress={requestCallback} disabled={calling} style={styles.callbackBtn}>
                     {calling ? (
                       <ActivityIndicator size="small" color="#FFF" />
                     ) : (
                       <>
-                        <Ionicons name="call" size={14} color="#FFF" />
+                        <Ionicons name="call-outline" size={14} color="#FFF" />
                         <Text style={styles.callbackBtnText}>Call Me</Text>
                       </>
                     )}
@@ -949,58 +920,45 @@ export function AiConciergeScreen({
                 </View>
               </View>
 
+              {/* Clean Call Timeline */}
               {callHistory.length > 0 && (
                 <View style={styles.sectionCard}>
                   <View style={styles.sectionHeaderRow}>
-                    <Text style={styles.sectionHeading}>Recent Support Activity</Text>
-                    <View style={styles.countPill}>
-                      <Text style={styles.countPillText}>{callHistory.length}</Text>
-                    </View>
+                    <Text style={styles.sectionHeading}>Recent Voice Activity</Text>
+                    <Text style={styles.sectionSubText}>{callHistory.length} calls</Text>
                   </View>
                   {callHistory.slice(0, 4).map((ch) => {
-                    const isDone = ch.status === 'COMPLETED';
-                    const isFail = ch.status === 'FAILED';
+                    const topicObj = PURPOSES.find((p) => p.id === ch.purpose);
+                    const badge = formatCallStatusLabel(ch.status);
                     return (
-                      <View key={ch._id} style={styles.histRow}>
-                        <View
-                          style={[
-                            styles.histIcon,
-                            isDone && { backgroundColor: '#ECFDF5' },
-                            isFail && { backgroundColor: '#FEF2F2' },
-                          ]}
-                        >
+                      <Pressable
+                        key={ch._id}
+                        onPress={() => {
+                          if (topicObj) setPurpose(topicObj.id);
+                          void answerInAppCall();
+                        }}
+                        style={styles.histRow}
+                      >
+                        <View style={[styles.histIcon, { backgroundColor: topicObj?.tint || Colors.primarySoft }]}>
                           <Ionicons
-                            name={isDone ? 'checkmark-done' : isFail ? 'close-circle' : 'call-outline'}
+                            name={topicObj?.icon || 'call-outline'}
                             size={15}
-                            color={isDone ? '#059669' : isFail ? '#DC2626' : Colors.primaryDark}
+                            color={topicObj?.accent || Colors.primaryDark}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
                           <Text style={styles.histTitle} numberOfLines={1}>
-                            {ch.purpose.replace(/_/g, ' ')}
+                            {topicObj?.label || ch.purpose.replace(/_/g, ' ')}
                           </Text>
                           <Text style={styles.histSub} numberOfLines={1}>
-                            {ch.phone} · {ch.provider}
+                            FlipZo Voice Line · {ch.phone}
                           </Text>
                         </View>
-                        <View
-                          style={[
-                            styles.histBadgePill,
-                            isDone && { backgroundColor: '#DCFCE7' },
-                            isFail && { backgroundColor: '#FEE2E2' },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.histBadgeText,
-                              isDone && { color: '#065F46' },
-                              isFail && { color: '#B91C1C' },
-                            ]}
-                          >
-                            {ch.status}
-                          </Text>
+                        <View style={[styles.histBadgePill, { backgroundColor: badge.bg }]}>
+                          <Text style={[styles.histBadgeText, { color: badge.color }]}>{badge.label}</Text>
                         </View>
-                      </View>
+                        <Ionicons name="chevron-forward" size={15} color="#94A3B8" />
+                      </Pressable>
                     );
                   })}
                 </View>
@@ -1272,90 +1230,99 @@ const styles = StyleSheet.create({
   },
   okText: { flex: 1, color: Colors.success, fontSize: 12, fontWeight: '700' },
   voiceHeroCard: {
-    backgroundColor: '#0F0726',
-    borderRadius: 26,
+    backgroundColor: '#0E0725',
+    borderRadius: 24,
     padding: 18,
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderColor: '#3B1E7A',
-    elevation: 8,
+    borderColor: '#4C1D95',
+    elevation: 6,
   },
-  voiceHeroConnected: {
-    borderColor: '#065F46',
-    backgroundColor: '#091B18',
-  },
-  heroStatusBar: {
+  voiceTopRow: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 4,
   },
-  heroLivePill: {
+  voiceLiveBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    backgroundColor: 'rgba(139, 92, 246, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(167, 139, 250, 0.38)',
     borderRadius: 99,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
-  heroLiveDot: {
+  voiceLiveDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
     backgroundColor: '#10B981',
   },
-  heroLiveLabel: {
-    color: '#E2E8F0',
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 0.5,
-  },
-  heroLangBadge: {
-    backgroundColor: 'rgba(139, 92, 246, 0.25)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: 'rgba(167, 139, 250, 0.4)',
-  },
-  heroLangBadgeText: {
+  voiceLiveBadgeText: {
     color: '#DDD6FE',
     fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  voiceLangTag: {
+    color: '#94A3B8',
+    fontSize: 10,
     fontWeight: '800',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  latencyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(16, 185, 129, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.35)',
+    borderRadius: 99,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  latencyPillText: {
+    color: '#6EE7B7',
+    fontSize: 10,
+    fontWeight: '900',
   },
   orbStageWrap: {
-    width: 104,
-    height: 104,
+    width: 112,
+    height: 112,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
+    marginTop: 4,
   },
   orbHaloOuter: {
     position: 'absolute',
-    width: 102,
-    height: 102,
-    borderRadius: 51,
-    backgroundColor: 'rgba(139, 92, 246, 0.16)',
+    width: 108,
+    height: 108,
+    borderRadius: 54,
     borderWidth: 1.5,
     borderColor: 'rgba(167, 139, 250, 0.45)',
+    backgroundColor: 'rgba(124, 58, 237, 0.14)',
   },
   orbOuterRing: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
+    width: 84,
+    height: 84,
+    borderRadius: 42,
     backgroundColor: 'rgba(139, 92, 246, 0.25)',
     borderWidth: 2,
-    borderColor: 'rgba(196, 181, 253, 0.75)',
+    borderColor: 'rgba(167, 139, 250, 0.72)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   orbInnerCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+    width: 62,
+    height: 62,
+    borderRadius: 31,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1365,117 +1332,71 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: 20,
-    marginVertical: 2,
+    height: 22,
   },
   eqBar: {
     width: 4,
-    height: 16,
-    borderRadius: 2,
+    height: 20,
+    borderRadius: 3,
     backgroundColor: '#A78BFA',
   },
   voiceHeroTitle: { color: '#FFF', fontSize: 18, fontWeight: '900', textAlign: 'center' },
-  voiceHeroSub: { color: '#CBD5E1', fontSize: 12, textAlign: 'center', lineHeight: 17, paddingHorizontal: 6 },
+  voiceHeroSub: { color: '#CBD5E1', fontSize: 12, textAlign: 'center', lineHeight: 17 },
   instantCallPrimaryBtn: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 11,
     backgroundColor: '#10B981',
     borderRadius: 16,
     paddingHorizontal: 14,
     paddingVertical: 12,
     marginTop: 4,
   },
-  ctaIconBubble: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
+  instantCallIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: '#D1FAE5',
     alignItems: 'center',
     justifyContent: 'center',
   },
   instantCallPrimaryText: { color: '#FFF', fontSize: 14, fontWeight: '900' },
-  trustStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    marginTop: 2,
-    flexWrap: 'wrap',
-  },
-  trustChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.06)',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 99,
-  },
-  trustChipText: {
-    color: '#CBD5E1',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  callHudActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    width: '100%',
-    marginTop: 6,
-  },
-  hudDeclineCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: Colors.danger,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  hudAnswerPill: {
-    flex: 1,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#10B981',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  callHudDock: {
-    flexDirection: 'row',
-    width: '100%',
-    gap: 8,
-    marginTop: 6,
-  },
-  dockBtn: {
-    flex: 1,
+  instantCallSubText: { color: '#ECFDF5', fontSize: 11, fontWeight: '600' },
+  answerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: '#10B981',
     borderRadius: 14,
-    paddingVertical: 11,
+    paddingVertical: 12,
   },
-  dockBtnWarn: {
-    backgroundColor: '#D97706',
+  ctrlBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary,
+    borderRadius: 14,
+    paddingVertical: 12,
   },
-  dockBtnDanger: {
+  answerText: { color: '#FFF', fontSize: 13, fontWeight: '800' },
+  declineCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     backgroundColor: Colors.danger,
+    borderRadius: 24,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  dockBtnLabel: {
-    color: '#FFF',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  answerText: { color: '#FFF', fontSize: 13, fontWeight: '900' },
   sectionCard: {
     backgroundColor: '#FFF',
     borderRadius: 22,
     padding: 15,
-    gap: 11,
+    gap: 12,
     borderWidth: 1,
     borderColor: '#EDE9FE',
     elevation: 2,
@@ -1484,104 +1405,95 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
-  sectionHeading: { fontSize: 14, fontWeight: '900', color: Colors.navy },
-  sectionSubHeading: { fontSize: 11, color: Colors.textMuted, fontWeight: '600', marginTop: 1 },
-  topicGrid: {
+  sectionHeading: { fontSize: 13.5, fontWeight: '900', color: Colors.navy },
+  sectionSubText: { fontSize: 11, fontWeight: '600', color: Colors.textMuted, marginTop: 1 },
+  topicReadyPill: {
+    backgroundColor: Colors.primarySoft,
+    borderRadius: 99,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  topicReadyText: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark },
+  topicDeckGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 9,
   },
   topicTile: {
-    width: '48.3%',
-    backgroundColor: '#FAF9FF',
+    width: '48.4%',
+    backgroundColor: '#FAFAFF',
     borderRadius: 16,
     padding: 12,
-    gap: 4,
+    gap: 7,
     borderWidth: 1.5,
     borderColor: '#EDE9FE',
+    position: 'relative',
   },
   topicTileActive: {
     backgroundColor: '#F5F3FF',
     borderColor: Colors.primary,
+    elevation: 2,
   },
-  topicTileTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-  },
-  topicIconBox: {
+  topicTileIcon: {
     width: 34,
     height: 34,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  topicCheck: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+  topicTileTitle: { fontSize: 13, fontWeight: '900', color: Colors.navy },
+  topicTileSub: { fontSize: 11, fontWeight: '600', color: Colors.textMuted, marginTop: 1 },
+  topicCheckDot: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  topicTileTitle: { fontSize: 13, fontWeight: '900', color: Colors.navy },
-  topicTileSub: { fontSize: 11, color: Colors.textMuted, fontWeight: '600' },
-  generalRowCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#FAF9FF',
-    borderRadius: 16,
-    padding: 11,
-    borderWidth: 1.5,
-    borderColor: '#EDE9FE',
   },
   callbackCard: {
     backgroundColor: '#FFF',
     borderRadius: 22,
     padding: 15,
-    gap: 12,
+    gap: 11,
     borderWidth: 1,
-    borderColor: '#EDE9FE',
+    borderColor: '#E2E8F0',
     elevation: 2,
   },
-  callbackBadgeIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: Colors.primaryLight,
+  callbackIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  phoneComboRow: {
+  callbackInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: 16,
-    padding: 5,
     gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    paddingLeft: 12,
+    paddingRight: 5,
+    paddingVertical: 5,
   },
-  flagBox: {
-    backgroundColor: '#E2E8F0',
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    borderRadius: 11,
-    marginLeft: 2,
-  },
-  flagText: { fontSize: 11, fontWeight: '900', color: Colors.navy },
+  flagCode: { fontSize: 16 },
   phoneInputClean: {
     flex: 1,
-    fontSize: 14,
+    paddingVertical: 8,
+    fontSize: 13.5,
     fontWeight: '800',
     color: Colors.navy,
-    paddingVertical: 6,
   },
-  callbackBtnPill: {
+  callbackBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1592,35 +1504,28 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   callbackBtnText: { color: '#FFF', fontSize: 12, fontWeight: '900' },
-  countPill: {
-    backgroundColor: Colors.primarySoft,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 99,
-  },
-  countPillText: { fontSize: 11, fontWeight: '900', color: Colors.primaryDark },
   histRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 9,
+    paddingVertical: 8,
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
   },
   histIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
     backgroundColor: Colors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  histTitle: { fontSize: 12, fontWeight: '900', color: Colors.navy },
-  histSub: { fontSize: 11, color: Colors.textMuted, marginTop: 1 },
+  histTitle: { fontSize: 12, fontWeight: '800', color: Colors.navy },
+  histSub: { fontSize: 11, color: Colors.textMuted },
   histBadgePill: {
     backgroundColor: Colors.primarySoft,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 99,
   },
   histBadgeText: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark },
