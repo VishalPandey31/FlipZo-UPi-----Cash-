@@ -45,16 +45,10 @@ function getTileUrl(mode: NativeMapMode, z: number, x: number, y: number): strin
   const wrappedX = ((x % max) + max) % max;
   const clampedY = Math.max(0, Math.min(max - 1, y));
   const shard = Math.abs(wrappedX + clampedY) % 4;
-  if (mode === 'google') {
-    return `https://mt${shard}.google.com/vt/lyrs=m&scale=2&hl=en&x=${wrappedX}&y=${clampedY}&z=${z}`;
-  }
   if (mode === 'satellite') {
     return `https://mt${shard}.google.com/vt/lyrs=y&scale=2&hl=en&x=${wrappedX}&y=${clampedY}&z=${z}`;
   }
-  if (mode === 'radar') {
-    return `https://a.basemaps.cartocdn.com/dark_all/${z}/${wrappedX}/${clampedY}@2x.png`;
-  }
-  return `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${wrappedX}/${clampedY}@2x.png`;
+  return `https://mt${shard}.google.com/vt/lyrs=m&scale=2&hl=en&x=${wrappedX}&y=${clampedY}&z=${z}`;
 }
 
 const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
@@ -66,6 +60,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body, #map { width: 100%; height: 100%; background: #EEF2F6; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
+    #map.radar-mode .leaflet-tile-pane { filter: invert(92%) hue-rotate(192deg) brightness(95%) contrast(94%) saturate(110%); }
     .leaflet-marker-icon { position: absolute !important; z-index: 650 !important; background: transparent !important; border: none !important; }
     .leaflet-control-attribution { display: none !important; }
     .you-pin-wrap { position: relative; width: 96px; height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; pointer-events: none; }
@@ -111,7 +106,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           post({ type: 'mapTap', lat: e.latlng.lat, lng: e.latlng.lng });
         });
 
-        function createTileLayer(mode, tok) {
+        function createTileLayer(mode, _tok) {
           var opts = {
             maxZoom: 20,
             tileSize: 256,
@@ -120,18 +115,6 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           };
           if (mode === 'satellite') {
             return L.tileLayer('https://mt{s}.google.com/vt/lyrs=y&scale=2&hl=en&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
-          }
-          if (mode === 'google') {
-            return L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&scale=2&hl=en&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
-          }
-          if (mode === 'radar') {
-            var rUrl = tok
-              ? 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/256/{z}/{x}/{y}@2x?access_token=' + tok
-              : 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png';
-            return L.tileLayer(rUrl, opts);
-          }
-          if (tok) {
-            return L.tileLayer('https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=' + tok, opts);
           }
           return L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&scale=2&hl=en&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
         }
@@ -150,15 +133,18 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
             activeMode = modeKey;
             tileErrCount = 0;
             if (tileLayer) map.removeLayer(tileLayer);
-            document.getElementById('map').style.background = state.mode === 'radar' ? '#0F172A' : '#EEF2F6';
+            var mapEl = document.getElementById('map');
+            mapEl.style.background = state.mode === 'radar' ? '#0F172A' : '#EEF2F6';
+            if (state.mode === 'radar') mapEl.classList.add('radar-mode');
+            else mapEl.classList.remove('radar-mode');
             tileLayer = createTileLayer(state.mode, state.mapboxToken).addTo(map);
             tileLayer.on('tileerror', function () {
               tileErrCount++;
               if (tileErrCount === 4 && tileLayer) {
                 tileLayer.setUrl(
-                  state.mode === 'radar'
-                    ? 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'
-                    : 'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png'
+                  state.mode === 'satellite'
+                    ? 'https://mt0.google.com/vt/lyrs=y&scale=2&hl=en&x={x}&y={y}&z={z}'
+                    : 'https://mt0.google.com/vt/lyrs=m&scale=2&hl=en&x={x}&y={y}&z={z}'
                 );
               }
             });
@@ -599,10 +585,7 @@ export function NativeMapCanvas({
         ? 'dark-v11'
         : 'streets-v12';
 
-  const staticMapUrl =
-    mapboxToken && mode !== 'google'
-      ? `https://api.mapbox.com/styles/v1/mapbox/${mapboxStyle}/static/${centerLng.toFixed(5)},${centerLat.toFixed(5)},${effectiveZoom},0/680x560@2x?access_token=${mapboxToken}`
-      : '';
+  const staticMapUrl = '';
 
   const centerTile = useMemo(
     () => latLngToTileFloat(centerLat, centerLng, effectiveZoom),

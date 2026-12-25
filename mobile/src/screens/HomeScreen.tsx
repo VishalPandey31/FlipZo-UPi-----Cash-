@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
+  Easing,
   Image,
   PanResponder,
   Pressable,
@@ -114,10 +115,10 @@ export function HomeScreen({
     (open: boolean) => {
       drawerExpandedRef.current = open;
       setDrawerExpanded(open);
-      Animated.spring(translateY, {
+      Animated.timing(translateY, {
         toValue: open ? 0 : collapsedOffset,
-        friction: 8,
-        tension: 70,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
     },
@@ -709,12 +710,22 @@ export function HomeScreen({
           )}
         </View>
 
+        {/* Outside-sheet Backdrop: tap anywhere above/outside drawer to collapse back to full map */}
+        {drawerExpanded ? (
+          <Pressable
+            onPress={() => setDrawerOpen(false)}
+            style={styles.drawerBackdrop}
+          />
+        ) : null}
+
         {/* Draggable / Tappable Pull-Up Bottom Sheet ("^" Up / "v" Down Arrow!) */}
         <Animated.View
           style={[
             styles.drawerContainer,
             {
-              height: drawerMaxHeight,
+              height: drawerMaxHeight + 48,
+              bottom: -48,
+              paddingBottom: 48,
               transform: [{ translateY }],
             },
           ]}
@@ -1370,6 +1381,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   youHereLabel: { fontSize: 10, fontWeight: '800', color: '#2563EB' },
+  drawerBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.24)',
+    zIndex: 28,
+  },
   drawerContainer: {
     position: 'absolute',
     left: 0,
@@ -1378,7 +1398,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    elevation: 18,
+    elevation: 20,
+    zIndex: 30,
     shadowColor: '#0F172A',
     shadowOpacity: 0.22,
     shadowRadius: 14,
