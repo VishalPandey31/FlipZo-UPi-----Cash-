@@ -17,6 +17,7 @@ import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
 import { SelectedPeerSheet } from '../components/SelectedPeerSheet';
 import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
+import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -31,6 +32,8 @@ export function LiveMapScreen({
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const isFocused = useIsFocused();
+  const { user, refreshUser } = useAuth();
+  const isOnline = Boolean(user?.isAvailable);
   const {
     coords: liveCoords,
     areaLabel: liveAreaLabel,
@@ -76,6 +79,12 @@ export function LiveMapScreen({
   const areaName = liveAreaLabel;
 
   const fetchRadar = useCallback(async (lat?: number, lng?: number, radiusOverrideKm?: number) => {
+    if (!isOnline) {
+      setPeers([]);
+      setOnlinePeers([]);
+      setActiveRequest(null);
+      return;
+    }
     try {
       const effectiveKm = radiusOverrideKm ?? radiusKm;
       const parts: string[] = [`radiusKm=${effectiveKm}`];
@@ -104,7 +113,7 @@ export function LiveMapScreen({
     } catch {
       // Ignore transient poll errors
     }
-  }, [radiusKm]);
+  }, [isOnline, radiusKm]);
 
   const updateMyPosition = useCallback(
     async (lat: number, lng: number, explicitLabel?: string) => {
@@ -285,13 +294,30 @@ export function LiveMapScreen({
         <View style={{ flex: 1 }}>
           <Text style={styles.topTitle}>FlipZo Live Map</Text>
           <Text style={styles.topSub} numberOfLines={1}>
-            {areaName} · {visiblePeers.length} requests · {visibleOnlinePeers.length} online
+            {isOnline
+              ? `${areaName} · ${visiblePeers.length} requests · ${visibleOnlinePeers.length} online`
+              : `${areaName} · Offline (Searching Paused)`}
           </Text>
         </View>
-        <Pressable onPress={recenterGps} style={styles.gpsBtn}>
-          <Ionicons name="locate" size={16} color={Colors.primary} />
-          <Text style={styles.gpsText}>GPS</Text>
-        </Pressable>
+        {!isOnline ? (
+          <Pressable
+            onPress={() => {
+              void api
+                .patch('/profile', { isAvailable: true })
+                .then(() => refreshUser())
+                .then(() => fetchRadar(myCoords?.lat, myCoords?.lng));
+            }}
+            style={[styles.gpsBtn, { backgroundColor: '#10B981' }]}
+          >
+            <Ionicons name="flash" size={14} color="#FFF" />
+            <Text style={[styles.gpsText, { color: '#FFF' }]}>Go Online</Text>
+          </Pressable>
+        ) : (
+          <Pressable onPress={recenterGps} style={styles.gpsBtn}>
+            <Ionicons name="locate" size={16} color={Colors.primary} />
+            <Text style={styles.gpsText}>GPS</Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Rapido Locality / Meetup Destination Search */}
@@ -420,8 +446,8 @@ export function LiveMapScreen({
               radiusKm={radiusKm}
               mode={mapMode}
               mapboxToken={mapboxToken}
-              peers={visiblePeers}
-              onlinePeers={visibleOnlinePeers}
+              peers={isOnline ? visiblePeers : []}
+              onlinePeers={isOnline ? visibleOnlinePeers : []}
               selectedRequestId={selected?.requestId}
               selectedPeerId={selectedOnline?.user.id}
               routeCoordinates={routeCoords}
@@ -435,9 +461,10 @@ export function LiveMapScreen({
               }}
               onSelectMapPoint={(lat, lng) => void updateMyPosition(lat, lng)}
               interactive={isFocused}
-              scanning={Boolean(activeRequest)}
-              showRadarSweep
-              matchFound={visiblePeers.length > 0}
+              scanning={isOnline && Boolean(activeRequest)}
+              showRadarSweep={isOnline}
+              offlinePaused={!isOnline}
+              matchFound={isOnline && visiblePeers.length > 0}
             />
 
             {/* Floating Live Route Badge */}

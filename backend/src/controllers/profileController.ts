@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
+import { ExchangeRequest } from '../models/ExchangeRequest.js';
 import { Match } from '../models/Match.js';
 import { User } from '../models/User.js';
 import { storeUploadedFile } from '../services/adapters.js';
@@ -47,7 +48,15 @@ export async function updateOwnProfile(req: Request, res: Response): Promise<voi
   if (payload.preferredMeetupArea !== undefined) {
     user.preferredMeetupArea = payload.preferredMeetupArea;
   }
-  if (payload.isAvailable !== undefined) user.isAvailable = payload.isAvailable;
+  if (payload.isAvailable !== undefined) {
+    user.isAvailable = payload.isAvailable;
+    if (!payload.isAvailable) {
+      await ExchangeRequest.updateMany(
+        { userId: user._id, status: 'SEARCHING' },
+        { $set: { status: 'CANCELLED' } }
+      );
+    }
+  }
   if (payload.notificationPreferences) {
     user.notificationPreferences = {
       ...user.notificationPreferences,

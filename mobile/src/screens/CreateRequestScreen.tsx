@@ -36,7 +36,8 @@ export function CreateRequestScreen({
   route?: { params?: { direction?: ExchangeDirection; amount?: number } };
   navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
+  const isOnline = Boolean(user?.isAvailable);
   const { coords: globalCoords, areaLabel: globalAreaLabel } = useLiveLocation();
   const { socket } = useSocket();
 
@@ -193,6 +194,10 @@ export function CreateRequestScreen({
   const broadcastRequest = async () => {
     setErr('');
     setNotice('');
+    if (!isOnline) {
+      setErr('Aap abhi Offline hain! Searching start karne ke liye pehle Go Online dabayein.');
+      return;
+    }
     const numAmt = Number(amount);
     if (!Number.isFinite(numAmt) || numAmt < 100 || numAmt > 50000) {
       setErr('Amount must be between ₹100 and ₹50,000.');
@@ -575,9 +580,23 @@ export function CreateRequestScreen({
               <Pressable onPress={() => setStep(3)} style={styles.secondaryBtn}>
                 <Text style={styles.secondaryText}>← Edit</Text>
               </Pressable>
-              <Pressable onPress={broadcastRequest} disabled={busy} style={[styles.primaryBtn, { flex: 1 }]}>
-                {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryBtnText}>Find &amp; Broadcast Match</Text>}
-              </Pressable>
+              {!isOnline ? (
+                <Pressable
+                  onPress={() => {
+                    void api
+                      .patch('/profile', { isAvailable: true })
+                      .then(() => refreshUser())
+                      .then(() => setNotice('⚡ You are Online! Ab Find & Broadcast Match dabayein!'));
+                  }}
+                  style={[styles.primaryBtn, { flex: 1, backgroundColor: '#10B981' }]}
+                >
+                  <Text style={styles.primaryBtnText}>⚡ Go Online to Search →</Text>
+                </Pressable>
+              ) : (
+                <Pressable onPress={broadcastRequest} disabled={busy} style={[styles.primaryBtn, { flex: 1 }]}>
+                  {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryBtnText}>Find &amp; Broadcast Match</Text>}
+                </Pressable>
+              )}
             </View>
           </View>
         )}

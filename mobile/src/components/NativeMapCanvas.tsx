@@ -371,6 +371,7 @@ export function NativeMapCanvas({
   recenterBottomOffset = 14,
   fullBleed = false,
   fitParticipants = false,
+  offlinePaused = false,
 }: {
   centerLat: number;
   centerLng: number;
@@ -396,6 +397,7 @@ export function NativeMapCanvas({
   recenterBottomOffset?: number;
   fullBleed?: boolean;
   fitParticipants?: boolean;
+  offlinePaused?: boolean;
 }) {
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 360,
@@ -761,8 +763,15 @@ export function NativeMapCanvas({
           );
         })}
 
-      {/* Blinkit-style Circular Sweeping Radar Scanner Badge at Top-Center */}
-      {(scanning || showRadarSweep) && (
+      {/* Blinkit-style Circular Sweeping Radar Scanner Badge / Paused Offline Badge at Top-Center */}
+      {offlinePaused ? (
+        <View pointerEvents="none" style={styles.topRadarCluster}>
+          <View style={styles.offlineRadarPill}>
+            <Ionicons name="moon" size={13} color="#FDE68A" />
+            <Text style={styles.offlineRadarText}>Offline · Searching Paused</Text>
+          </View>
+        </View>
+      ) : (scanning || showRadarSweep) ? (
         <View pointerEvents="none" style={styles.topRadarCluster}>
           <View style={[styles.radarDish, scanning && styles.radarDishActive]}>
             <View style={styles.radarDishRing} />
@@ -801,7 +810,7 @@ export function NativeMapCanvas({
             </View>
           ) : null}
         </View>
-      )}
+      ) : null}
 
       {/* 60fps Native Radar Scanning Ripples */}
       {scanning && (
@@ -1033,6 +1042,23 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 5,
+  },
+  offlineRadarPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#334155',
+    elevation: 6,
+  },
+  offlineRadarText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#F8FAFC',
   },
   mapControlsCol: {
     position: 'absolute',

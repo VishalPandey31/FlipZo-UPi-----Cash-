@@ -71,6 +71,14 @@ export async function createExchangeRequest(req: Request, res: Response): Promis
   const body = req.body as z.infer<typeof createExchangeRequestSchema>;
   const user = req.user!;
 
+  if (!user.isAvailable) {
+    throw new AppError(
+      'You are currently Offline. Turn ON the Online toggle to search for nearby Cash ↔ UPI peers.',
+      400,
+      'USER_OFFLINE'
+    );
+  }
+
   await assertUserCanTransact(user, body.amount);
   await expireStaleRequestsAndMatches();
 

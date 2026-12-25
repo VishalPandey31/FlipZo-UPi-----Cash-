@@ -137,10 +137,17 @@ export function HomeScreen({
   }, [liveAreaLabel]);
 
   const loadDashboardAndBroadcasts = useCallback(
-    async (lat?: number, lng?: number, force = false, radiusOverrideKm?: number) => {
+    async (
+      lat?: number,
+      lng?: number,
+      force = false,
+      radiusOverrideKm?: number,
+      onlineOverride?: boolean
+    ) => {
       const now = Date.now();
       if (!force && now - lastDashboardSyncRef.current < 3500) return;
       lastDashboardSyncRef.current = now;
+      const effectiveOnline = onlineOverride !== undefined ? onlineOverride : Boolean(user?.isAvailable);
       try {
         const useLat = lat ?? coords?.lat;
         const useLng = lng ?? coords?.lng;
@@ -150,17 +157,26 @@ export function HomeScreen({
           qsParts.push(`lat=${useLat}`, `lng=${useLng}`);
         }
         const q = `?${qsParts.join('&')}`;
-        const [dashRes, reqRes, bcRes] = await Promise.all([
-          api.get('/users/dashboard'),
-          api.get('/requests/active'),
-          api.get(`/requests/nearby-broadcasts${q}`),
-        ]);
+        const dashRes = await api.get('/users/dashboard');
         const dash = dashRes.data?.data || {};
         setActiveMatches(dash.activeMatches || []);
         setRecentExchanges(dash.recentExchanges || []);
         setIncomingCount(Number(dash.incomingInvitationsCount || 0));
         setUnreadAlerts(Number(dash.unreadNotificationsCount || 0));
-        setNearbyCount(Number(dash.nearbyEligibleCount || 0));
+        setNearbyCount(effectiveOnline ? Number(dash.nearbyEligibleCount || 0) : 0);
+
+        if (!effectiveOnline) {
+          setActiveRequest(null);
+          setOnlinePeers([]);
+          setBroadcasts([]);
+          setErr('');
+          return;
+        }
+
+        const [reqRes, bcRes] = await Promise.all([
+          api.get('/requests/active'),
+          api.get(`/requests/nearby-broadcasts${q}`),
+        ]);
         setActiveRequest(reqRes.data?.data?.request || null);
         const actPeers = (reqRes.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
         const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
@@ -171,7 +187,7 @@ export function HomeScreen({
         // Ignore transient refresh failure
       }
     },
-    [coords?.lat, coords?.lng, radiusKm]
+    [coords?.lat, coords?.lng, radiusKm, user?.isAvailable]
   );
 
   useEffect(() => {
@@ -252,13 +268,35 @@ export function HomeScreen({
     try {
       await api.patch('/profile', { isAvailable: nextVal });
       await refreshUser();
-      await Haptics.selectionAsync();
+      if (nextVal) {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, undefined, true);
+        setMsg('⚡ You are ONLINE! Searching start karne ke liye amount chuno ya 1-Tap dabao!');
+      } else {
+        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        setActiveRequest(null);
+        setBroadcasts([]);
+        setOnlinePeers([]);
+        notifyMatchFoundState(false);
+        setMatchFound(false);
+        setDrawerOpen(false);
+        setMsg('🌙 Offline Mode ON · Searching & live radar paused.');
+      }
     } catch (e) {
       setErr(getApiErrorMessage(e));
     }
   };
 
-  const handleCreateRequest = async () => {
+  const handleCreateRequest = async (overrideAmount?: number, overrideDir?: ExchangeDirection) => {
+    if (!user?.isAvailable) {
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+      setErr('Pehle Online toggle ON karein! Offline mode me searching band rehti hai.');
+      return;
+    }
+    const targetAmount = overrideAmount ?? Number(amount);
+    const targetDirection = overrideDir ?? direction;
+    if (overrideAmount) setAmount(String(overrideAmount));
+    if (overrideDir) setDirection(overrideDir);
     setErr('');
     setMsg('');
     setBusy(true);
@@ -269,8 +307,8 @@ export function HomeScreen({
         return;
       }
       const res = await api.post('/requests', {
-        direction,
-        amount: Number(amount),
+        direction: targetDirection,
+        amount: targetAmount,
         latitude: live.lat,
         longitude: live.lng,
         areaLabel: areaLabel.trim() || 'Live GPS Spot',
@@ -391,6 +429,7 @@ export function HomeScreen({
           onPress={() => void toggleAvailability()}
           style={[styles.onlinePillBtn, !isOnline && styles.offlinePillBtn]}
         >
+          <View style={[styles.liveStatusDot, !isOnline && styles.offlineStatusDot]} />
           <Text style={styles.onlinePillText}>{isOnline ? 'Online' : 'Offline'}</Text>
           <View style={styles.onlineKnob} />
         </Pressable>
@@ -466,18 +505,19 @@ export function HomeScreen({
             radiusKm={activeRequest?.searchRadiusKm || radiusKm}
             mode={homeMapMode}
             mapboxToken={mapboxToken}
-            peers={broadcasts}
-            onlinePeers={onlinePeers}
+            peers={isOnline ? broadcasts : []}
+            onlinePeers={isOnline ? onlinePeers : []}
             interactive={isFocused}
-            scanning={Boolean(activeRequest)}
-            matchFound={matchFound}
-            showRadarSweep
+            scanning={isOnline && Boolean(activeRequest)}
+            matchFound={isOnline && matchFound}
+            showRadarSweep={isOnline}
+            offlinePaused={!isOnline}
             fullBleed
             onRecenterPress={() => {
               manualLabelEditedRef.current = false;
               void refreshCurrentGps(true, true);
             }}
-            recenterBottomOffset={activeRequest ? 196 : 162}
+            recenterBottomOffset={!isOnline ? 178 : activeRequest ? 196 : 184}
             onSelectPeer={(p) =>
               triggerDispatchPopup({
                 kind: 'BROADCAST_REQUEST',
@@ -524,7 +564,25 @@ export function HomeScreen({
 
         {/* Blinkit Floating Bottom Info Card Over Map */}
         <View style={[styles.floatingBottomCardWrap, { bottom: DRAWER_PEEK_HEIGHT + 12 }]}>
-          {activeRequest ? (
+          {!isOnline ? (
+            <View style={styles.offlineHeroCard}>
+              <View style={styles.offlineHeroHeader}>
+                <View style={styles.offlineMoonCircle}>
+                  <Ionicons name="moon" size={20} color="#FDE68A" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.offlineHeroTitle}>Aap Abhi Offline Hain</Text>
+                  <Text style={styles.offlineHeroSub}>
+                    Searching paused hai. Online hote hi aap live radar par aa jaoge aur nearby peers dhundh paoge!
+                  </Text>
+                </View>
+              </View>
+              <Pressable onPress={() => void toggleAvailability()} style={styles.goOnlineCtaBtn}>
+                <Ionicons name="flash" size={16} color="#FFF" />
+                <Text style={styles.goOnlineCtaText}>Go Online &amp; Start Searching →</Text>
+              </Pressable>
+            </View>
+          ) : activeRequest ? (
             <RapidoSearchingBar
               amount={activeRequest.amount}
               direction={activeRequest.direction}
@@ -544,25 +602,50 @@ export function HomeScreen({
               onCancel={handleCancelRequest}
             />
           ) : (
-            <View style={styles.blinkitZoneCard}>
-              <Pressable onPress={() => setDrawerOpen(true)} style={styles.zoneLogoBox}>
-                <Text style={styles.zoneLogoText}>FlipZo</Text>
-              </Pressable>
-              <Pressable onPress={() => setDrawerOpen(true)} style={{ flex: 1 }}>
-                <Text style={styles.zoneTitle} numberOfLines={1}>
-                  {areaLabel}
-                </Text>
-                <Text style={styles.zoneSub} numberOfLines={1}>
-                  {connected ? `Live Radar · ${totalNearby} peers nearby · ${radiusKm} km` : 'Syncing live radar...'}
-                </Text>
-                <Text style={styles.zoneDist}>0 km · Swipe up for Quick Swap</Text>
-              </Pressable>
-              <Pressable onPress={() => setDrawerOpen(true)} style={styles.youHereBtn}>
-                <View style={styles.youHereCircle}>
-                  <Ionicons name="swap-horizontal" size={18} color="#FFF" />
-                </View>
-                <Text style={styles.youHereLabel}>Swap Now</Text>
-              </Pressable>
+            <View style={styles.quickOnlineCard}>
+              <View style={styles.quickOnlineTop}>
+                <Pressable onPress={() => setDrawerOpen(true)} style={styles.zoneLogoBox}>
+                  <Text style={styles.zoneLogoText}>FlipZo</Text>
+                </Pressable>
+                <Pressable onPress={() => setDrawerOpen(true)} style={{ flex: 1 }}>
+                  <Text style={styles.zoneTitle} numberOfLines={1}>
+                    {areaLabel}
+                  </Text>
+                  <Text style={styles.zoneSub} numberOfLines={1}>
+                    {connected
+                      ? `● ${totalNearby} online nearby (${radiusKm} km) · ₹0 Fee`
+                      : 'Syncing live radar...'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() =>
+                    setDirection(direction === 'CASH_TO_UPI' ? 'UPI_TO_CASH' : 'CASH_TO_UPI')
+                  }
+                  style={styles.dirFlipPill}
+                >
+                  <Ionicons name="swap-horizontal" size={12} color={Colors.primaryDark} />
+                  <Text style={styles.dirFlipText}>
+                    {direction === 'CASH_TO_UPI' ? 'Cash→UPI' : 'UPI→Cash'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.quickTapRow}>
+                <Text style={styles.quickTapHint}>⚡ 1-Tap Search:</Text>
+                {[500, 1000, 2000].map((amt) => (
+                  <Pressable
+                    key={amt}
+                    onPress={() => void handleCreateRequest(amt)}
+                    disabled={busy}
+                    style={styles.quickAmtChip}
+                  >
+                    <Text style={styles.quickAmtText}>₹{amt}</Text>
+                  </Pressable>
+                ))}
+                <Pressable onPress={() => setDrawerOpen(true)} style={styles.quickMoreChip}>
+                  <Text style={styles.quickMoreText}>Studio ↑</Text>
+                </Pressable>
+              </View>
             </View>
           )}
         </View>
@@ -755,12 +838,16 @@ export function HomeScreen({
                 </View>
               )}
 
-              {activeRequest ? (
+              {!isOnline ? (
+                <Pressable onPress={() => void toggleAvailability()} style={styles.studioCtaBtn}>
+                  <Text style={styles.studioCtaText}>⚡ Go Online First to Start Searching →</Text>
+                </Pressable>
+              ) : activeRequest ? (
                 <Pressable onPress={() => setDrawerOpen(false)} style={styles.studioCtaBtn}>
                   <Text style={styles.studioCtaText}>View Live Blinking Radar on Map →</Text>
                 </Pressable>
               ) : (
-                <Pressable onPress={handleCreateRequest} disabled={busy} style={styles.studioCtaBtn}>
+                <Pressable onPress={() => void handleCreateRequest()} disabled={busy} style={styles.studioCtaBtn}>
                   {busy ? (
                     <ActivityIndicator color={Colors.primaryDark} />
                   ) : (
@@ -906,15 +993,24 @@ const styles = StyleSheet.create({
   onlinePillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     backgroundColor: '#10B981',
-    paddingLeft: 14,
+    paddingLeft: 10,
     paddingRight: 4,
     paddingVertical: 4,
     borderRadius: 99,
   },
   offlinePillBtn: {
-    backgroundColor: '#64748B',
+    backgroundColor: '#475569',
+  },
+  liveStatusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#DCFCE7',
+  },
+  offlineStatusDot: {
+    backgroundColor: '#FDE68A',
   },
   onlinePillText: {
     color: '#FFFFFF',
@@ -1070,6 +1166,96 @@ const styles = StyleSheet.create({
     left: 12,
     right: 12,
   },
+  offlineHeroCard: {
+    backgroundColor: '#0F172A',
+    borderRadius: 20,
+    padding: 14,
+    gap: 10,
+    elevation: 10,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  offlineHeroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  offlineMoonCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offlineHeroTitle: { fontSize: 15, fontWeight: '900', color: '#FFFFFF' },
+  offlineHeroSub: { fontSize: 11, color: '#CBD5E1', lineHeight: 15, marginTop: 2 },
+  goOnlineCtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#10B981',
+    borderRadius: 14,
+    paddingVertical: 11,
+  },
+  goOnlineCtaText: { fontSize: 13, fontWeight: '900', color: '#FFFFFF' },
+  quickOnlineCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+    elevation: 9,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.16,
+    shadowRadius: 12,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  quickOnlineTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dirFlipPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  dirFlipText: { fontSize: 11, fontWeight: '900', color: Colors.primaryDark },
+  quickTapRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  quickTapHint: { fontSize: 11, fontWeight: '800', color: Colors.textMuted },
+  quickAmtChip: {
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 99,
+  },
+  quickAmtText: { fontSize: 11, fontWeight: '900', color: '#FFF' },
+  quickMoreChip: {
+    marginLeft: 'auto',
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 99,
+  },
+  quickMoreText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
   blinkitZoneCard: {
     flexDirection: 'row',
     alignItems: 'center',
