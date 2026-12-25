@@ -16,6 +16,7 @@ import {
 import { navigationRef } from '../../App';
 import { resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
@@ -181,7 +182,8 @@ function PeerMiniAvatar({
 
 export function LiveMatchPopupModal() {
   const { isAuthenticated, user, kycPromptVisible } = useAuth();
-  const { socket } = useSocket();
+  const { coords } = useLiveLocation();
+  const { socket, connected } = useSocket();
   const [popup, setPopup] = useState<DispatchPopupPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [pickingMatchId, setPickingMatchId] = useState<string | null>(null);
@@ -464,15 +466,20 @@ export function LiveMatchPopupModal() {
     };
   }, [isAuthenticated, isRouteBlockedForPopup, showPopup, socket, user?.id]);
 
-  // 12s Smart Background Dispatch Fallback (catches offers, invitations & broadcasts on both phones)
+  // 7s Smart Background Dispatch Fallback (catches offers, invitations & broadcasts on both phones)
   useEffect(() => {
     if (!isAuthenticated) return;
     const poll = async () => {
       try {
+        const bcQuery = coords
+          ? `?lat=${coords.lat}&lng=${coords.lng}`
+          : '';
         const [invRes, reqRes, bcRes] = await Promise.all([
           api.get('/matches/invitations').catch(() => null),
           api.get('/requests/active').catch(() => null),
-          user?.isAvailable ? api.get('/requests/nearby-broadcasts').catch(() => null) : Promise.resolve(null),
+          user?.isAvailable
+            ? api.get(`/requests/nearby-broadcasts${bcQuery}`).catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         const activeReq = reqRes?.data?.data?.request as {
@@ -565,34 +572,37 @@ export function LiveMatchPopupModal() {
           areaLabel?: string;
           note?: string;
         }>;
-        if (broadcasts.length > 0) {
-          const b = broadcasts[0];
-          if (b.requester?.id && b.requester.id !== user?.id) {
-            showPopup({
-              kind: 'BROADCAST_REQUEST',
-              requestId: b.requestId,
-              peer: b.requester,
-              direction: b.direction,
-              amount: b.amount,
-              distanceKm: b.distanceKm,
-              etaMinutes: b.etaMinutes,
-              areaLabel: b.areaLabel,
-              note: b.note,
-            });
-          }
+        const freshBroadcast = broadcasts.find(
+          (b) =>
+            b.requester?.id &&
+            b.requester.id !== user?.id &&
+            !dismissedKeysRef.current.has(`bc:${b.requestId}`)
+        );
+        if (freshBroadcast) {
+          showPopup({
+            kind: 'BROADCAST_REQUEST',
+            requestId: freshBroadcast.requestId,
+            peer: freshBroadcast.requester,
+            direction: freshBroadcast.direction,
+            amount: freshBroadcast.amount,
+            distanceKm: freshBroadcast.distanceKm,
+            etaMinutes: freshBroadcast.etaMinutes,
+            areaLabel: freshBroadcast.areaLabel,
+            note: freshBroadcast.note,
+          });
         }
       } catch {
         // Ignore transient poll errors
       }
     };
 
-    const initialDelay = setTimeout(() => void poll(), 3500);
-    const timer = setInterval(() => void poll(), 12000);
+    const initialDelay = setTimeout(() => void poll(), 1800);
+    const timer = setInterval(() => void poll(), 7000);
     return () => {
       clearTimeout(initialDelay);
       clearInterval(timer);
     };
-  }, [isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
+  }, [connected, coords?.lat, coords?.lng, isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {
     dismissedKeysRef.current.add(keyForPayload(p));

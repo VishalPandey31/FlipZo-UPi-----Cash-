@@ -184,7 +184,7 @@ export async function validateAndUpdateUserLocation(params: {
       const elapsedHours = Math.max(elapsedMs / 3_600_000, 1 / 3_600);
       const speedKmh = distanceKm / elapsedHours;
 
-      if (distanceKm > 5 && speedKmh > 350) {
+      if (distanceKm > 150 && speedKmh > 800) {
         await applySuspiciousFlagAndAutoSuspend({
           targetUserId: user._id,
           actorId: user._id,

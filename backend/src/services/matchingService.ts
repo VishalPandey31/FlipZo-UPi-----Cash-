@@ -327,7 +327,7 @@ export async function findNearbyOnlinePeersForRequest(
 ): Promise<NearbyOnlinePeer[]> {
   const blockedIds = (requesterUser.blockedUsers || []).map((id) => new Types.ObjectId(id));
   const excludeObjectIds = excludeUserIds.map((id) => new Types.ObjectId(id));
-  const recentThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const recentThreshold = new Date(Date.now() - 72 * 60 * 60 * 1000);
 
   const nearbyUsers = await User.aggregate<IUser & { distanceMeters: number }>([
     {
@@ -347,7 +347,7 @@ export async function findNearbyOnlinePeersForRequest(
         },
       },
     },
-    { $limit: 30 },
+    { $limit: 100 },
   ]);
 
   const peers: NearbyOnlinePeer[] = [];
@@ -457,7 +457,7 @@ export async function notifyNearbyCompatibleUsers(
     });
   }
 
-  for (const peer of nearbyPeers.slice(0, 20)) {
+  for (const peer of nearbyPeers.slice(0, 100)) {
     const distanceLabel =
       peer.distanceKm < 0.2 ? 'within 0.2 km' : `approximately ${peer.distanceKm} km`;
 

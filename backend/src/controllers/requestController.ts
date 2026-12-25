@@ -399,7 +399,7 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
           },
         },
       },
-      { $limit: 30 },
+      { $limit: 60 },
     ]),
     Match.find({
       requesterId: user._id,
@@ -428,6 +428,7 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
         distKm <= allowedRadiusKm
       );
     })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .map((r) => {
       const owner = r.userId as unknown as IUser;
       const distKm =

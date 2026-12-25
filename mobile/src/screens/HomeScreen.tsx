@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
+import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -51,6 +52,18 @@ export function HomeScreen({
   const [amount, setAmount] = useState('1000');
   const [radiusKm, setRadiusKm] = useState(5);
   const [customKmInput, setCustomKmInput] = useState('5');
+
+  useEffect(() => {
+    void SecureStore.getItemAsync('flipzo_pref_radius_km')
+      .then((val) => {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 250) {
+          setRadiusKm(parsed);
+          setCustomKmInput(String(parsed));
+        }
+      })
+      .catch(() => undefined);
+  }, []);
   const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
   const manualLabelEditedRef = useRef(false);
   const lastDashboardSyncRef = useRef(0);
@@ -340,8 +353,10 @@ export function HomeScreen({
         createdAt?: string;
       };
       const candidates = (res.data.data.candidates || []) as CandidateMatch[];
+      const telemetry = res.data.data.dispatchTelemetry as { nearbyAlertedCount?: number } | undefined;
+      const totalReached = candidates.length + Number(telemetry?.nearbyAlertedCount || 0);
       setActiveRequest(createdReq);
-      setNearbyCount(candidates.length);
+      setNearbyCount(totalReached);
       setDrawerOpen(false);
       if (candidates.length > 0) {
         const best = candidates[0];
@@ -363,7 +378,11 @@ export function HomeScreen({
       } else {
         notifyMatchFoundState(false);
         setMatchFound(false);
-        setMsg('Live request broadcasted! Pinging nearby verified peers...');
+        setMsg(
+          totalReached > 0
+            ? `Broadcasted (${radiusKm} km)! ${totalReached} online peer(s) pinged on radar!`
+            : `Live (${radiusKm} km)! Waiting for online peers — expand KM in Studio for wider reach.`
+        );
       }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -377,6 +396,7 @@ export function HomeScreen({
     const clamped = Math.max(1, Math.min(250, Math.round(nextKm)));
     setRadiusKm(clamped);
     setCustomKmInput(String(clamped));
+    void SecureStore.setItemAsync('flipzo_pref_radius_km', String(clamped)).catch(() => undefined);
     if (!activeRequest) {
       await loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, clamped);
       setMsg(`Search radius set to ${clamped} km!`);
