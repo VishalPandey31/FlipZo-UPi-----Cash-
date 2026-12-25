@@ -48,6 +48,9 @@ export function resolveMediaUrl(uri?: string | null): string | undefined {
   if (!uri) return undefined;
   const trimmed = uri.trim();
   if (!trimmed) return undefined;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(trimmed)) {
+    return trimmed.replace(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, SERVER_ORIGIN);
+  }
   if (/^(https?:|data:|file:|content:)/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith('/')) return `${SERVER_ORIGIN}${trimmed}`;
   return `${SERVER_ORIGIN}/${trimmed}`;

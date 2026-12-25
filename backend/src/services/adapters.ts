@@ -743,6 +743,11 @@ export async function storeUploadedFile(params: {
     logger.warn('[StorageAdapter] Cloudinary upload failed, falling back to local disk');
   }
 
+  if (params.folder === 'profiles') {
+    const dataUri = `data:${params.mimetype};base64,${params.buffer.toString('base64')}`;
+    return { url: dataUri, provider: 'local' };
+  }
+
   const ext = params.mimetype === 'image/png' ? 'png' : params.mimetype === 'image/webp' ? 'webp' : 'jpg';
   const uploadDir = path.resolve(process.cwd(), 'uploads', params.folder);
   fs.mkdirSync(uploadDir, { recursive: true });

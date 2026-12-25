@@ -61,18 +61,47 @@ export async function updateOwnProfile(req: Request, res: Response): Promise<voi
 }
 
 export async function uploadProfileAvatar(req: Request, res: Response): Promise<void> {
-  if (!req.file) {
+  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+  let buffer: Buffer | null = null;
+  let mimetype = '';
+
+  if (req.file) {
+    buffer = req.file.buffer;
+    mimetype = req.file.mimetype;
+  } else {
+    const body = req.body as {
+      imageDataUrl?: string;
+      imageBase64?: string;
+      mimeType?: string;
+    };
+    const rawDataUrl = typeof body?.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const dataUrlMatch = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(rawDataUrl);
+    if (dataUrlMatch) {
+      mimetype = dataUrlMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUrlMatch[1].toLowerCase();
+      buffer = Buffer.from(dataUrlMatch[2], 'base64');
+    } else if (typeof body?.imageBase64 === 'string' && body.imageBase64.trim().length > 20) {
+      const cleanB64 = body.imageBase64.trim().replace(/^data:image\/\w+;base64,/i, '');
+      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : 'image/jpeg';
+      mimetype = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      buffer = Buffer.from(cleanB64, 'base64');
+    }
+  }
+
+  if (!buffer || buffer.length === 0) {
     throw new AppError('Please select an image file to upload.', 400, 'FILE_REQUIRED');
   }
 
-  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-  if (!allowed.includes(req.file.mimetype)) {
+  if (!allowed.includes(mimetype)) {
     throw new AppError('Only JPEG, PNG, and WebP images are allowed.', 400, 'INVALID_FILE_TYPE');
   }
 
+  if (buffer.length > 3 * 1024 * 1024) {
+    throw new AppError('Profile image must be under 3 MB.', 400, 'FILE_TOO_LARGE');
+  }
+
   const stored = await storeUploadedFile({
-    buffer: req.file.buffer,
-    mimetype: req.file.mimetype,
+    buffer,
+    mimetype,
     folder: 'profiles',
   });
 

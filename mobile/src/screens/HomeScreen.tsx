@@ -374,6 +374,12 @@ export function HomeScreen({
     (user?.verificationStatus?.emailVerified ? 1 : 0) +
     (user?.verificationStatus?.identityVerified ? 1 : 0);
   const avatarUrl = resolveMediaUrl(user?.profileImage);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.profileImage]);
+
   const isOnline = Boolean(user?.isAvailable);
   const totalNearby = broadcasts.length + onlinePeers.length;
 
@@ -405,8 +411,12 @@ export function HomeScreen({
             ) : null}
           </Pressable>
           <Pressable onPress={() => navigation.navigate('Profile')} style={styles.avatarBtn}>
-            {avatarUrl ? (
-              <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
+            {avatarUrl && !avatarFailed ? (
+              <Image
+                source={{ uri: avatarUrl }}
+                style={styles.avatarImg}
+                onError={() => setAvatarFailed(true)}
+              />
             ) : (
               <Text style={styles.avatarInitial}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
             )}

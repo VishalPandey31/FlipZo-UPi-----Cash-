@@ -37,7 +37,12 @@ export function ProfileScreen({
   >([]);
   const [refreshing, setRefreshing] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [editName, setEditName] = useState(user?.name || '');
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.profileImage]);
   const [editArea, setEditArea] = useState(user?.preferredMeetupArea || '');
   const [editUpi, setEditUpi] = useState(user?.boundUpiId || '');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -93,21 +98,38 @@ export function ProfileScreen({
         mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
-        quality: 0.75,
+        quality: 0.45,
+        base64: true,
       });
       if (picked.canceled || !picked.assets[0]?.uri) return;
       const asset = picked.assets[0];
       setAvatarBusy(true);
-      const form = new FormData();
-      form.append('avatar', {
-        uri: asset.uri,
-        type: asset.mimeType || 'image/jpeg',
-        name: 'avatar.jpg',
-      } as unknown as Blob);
-      await api.post('/profile/avatar', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      setProfileNotice('');
+      if (asset.base64) {
+        const safeMime =
+          asset.mimeType && /^image\/(jpeg|jpg|png|webp)$/i.test(asset.mimeType)
+            ? asset.mimeType.toLowerCase() === 'image/jpg'
+              ? 'image/jpeg'
+              : asset.mimeType.toLowerCase()
+            : 'image/jpeg';
+        await api.post('/profile/avatar', {
+          imageBase64: asset.base64,
+          mimeType: safeMime,
+        });
+      } else {
+        const form = new FormData();
+        form.append('avatar', {
+          uri: asset.uri,
+          type: asset.mimeType || 'image/jpeg',
+          name: 'avatar.jpg',
+        } as unknown as Blob);
+        await api.post('/profile/avatar', form, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+      }
+      setAvatarFailed(false);
       await refreshUser();
+      setProfileNotice('Profile photo updated!');
     } catch (e) {
       Alert.alert('Upload Failed', getApiErrorMessage(e));
     } finally {
@@ -126,8 +148,12 @@ export function ProfileScreen({
           <Pressable onPress={pickProfileAvatar} disabled={avatarBusy} style={styles.avatar}>
             {avatarBusy ? (
               <ActivityIndicator color="#FFF" />
-            ) : resolveMediaUrl(user?.profileImage) ? (
-              <Image source={{ uri: resolveMediaUrl(user?.profileImage)! }} style={styles.avatarImg} />
+            ) : resolveMediaUrl(user?.profileImage) && !avatarFailed ? (
+              <Image
+                source={{ uri: resolveMediaUrl(user?.profileImage)! }}
+                style={styles.avatarImg}
+                onError={() => setAvatarFailed(true)}
+              />
             ) : (
               <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
             )}
