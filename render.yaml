@@ -32,6 +32,12 @@ services:
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false
+      - key: BOLNA_API_KEY
+        sync: false
+      - key: BOLNA_AGENT_ID
+        sync: false
+      - key: BOLNA_FROM_PHONE_NUMBER
+        sync: false
       - key: OTP_PROVIDER
         sync: false
       - key: TWILIO_ACCOUNT_SID

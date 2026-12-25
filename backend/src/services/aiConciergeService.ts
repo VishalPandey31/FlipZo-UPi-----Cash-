@@ -553,9 +553,7 @@ export async function requestAiCallback(params: {
         env.TWILIO_PHONE_NUMBER &&
         voiceWebhookUrl
     );
-  const bolnaReady =
-    allowLivePstn &&
-    Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID && (env.BOLNA_FROM_PHONE_NUMBER || !twilioReady));
+  const bolnaReady = allowLivePstn && Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID);
   const vapiReady = allowLivePstn && Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
 
   const provider: 'bolna-pstn' | 'vapi-pstn' | 'twilio-pstn' | 'in-app-ai-call' = bolnaReady
@@ -607,26 +605,6 @@ export async function requestAiCallback(params: {
 
     if (!resp.ok) {
       const errBody = await resp.text();
-      const isTrialUnverified =
-        /verified|trial|unverified|caller\s*id|21219|whitelist|not\s*allowed|permission|from_phone/i.test(
-          errBody
-        );
-      if (isTrialUnverified) {
-        callRecord.provider = 'in-app-ai-call';
-        callRecord.status = 'RINGING';
-        callRecord.failureReason =
-          'Number is not verified on Bolna; auto-routed to In-App AI Voice Call.';
-        await callRecord.save();
-        await recordAuditLog({
-          actorId: params.user?._id,
-          action: 'AI_CALLBACK_REQUESTED',
-          targetType: 'AiCallRequest',
-          targetId: callRecord._id.toString(),
-          metadata: { purpose: params.purpose, provider: 'in-app-ai-call', fallbackFrom: 'bolna-pstn' },
-        });
-        return callRecord;
-      }
-
       callRecord.status = 'FAILED';
       callRecord.failureReason = `Bolna call error (${resp.status}): ${errBody.slice(0, 220)}`;
       await callRecord.save();
@@ -1504,9 +1482,7 @@ export function getAiIntegrationStatus(requestOrigin?: string) {
       env.TWILIO_PHONE_NUMBER &&
       voiceWebhookUrl
   );
-  const bolnaReady = Boolean(
-    env.BOLNA_API_KEY && env.BOLNA_AGENT_ID && (env.BOLNA_FROM_PHONE_NUMBER || !twilioReady)
-  );
+  const bolnaReady = Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID);
   const vapiReady = Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
 
   return {
