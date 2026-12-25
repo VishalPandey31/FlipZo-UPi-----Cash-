@@ -27,7 +27,7 @@ export function LiveMapScreen({
   route,
   navigation,
 }: {
-  route?: { params?: { focusActiveSearch?: boolean; preferredMode?: NativeMapMode } };
+  route?: { params?: { focusActiveSearch?: boolean; preferredMode?: NativeMapMode; radiusKm?: number } };
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const isFocused = useIsFocused();
@@ -41,8 +41,14 @@ export function LiveMapScreen({
   } = useLiveLocation();
   const { socket } = useSocket();
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialRouteKm =
+    typeof route?.params?.radiusKm === 'number' && route.params.radiusKm >= 1
+      ? Math.min(250, Math.round(route.params.radiusKm))
+      : 5;
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
-  const [radiusKm, setRadiusKm] = useState<number>(5);
+  const [radiusKm, setRadiusKm] = useState<number>(initialRouteKm);
+  const [customKmInput, setCustomKmInput] = useState<string>(String(initialRouteKm));
+  const manualRadiusPickedRef = useRef(false);
   const [mapMode, setMapMode] = useState<NativeMapMode>(route?.params?.preferredMode || 'google');
   const [peers, setPeers] = useState<RapidoBroadcastItem[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
@@ -68,9 +74,14 @@ export function LiveMapScreen({
   const myCoords = liveCoords;
   const areaName = liveAreaLabel;
 
-  const fetchRadar = useCallback(async (lat?: number, lng?: number) => {
+  const fetchRadar = useCallback(async (lat?: number, lng?: number, radiusOverrideKm?: number) => {
     try {
-      const q = lat !== undefined && lng !== undefined ? `?lat=${lat}&lng=${lng}` : '';
+      const effectiveKm = radiusOverrideKm ?? radiusKm;
+      const parts: string[] = [`radiusKm=${effectiveKm}`];
+      if (lat !== undefined && lng !== undefined) {
+        parts.push(`lat=${lat}`, `lng=${lng}`);
+      }
+      const q = `?${parts.join('&')}`;
       const [bcRes, actRes] = await Promise.all([
         api.get(`/requests/nearby-broadcasts${q}`),
         api.get('/requests/active').catch(() => null),
@@ -82,13 +93,17 @@ export function LiveMapScreen({
       setOnlinePeers(onlineFromAct.length > 0 ? onlineFromAct : onlineFromBc);
       const req = actRes?.data?.data?.request || null;
       setActiveRequest(req);
+      if (req?.searchRadiusKm && !manualRadiusPickedRef.current && req.searchRadiusKm > effectiveKm) {
+        setRadiusKm(req.searchRadiusKm);
+        setCustomKmInput(String(req.searchRadiusKm));
+      }
       if (req && ((actRes?.data?.data?.candidates || []).length > 0 || bc.length > 0)) {
         notifyMatchFoundState(true);
       }
     } catch {
       // Ignore transient poll errors
     }
-  }, []);
+  }, [radiusKm]);
 
   const updateMyPosition = useCallback(
     async (lat: number, lng: number, explicitLabel?: string) => {
@@ -117,10 +132,12 @@ export function LiveMapScreen({
   );
 
   useEffect(() => {
-    if (liveCoords) {
-      void fetchRadar(liveCoords.lat, liveCoords.lng);
+    if (typeof route?.params?.radiusKm === 'number' && route.params.radiusKm >= 1) {
+      const clamped = Math.min(250, Math.round(route.params.radiusKm));
+      setRadiusKm(clamped);
+      setCustomKmInput(String(clamped));
     }
-  }, [fetchRadar, liveCoords?.lat, liveCoords?.lng]);
+  }, [route?.params?.radiusKm]);
 
   useEffect(() => {
     if (!mapboxToken) {
@@ -233,10 +250,16 @@ export function LiveMapScreen({
   };
 
   const handleExpandRadius = async (nextKm: number) => {
-    setRadiusKm(nextKm);
-    if (!activeRequest) return;
-    await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: nextKm }).catch(() => undefined);
-    await fetchRadar(myCoords?.lat, myCoords?.lng);
+    manualRadiusPickedRef.current = true;
+    const clamped = Math.max(1, Math.min(250, Math.round(nextKm)));
+    setRadiusKm(clamped);
+    setCustomKmInput(String(clamped));
+    if (activeRequest) {
+      await api
+        .patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: clamped })
+        .catch(() => undefined);
+    }
+    await fetchRadar(myCoords?.lat, myCoords?.lng, clamped);
   };
 
   const handleCancelActive = async () => {
@@ -315,15 +338,37 @@ export function LiveMapScreen({
       </View>
 
       <View style={styles.radiusBar}>
-        {[2, 5, 10, 25].map((r) => (
-          <Pressable
-            key={r}
-            onPress={() => setRadiusKm(r)}
-            style={[styles.radChip, radiusKm === r && styles.radChipActive]}
-          >
-            <Text style={[styles.radChipText, radiusKm === r && { color: '#FFF' }]}>{r} km</Text>
-          </Pressable>
-        ))}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
+          {[2, 5, 10, 25, 50, 100].map((r) => (
+            <Pressable
+              key={r}
+              onPress={() => void handleExpandRadius(r)}
+              style={[styles.radChip, radiusKm === r && styles.radChipActive]}
+            >
+              <Text style={[styles.radChipText, radiusKm === r && { color: '#FFF' }]}>{r} km</Text>
+            </Pressable>
+          ))}
+          <View style={styles.customKmWrap}>
+            <TextInput
+              value={customKmInput}
+              onChangeText={(txt) => setCustomKmInput(txt.replace(/[^0-9]/g, ''))}
+              keyboardType="number-pad"
+              placeholder="km"
+              placeholderTextColor="#94A3B8"
+              maxLength={3}
+              style={styles.customKmInput}
+            />
+            <Pressable
+              onPress={() => {
+                const n = Number(customKmInput);
+                if (Number.isFinite(n) && n >= 1) void handleExpandRadius(n);
+              }}
+              style={styles.customKmBtn}
+            >
+              <Text style={styles.customKmBtnText}>Go</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
         <Pressable
           onPress={() => navigation.navigate('CreateRequest')}
           style={[styles.gmapBtn, { backgroundColor: Colors.primary }]}
@@ -597,6 +642,33 @@ const styles = StyleSheet.create({
   },
   radChipActive: { backgroundColor: Colors.primary },
   radChipText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  customKmWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 99,
+    backgroundColor: '#F8FAFC',
+    paddingLeft: 8,
+    paddingRight: 2,
+    paddingVertical: 2,
+    gap: 4,
+  },
+  customKmInput: {
+    width: 36,
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.navy,
+    textAlign: 'center',
+    paddingVertical: 2,
+  },
+  customKmBtn: {
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+  },
+  customKmBtnText: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark },
   gmapBtn: {
     marginLeft: 'auto',
     flexDirection: 'row',

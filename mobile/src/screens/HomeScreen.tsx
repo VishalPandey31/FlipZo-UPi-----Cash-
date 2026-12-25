@@ -21,7 +21,7 @@ import {
 } from '../components/LiveMatchPopupModal';
 import { NativeMapCanvas, NativeMapMode } from '../components/NativeMapCanvas';
 import { RapidoSearchingBar } from '../components/RapidoSearchingBar';
-import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
+import { MAPBOX_PUBLIC_TOKEN, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
@@ -39,6 +39,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [direction, setDirection] = useState<ExchangeDirection>('CASH_TO_UPI');
   const [amount, setAmount] = useState('1000');
   const [radiusKm, setRadiusKm] = useState(3);
+  const [customKmInput, setCustomKmInput] = useState('3');
   const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
   const manualLabelEditedRef = useRef(false);
   const lastDashboardSyncRef = useRef(0);
@@ -79,15 +80,19 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   }, [liveAreaLabel]);
 
   const loadDashboardAndBroadcasts = useCallback(
-    async (lat?: number, lng?: number, force = false) => {
+    async (lat?: number, lng?: number, force = false, radiusOverrideKm?: number) => {
       const now = Date.now();
       if (!force && now - lastDashboardSyncRef.current < 3500) return;
       lastDashboardSyncRef.current = now;
       try {
         const useLat = lat ?? coords?.lat;
         const useLng = lng ?? coords?.lng;
-        const q =
-          useLat !== undefined && useLng !== undefined ? `?lat=${useLat}&lng=${useLng}` : '';
+        const effectiveKm = radiusOverrideKm ?? radiusKm;
+        const qsParts: string[] = [`radiusKm=${effectiveKm}`];
+        if (useLat !== undefined && useLng !== undefined) {
+          qsParts.push(`lat=${useLat}`, `lng=${useLng}`);
+        }
+        const q = `?${qsParts.join('&')}`;
         const [dashRes, reqRes, bcRes] = await Promise.all([
           api.get('/users/dashboard'),
           api.get('/requests/active'),
@@ -109,7 +114,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         // Ignore transient refresh failure
       }
     },
-    [coords?.lat, coords?.lng]
+    [coords?.lat, coords?.lng, radiusKm]
   );
 
   useEffect(() => {
@@ -234,7 +239,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
         setMsg('Live request broadcasted! Pinging nearby verified peers...');
       }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google' });
+      navigation.navigate('LiveMap', { focusActiveSearch: true, preferredMode: 'google', radiusKm });
     } catch (e) {
       setErr(getApiErrorMessage(e));
     } finally {
@@ -243,13 +248,19 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   };
 
   const handleExpandRadiusHome = async (nextKm: number) => {
-    if (!activeRequest) return;
+    const clamped = Math.max(1, Math.min(250, Math.round(nextKm)));
+    setRadiusKm(clamped);
+    setCustomKmInput(String(clamped));
+    if (!activeRequest) {
+      await loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, clamped);
+      setMsg(`Search radius set to ${clamped} km!`);
+      return;
+    }
     try {
-      await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: nextKm });
-      setRadiusKm(nextKm);
-      setActiveRequest({ ...activeRequest, searchRadiusKm: nextKm });
-      await loadDashboardAndBroadcasts();
-      setMsg(`Search radius expanded to ${nextKm} km!`);
+      await api.patch(`/requests/${activeRequest.id}/radius`, { searchRadiusKm: clamped });
+      setActiveRequest({ ...activeRequest, searchRadiusKm: clamped });
+      await loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, clamped);
+      setMsg(`Search radius expanded to ${clamped} km!`);
     } catch (e) {
       setErr(getApiErrorMessage(e));
     }
@@ -317,8 +328,8 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 
         <View style={styles.headerRow}>
           <View style={styles.avatarWrap}>
-            {user?.profileImage ? (
-              <Image source={{ uri: user.profileImage }} style={styles.avatarImg} />
+            {resolveMediaUrl(user?.profileImage) ? (
+              <Image source={{ uri: resolveMediaUrl(user?.profileImage)! }} style={styles.avatarImg} />
             ) : (
               <View style={styles.avatarFallback}>
                 <Text style={styles.avatarInitial}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
@@ -462,44 +473,71 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             style={styles.studioInput}
           />
 
-          <Text style={styles.studioLabel}>Area Label &amp; Search Radius</Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TextInput
-              value={areaLabel}
-              onChangeText={(txt) => {
-                manualLabelEditedRef.current = true;
-                setAreaLabel(txt);
-                if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-                if (txt.trim().length >= 2) {
-                  searchDebounceRef.current = setTimeout(() => {
-                    void api
-                      .get(
-                        `/maps/search?q=${encodeURIComponent(txt.trim())}${
-                          coords ? `&lat=${coords.lat}&lng=${coords.lng}` : ''
-                        }`
-                      )
-                      .then((res) => setPlaceSuggestions((res.data?.data?.places || []).slice(0, 3)))
-                      .catch(() => setPlaceSuggestions([]));
-                  }, 320);
-                } else {
-                  setPlaceSuggestions([]);
-                }
-              }}
-              placeholder="e.g. Andheri Metro Gate"
-              placeholderTextColor="#C4B5FD"
-              style={[styles.studioInput, { flex: 1 }]}
-            />
-            {[2, 5, 10].map((r) => (
+          <Text style={styles.studioLabel}>Area Label &amp; Search Radius ({radiusKm} km · up to 250 km)</Text>
+          <TextInput
+            value={areaLabel}
+            onChangeText={(txt) => {
+              manualLabelEditedRef.current = true;
+              setAreaLabel(txt);
+              if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+              if (txt.trim().length >= 2) {
+                searchDebounceRef.current = setTimeout(() => {
+                  void api
+                    .get(
+                      `/maps/search?q=${encodeURIComponent(txt.trim())}${
+                        coords ? `&lat=${coords.lat}&lng=${coords.lng}` : ''
+                      }`
+                    )
+                    .then((res) => setPlaceSuggestions((res.data?.data?.places || []).slice(0, 3)))
+                    .catch(() => setPlaceSuggestions([]));
+                }, 320);
+              } else {
+                setPlaceSuggestions([]);
+              }
+            }}
+            placeholder="e.g. Nalasopara / Vikhroli / Andheri"
+            placeholderTextColor="#C4B5FD"
+            style={styles.studioInput}
+          />
+          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            {[2, 5, 10, 25, 50, 100].map((r) => (
               <Pressable
                 key={r}
-                onPress={() => setRadiusKm(r)}
-                style={[styles.studioRadPill, radiusKm === r && styles.studioPresetActive]}
+                onPress={() => void handleExpandRadiusHome(r)}
+                style={[
+                  styles.studioRadPill,
+                  { paddingVertical: 7 },
+                  radiusKm === r && styles.studioPresetActive,
+                ]}
               >
                 <Text style={[styles.studioPresetText, radiusKm === r && { color: Colors.primaryDark }]}>
                   {r}km
                 </Text>
               </Pressable>
             ))}
+            <TextInput
+              value={customKmInput}
+              onChangeText={(txt) => setCustomKmInput(txt.replace(/[^0-9]/g, ''))}
+              keyboardType="number-pad"
+              placeholder="KM"
+              placeholderTextColor="#C4B5FD"
+              maxLength={3}
+              style={[
+                styles.studioInput,
+                { width: 58, paddingVertical: 6, paddingHorizontal: 8, textAlign: 'center', fontSize: 12 },
+              ]}
+            />
+            <Pressable
+              onPress={() => {
+                const n = Number(customKmInput);
+                if (Number.isFinite(n) && n >= 1) {
+                  void handleExpandRadiusHome(n);
+                }
+              }}
+              style={[styles.studioRadPill, { paddingVertical: 7, backgroundColor: '#FFF' }]}
+            >
+              <Text style={[styles.studioPresetText, { color: Colors.primaryDark }]}>Set km</Text>
+            </Pressable>
           </View>
           {placeSuggestions.length > 0 && (
             <View style={{ backgroundColor: 'rgba(255,255,255,0.96)', borderRadius: 12, overflow: 'hidden' }}>

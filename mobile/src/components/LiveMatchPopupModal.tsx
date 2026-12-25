@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { navigationRef } from '../../App';
+import { resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -427,6 +428,7 @@ export function LiveMatchPopupModal() {
 
   const peer = popup.peer;
   const peerName = peer?.verifiedLegalName || peer?.name || 'Verified FlipZo Peer';
+  const peerAvatarUrl = resolveMediaUrl(peer?.profileImage);
   const kycOk = Boolean(peer?.verificationStatus?.identityVerified);
   const kycLevel = peer?.verificationStatus?.level || (kycOk ? 'VERIFIED' : 'BASIC');
   const matchScoreText =
@@ -436,12 +438,20 @@ export function LiveMatchPopupModal() {
   const completedSwaps = peer?.reputation?.completedExchanges ?? 0;
   const distText =
     popup.distanceKm !== undefined ? `${popup.distanceKm.toFixed(1)} km away` : 'Nearby verified zone';
-  const etaText =
+  const rawEta =
     popup.etaMinutes !== undefined
-      ? `~${popup.etaMinutes} min walk`
+      ? popup.etaMinutes
       : popup.distanceKm !== undefined
-        ? `~${Math.max(2, Math.round(popup.distanceKm * 12))} min walk`
-        : '';
+        ? Math.max(2, Math.round(popup.distanceKm * 12))
+        : 0;
+  const etaText =
+    rawEta > 0
+      ? rawEta >= 60
+        ? `~${Math.floor(rawEta / 60)}h ${rawEta % 60}m transit`
+        : popup.distanceKm !== undefined && popup.distanceKm > 3
+          ? `~${rawEta} min away`
+          : `~${rawEta} min walk`
+      : '';
 
   const badgeTitle =
     popup.kind === 'MATCH_ACCEPTED'
@@ -475,8 +485,8 @@ export function LiveMatchPopupModal() {
           </View>
 
           <View style={styles.peerRow}>
-            {peer?.profileImage ? (
-              <Image source={{ uri: peer.profileImage }} style={styles.avatarImg} />
+            {peerAvatarUrl ? (
+              <Image source={{ uri: peerAvatarUrl }} style={styles.avatarImg} />
             ) : (
               <View style={styles.avatarFallback}>
                 <Text style={styles.avatarInitial}>{peerName[0]?.toUpperCase() || 'F'}</Text>

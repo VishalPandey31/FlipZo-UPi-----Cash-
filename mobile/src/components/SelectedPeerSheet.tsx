@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { resolveMediaUrl } from '../config/env';
 import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
 import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
@@ -43,8 +44,8 @@ export function SelectedPeerSheet({
     <View style={styles.card}>
       <View style={styles.topRow}>
         <View style={styles.avatarWrap}>
-          {peerUser.profileImage ? (
-            <Image source={{ uri: peerUser.profileImage }} style={styles.avatarImg} />
+          {resolveMediaUrl(peerUser.profileImage) ? (
+            <Image source={{ uri: resolveMediaUrl(peerUser.profileImage)! }} style={styles.avatarImg} />
           ) : (
             <Text style={styles.avatarInitial}>{(displayName[0] || 'F').toUpperCase()}</Text>
           )}

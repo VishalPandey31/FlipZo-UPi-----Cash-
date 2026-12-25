@@ -22,6 +22,8 @@ import {
 import { AppError } from '../utils/AppError.js';
 import { approximateCoordinates } from '../utils/security.js';
 
+const MAX_SUPPORTED_RADIUS_KM = Math.max(env.MAX_SEARCH_RADIUS_KM, 250);
+
 export const createExchangeRequestSchema = z.object({
   direction: z.enum(['CASH_TO_UPI', 'UPI_TO_CASH']),
   amount: z.coerce
@@ -38,7 +40,7 @@ export const createExchangeRequestSchema = z.object({
   searchRadiusKm: z.coerce
     .number()
     .min(0.5)
-    .max(env.MAX_SEARCH_RADIUS_KM, `Max radius is ${env.MAX_SEARCH_RADIUS_KM} km`)
+    .max(MAX_SUPPORTED_RADIUS_KM, `Max radius is ${MAX_SUPPORTED_RADIUS_KM} km`)
     .default(env.DEFAULT_SEARCH_RADIUS_KM),
   expiryMinutes: z.coerce
     .number()
@@ -50,7 +52,7 @@ export const createExchangeRequestSchema = z.object({
 });
 
 export const updateRadiusSchema = z.object({
-  searchRadiusKm: z.coerce.number().min(0.5).max(env.MAX_SEARCH_RADIUS_KM),
+  searchRadiusKm: z.coerce.number().min(0.5).max(MAX_SUPPORTED_RADIUS_KM),
 });
 
 export const updateRequestLocationSchema = z.object({
@@ -314,13 +316,27 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
 
   const blockedIds = (user.blockedUsers || []).map((id) => new Types.ObjectId(id));
   const now = new Date();
+  const rawQueryRadius = req.query.radiusKm !== undefined ? Number(req.query.radiusKm) : undefined;
+  const queryRadiusKm =
+    typeof rawQueryRadius === 'number' && Number.isFinite(rawQueryRadius)
+      ? Math.max(0.5, Math.min(MAX_SUPPORTED_RADIUS_KM, rawQueryRadius))
+      : undefined;
+
+  const activeUserReq = await ExchangeRequest.findOne({
+    userId: user._id,
+    status: 'SEARCHING',
+    expiresAt: { $gt: now },
+  }).select('searchRadiusKm');
+
+  const viewerRadiusKm = queryRadiusKm ?? activeUserReq?.searchRadiusKm ?? 25;
+  const broadcastScanMaxKm = Math.max(viewerRadiusKm, MAX_SUPPORTED_RADIUS_KM);
 
   const nearbyRequests = await ExchangeRequest.aggregate([
     {
       $geoNear: {
         near: { type: 'Point', coordinates: centerCoords },
         distanceField: 'distanceMeters',
-        maxDistance: env.MAX_SEARCH_RADIUS_KM * 1000,
+        maxDistance: broadcastScanMaxKm * 1000,
         spherical: true,
         query: {
           status: 'SEARCHING',
@@ -329,20 +345,22 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
         },
       },
     },
-    { $limit: 15 },
+    { $limit: 30 },
   ]);
 
   const populated = await ExchangeRequest.populate(nearbyRequests, { path: 'userId' });
   const broadcasts = populated
     .filter((r) => {
       const owner = r.userId as unknown as IUser;
+      const distKm =
+        Math.round(((r as unknown as { distanceMeters: number }).distanceMeters / 1000) * 100) /
+        100;
+      const allowedRadiusKm = Math.max(r.searchRadiusKm, queryRadiusKm ?? 0);
       return (
         owner &&
         owner.accountStatus === 'ACTIVE' &&
         !(owner.blockedUsers || []).some((b) => b.toString() === user._id.toString()) &&
-        Math.round(((r as unknown as { distanceMeters: number }).distanceMeters / 1000) * 100) /
-          100 <=
-          r.searchRadiusKm
+        distKm <= allowedRadiusKm
       );
     })
     .map((r) => {
@@ -380,7 +398,7 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
       $geoNear: {
         near: { type: 'Point', coordinates: centerCoords },
         distanceField: 'distanceMeters',
-        maxDistance: env.MAX_SEARCH_RADIUS_KM * 1000,
+        maxDistance: viewerRadiusKm * 1000,
         spherical: true,
         query: {
           _id: { $nin: [user._id, ...blockedIds, ...broadcastOwnerIds] },
@@ -390,7 +408,7 @@ export async function getNearbyBroadcasts(req: Request, res: Response): Promise<
         },
       },
     },
-    { $limit: 12 },
+    { $limit: 30 },
   ]);
 
   const onlinePeers = rawOnlinePeers

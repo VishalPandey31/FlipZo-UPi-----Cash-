@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { triggerManualUpdateCheck } from '../components/AppUpdateModal';
-import { CURRENT_APP_VERSION } from '../config/env';
+import { CURRENT_APP_VERSION, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
@@ -126,8 +126,8 @@ export function ProfileScreen({
           <Pressable onPress={pickProfileAvatar} disabled={avatarBusy} style={styles.avatar}>
             {avatarBusy ? (
               <ActivityIndicator color="#FFF" />
-            ) : user?.profileImage ? (
-              <Image source={{ uri: user.profileImage }} style={styles.avatarImg} />
+            ) : resolveMediaUrl(user?.profileImage) ? (
+              <Image source={{ uri: resolveMediaUrl(user?.profileImage)! }} style={styles.avatarImg} />
             ) : (
               <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
             )}

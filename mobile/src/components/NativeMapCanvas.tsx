@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { resolveMediaUrl } from '../config/env';
 import { Colors, formatDistanceCompact } from '../theme/colors';
 import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
@@ -14,6 +15,16 @@ export interface MapSpotMarker {
   lat: number;
   lng: number;
   label: string;
+}
+
+function getZoomForRadius(radiusKm: number): number {
+  if (radiusKm <= 2) return 14;
+  if (radiusKm <= 5) return 13;
+  if (radiusKm <= 12) return 12;
+  if (radiusKm <= 30) return 11;
+  if (radiusKm <= 65) return 10;
+  if (radiusKm <= 130) return 9;
+  return 8;
 }
 
 function latLngToTileFloat(lat: number, lng: number, zoom: number): { x: number; y: number } {
@@ -142,7 +153,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           });
         }
 
-        var zoom = state.radiusKm <= 2 ? 14 : state.radiusKm <= 5 ? 13 : state.radiusKm <= 10 ? 12 : 11;
+        var zoom = state.radiusKm <= 2 ? 14 : state.radiusKm <= 5 ? 13 : state.radiusKm <= 12 ? 12 : state.radiusKm <= 30 ? 11 : state.radiusKm <= 65 ? 10 : state.radiusKm <= 130 ? 9 : 8;
         var nextCenterKey = state.centerLat.toFixed(4) + ',' + state.centerLng.toFixed(4) + ',' + zoom;
         if (lastCenterKey !== nextCenterKey) {
           lastCenterKey = nextCenterKey;
@@ -205,7 +216,10 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           var bg = isSel ? '#111827' : (p.direction === 'CASH_TO_UPI' ? '#059669' : '#6D28D9');
           var ring = isSel ? '#F59E0B' : bg;
           var initial = (p.name || 'U').charAt(0).toUpperCase();
-          var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">₹' + Math.round(p.amount) + ' · ' + p.distText + '</div><div class="peer-circle" style="border-color:' + ring + '">' + initial + '</div></div>';
+          var avatarHtml = p.avatar
+            ? '<img src="' + String(p.avatar).replace(/"/g, '&quot;') + '" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" />'
+            : initial;
+          var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">₹' + Math.round(p.amount) + ' · ' + p.distText + '</div><div class="peer-circle" style="border-color:' + ring + ';overflow:hidden;">' + avatarHtml + '</div></div>';
           var icon = L.divIcon({ className: '', html: html, iconSize: [88, 64], iconAnchor: [44, 60] });
           var m = L.marker([lat, lng], { icon: icon, zIndexOffset: isSel ? 850 : 500 }).addTo(overlays);
           m.on('click', function () {
@@ -222,7 +236,10 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           var isSel = state.selectedPeerId === op.userId;
           var initial = (op.name || 'P').charAt(0).toUpperCase();
           var bg = isSel ? '#111827' : '#4F46E5';
-          var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">' + op.distText + '</div><div class="peer-circle" style="border-color:' + bg + '">' + initial + '</div></div>';
+          var avatarHtml = op.avatar
+            ? '<img src="' + String(op.avatar).replace(/"/g, '&quot;') + '" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" />'
+            : initial;
+          var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">' + op.distText + '</div><div class="peer-circle" style="border-color:' + bg + ';overflow:hidden;">' + avatarHtml + '</div></div>';
           var icon = L.divIcon({ className: '', html: html, iconSize: [88, 64], iconAnchor: [44, 60] });
           var m = L.marker([op.lat, op.lng], { icon: icon, zIndexOffset: isSel ? 850 : 400 }).addTo(overlays);
           m.on('click', function () {
@@ -311,6 +328,7 @@ export function NativeMapCanvas({
           amount: p.amount,
           direction: p.direction,
           name: p.requester.verifiedLegalName || p.requester.name,
+          avatar: resolveMediaUrl(p.requester.profileImage) || '',
           distText: formatDistanceCompact(p.distanceKm),
         })),
         onlinePeers: onlinePeers.map((op) => ({
@@ -318,6 +336,7 @@ export function NativeMapCanvas({
           lat: op.approximateLocation?.[1] ?? centerLat,
           lng: op.approximateLocation?.[0] ?? centerLng,
           name: op.user.verifiedLegalName || op.user.name,
+          avatar: resolveMediaUrl(op.user.profileImage) || '',
           distText: formatDistanceCompact(op.distanceKm),
         })),
       }),
@@ -382,7 +401,7 @@ export function NativeMapCanvas({
     }
   };
 
-  const intZoom = radiusKm <= 2 ? 14 : radiusKm <= 5 ? 13 : radiusKm <= 10 ? 12 : 11;
+  const intZoom = getZoomForRadius(radiusKm);
   const mapboxStyle =
     mode === 'satellite'
       ? 'satellite-streets-v12'

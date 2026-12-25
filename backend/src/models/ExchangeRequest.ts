@@ -65,7 +65,7 @@ const exchangeRequestSchema = new Schema<IExchangeRequest>(
       },
     },
     areaLabel: { type: String, default: 'Nearby area', maxlength: 120 },
-    searchRadiusKm: { type: Number, required: true, min: 0.5, max: 50 },
+    searchRadiusKm: { type: Number, required: true, min: 0.5, max: 250 },
     status: {
       type: String,
       enum: ['SEARCHING', 'MATCHED', 'EXPIRED', 'CANCELLED', 'COMPLETED'],

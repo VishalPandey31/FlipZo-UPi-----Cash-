@@ -25,7 +25,7 @@ import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
 import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer } from '../types';
 
 const PRESET_AMOUNTS = [500, 1000, 2000, 5000, 10000];
-const RADIUS_OPTIONS = [1, 2, 5, 10, 25];
+const RADIUS_OPTIONS = [2, 5, 10, 25, 50, 100];
 const EXPIRY_OPTIONS = [15, 30, 60];
 
 export function CreateRequestScreen({
@@ -492,7 +492,7 @@ export function CreateRequestScreen({
             <Text style={styles.label}>Selected Area Label</Text>
             <TextInput value={areaLabel} onChangeText={setAreaLabel} style={styles.input} />
 
-            <Text style={styles.label}>Search Radius</Text>
+            <Text style={styles.label}>Search Radius (Presets or Custom 1–250 km)</Text>
             <View style={styles.presetGrid}>
               {RADIUS_OPTIONS.map((r) => (
                 <Pressable
@@ -504,6 +504,16 @@ export function CreateRequestScreen({
                 </Pressable>
               ))}
             </View>
+            <TextInput
+              value={String(radiusKm)}
+              onChangeText={(txt) => {
+                const n = Number(txt.replace(/[^0-9]/g, ''));
+                if (Number.isFinite(n)) setRadiusKm(Math.max(1, Math.min(250, n)));
+              }}
+              keyboardType="number-pad"
+              placeholder="Custom km (e.g. 80 or 120)"
+              style={[styles.input, { marginTop: 4 }]}
+            />
 
             <Text style={styles.label}>Request Expiry</Text>
             <View style={styles.presetGrid}>
@@ -617,7 +627,7 @@ export function CreateRequestScreen({
               </Text>
 
               <View style={[styles.presetGrid, { marginTop: 6 }]}>
-                {[5, 10, 25].map((r) => (
+                {[10, 25, 50, 100, 150].map((r) => (
                   <Pressable key={r} onPress={() => expandRadius(r)} style={styles.chip}>
                     <Text style={styles.chipText}>Expand {r}km</Text>
                   </Pressable>

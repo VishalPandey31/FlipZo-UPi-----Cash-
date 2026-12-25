@@ -64,7 +64,8 @@ export function classifyDispatchRing(distanceKm: number): {
   if (distanceKm <= 2) return { ring: 1, label: 'Ring 1 · Hyperlocal (0–2 km)' };
   if (distanceKm <= 5) return { ring: 2, label: 'Ring 2 · Neighborhood (2–5 km)' };
   if (distanceKm <= 10) return { ring: 3, label: 'Ring 3 · City Zone (5–10 km)' };
-  return { ring: 4, label: 'Ring 4 · Extended Metro (10–25 km)' };
+  if (distanceKm <= 25) return { ring: 4, label: 'Ring 4 · Extended Metro (10–25 km)' };
+  return { ring: 4, label: `Ring 4 · Wide Metro (${Math.round(distanceKm)} km)` };
 }
 
 export class BinaryHeap<T> {

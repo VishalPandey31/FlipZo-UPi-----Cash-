@@ -33,7 +33,7 @@ const envSchema = z.object({
   MIN_EXCHANGE_AMOUNT: z.coerce.number().positive().default(100),
   MAX_EXCHANGE_AMOUNT: z.coerce.number().positive().default(50000),
   DEFAULT_SEARCH_RADIUS_KM: z.coerce.number().positive().default(2),
-  MAX_SEARCH_RADIUS_KM: z.coerce.number().positive().default(25),
+  MAX_SEARCH_RADIUS_KM: z.coerce.number().positive().default(250),
   DEFAULT_REQUEST_EXPIRY_MINUTES: z.coerce.number().positive().default(30),
   MATCH_INVITATION_EXPIRY_MINUTES: z.coerce.number().positive().default(10),
   REDIS_URL: z.string().optional().default(''),
