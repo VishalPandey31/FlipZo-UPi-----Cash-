@@ -21,6 +21,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SERVER_ORIGIN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
+import { useLiveLocation } from '../context/LocationContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
 import { CandidateMatch } from '../types';
@@ -161,6 +162,7 @@ export function AiConciergeScreen({
   navigation: { goBack: () => void; navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
   const { user } = useAuth();
+  const { coords: liveCoords } = useLiveLocation();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [mode, setMode] = useState<'CALL' | 'CHAT'>(route?.params?.initialMode || 'CHAT');
@@ -333,28 +335,36 @@ export function AiConciergeScreen({
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
 
       try {
-        let coords: { latitude?: number; longitude?: number } = {};
-        try {
-          const perm = await Location.getForegroundPermissionsAsync();
-          if (perm.granted) {
-            const pos = await Location.getLastKnownPositionAsync();
-            if (pos) coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+        let coords: { latitude?: number; longitude?: number } = liveCoords
+          ? { latitude: liveCoords.lat, longitude: liveCoords.lng }
+          : {};
+        if (!liveCoords) {
+          try {
+            const perm = await Location.getForegroundPermissionsAsync();
+            if (perm.granted) {
+              const pos = await Location.getLastKnownPositionAsync();
+              if (pos) coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+            }
+          } catch {
+            // Optional GPS enrichment
           }
-        } catch {
-          // Optional GPS enrichment
         }
 
-        const res = await api.post('/ai/concierge', {
-          channel,
-          purpose,
-          language,
-          message: text,
-          history: updated
-            .filter((t) => t.id !== 'welcome')
-            .slice(-8)
-            .map((t) => ({ role: t.role, content: t.content })),
-          ...coords,
-        });
+        const res = await api.post(
+          '/ai/concierge',
+          {
+            channel,
+            purpose,
+            language,
+            message: text,
+            history: updated
+              .filter((t) => t.id !== 'welcome')
+              .slice(-8)
+              .map((t) => ({ role: t.role, content: t.content })),
+            ...coords,
+          },
+          { timeout: 15000 }
+        );
         const d = res.data?.data as {
           reply?: string;
           candidates?: CandidateMatch[];

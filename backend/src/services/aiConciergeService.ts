@@ -170,28 +170,19 @@ async function performAiAssistedDatabaseSearch(params: {
     }).sort({ createdAt: -1 });
 
     if (activeReq) {
-      const radiiToTry = [...new Set([activeReq.searchRadiusKm, 5, 10, 15, 25])].filter(
-        (r) => r >= activeReq.searchRadiusKm && r <= env.MAX_SEARCH_RADIUS_KM
-      );
-
-      for (const r of radiiToTry) {
-        const cloned = activeReq.toObject() as IExchangeRequest;
-        cloned.searchRadiusKm = r;
-        const found = await findCompatibleMatchesForRequest(cloned, params.user);
-        if (found.length > 0) {
-          return {
-            candidates: found,
-            searchedRadiusKm: r,
-            activeRequestId: activeReq._id.toString(),
-            usedDirection: activeReq.direction,
-            usedAmount: activeReq.amount,
-          };
-        }
-      }
+      // Single-pass geospatial scan up to at least 25 km instead of 5 sequential DB queries
+      const maxRadius = Math.min(Math.max(activeReq.searchRadiusKm, 25), env.MAX_SEARCH_RADIUS_KM);
+      const cloned = activeReq.toObject() as IExchangeRequest;
+      cloned.searchRadiusKm = maxRadius;
+      const found = await findCompatibleMatchesForRequest(cloned, params.user);
+      const effectiveRadius =
+        found.length > 0
+          ? Math.max(activeReq.searchRadiusKm, Math.ceil(found[0].distanceKm || activeReq.searchRadiusKm))
+          : maxRadius;
 
       return {
-        candidates: [],
-        searchedRadiusKm: radiiToTry[radiiToTry.length - 1] || activeReq.searchRadiusKm,
+        candidates: found,
+        searchedRadiusKm: effectiveRadius,
         activeRequestId: activeReq._id.toString(),
         usedDirection: activeReq.direction,
         usedAmount: activeReq.amount,
@@ -310,6 +301,13 @@ async function performAiAssistedDatabaseSearch(params: {
   };
 }
 
+let geminiCooldownUntil = 0;
+
+function hasUsableGeminiKey(): boolean {
+  const key = env.GEMINI_API_KEY?.trim() || '';
+  return key.startsWith('AIza') && Date.now() >= geminiCooldownUntil && env.NODE_ENV !== 'test';
+}
+
 async function generateNaturalGeminiReply(params: {
   channel: 'VOICE_CALL' | 'CHAT';
   language: SupportedCallLanguage;
@@ -317,7 +315,8 @@ async function generateNaturalGeminiReply(params: {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   contextSummary: string;
 }): Promise<string | null> {
-  if (!env.GEMINI_API_KEY || env.NODE_ENV === 'test') return null;
+  // Short-circuit in <1ms if key is absent, non-AIza (e.g. Vertex/OAuth token), or cooling down after failure
+  if (!hasUsableGeminiKey()) return null;
 
   try {
     const langStyle =
@@ -350,41 +349,40 @@ ${params.contextSummary}`;
       { role: 'user', parts: [{ text: params.userMessage }] },
     ];
 
-    const modelsToTry = [
-      'gemini-3.1-flash-lite-preview',
-      'gemini-3-flash-preview',
-      'gemini-flash-latest',
-    ];
-
-    for (const modelName of modelsToTry) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      try {
-        const resp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${env.GEMINI_API_KEY}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemInstruction }] },
-              contents,
-              generationConfig: { temperature: 0.6, maxOutputTokens: 512 },
-            }),
-          }
-        );
-        clearTimeout(timeout);
-        if (!resp.ok) continue;
-        const json = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
-      } catch {
-        clearTimeout(timeout);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_API_KEY}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents,
+            generationConfig: { temperature: 0.6, maxOutputTokens: 256 },
+          }),
+        }
+      );
+      clearTimeout(timeout);
+      if (!resp.ok) {
+        if (resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 429) {
+          geminiCooldownUntil = Date.now() + 15 * 60 * 1000;
+        }
+        return null;
       }
+      const json = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      return text || null;
+    } catch {
+      clearTimeout(timeout);
+      // Put flaky/unreachable Gemini into a 2-minute cooldown so subsequent messages stay instant
+      geminiCooldownUntil = Date.now() + 2 * 60 * 1000;
+      return null;
     }
-    return null;
   } catch {
     return null;
   }
@@ -1195,7 +1193,7 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
     });
 
     if (input.user) {
-      await recordAuditLog({
+      void recordAuditLog({
         actorId: input.user._id,
         action: 'AI_CONCIERGE_MATCH_FOUND',
         targetType: 'ExchangeRequest',
@@ -1205,7 +1203,7 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
           count: search.candidates.length,
           radiusKm: search.searchedRadiusKm,
         },
-      });
+      }).catch(() => undefined);
     }
 
     return {
@@ -1241,13 +1239,13 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
   });
 
   if (input.user) {
-    await recordAuditLog({
+    void recordAuditLog({
       actorId: input.user._id,
       action: 'AI_CONCIERGE_NO_MATCH',
       targetType: 'ExchangeRequest',
       targetId: search.activeRequestId,
       metadata: { channel: input.channel, radiusKm: search.searchedRadiusKm },
-    });
+    }).catch(() => undefined);
   }
 
   return {
