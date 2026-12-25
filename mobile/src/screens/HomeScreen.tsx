@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -30,6 +30,7 @@ import { Colors, formatINR } from '../theme/colors';
 import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 export function HomeScreen({ navigation }: { navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void } }) {
+  const isFocused = useIsFocused();
   const { user, refreshUser } = useAuth();
   const { coords, areaLabel: liveAreaLabel, locating, gpsError, refreshCurrentGps, setManualLocation } =
     useLiveLocation();
@@ -41,6 +42,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   const [areaLabel, setAreaLabel] = useState(liveAreaLabel || 'Detecting GPS...');
   const manualLabelEditedRef = useRef(false);
   const lastDashboardSyncRef = useRef(0);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [broadcasts, setBroadcasts] = useState<RapidoBroadcastItem[]>([]);
   const [onlinePeers, setOnlinePeers] = useState<NearbyOnlinePeer[]>([]);
@@ -121,11 +123,8 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
 
   useFocusEffect(
     useCallback(() => {
-      manualLabelEditedRef.current = false;
-      void refreshCurrentGps(true).then((fresh) => {
-        if (fresh) void loadDashboardAndBroadcasts(fresh.lat, fresh.lng);
-      });
-    }, [loadDashboardAndBroadcasts, refreshCurrentGps])
+      void loadDashboardAndBroadcasts();
+    }, [loadDashboardAndBroadcasts])
   );
 
   useEffect(() => {
@@ -167,11 +166,12 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
   }, [loadDashboardAndBroadcasts, socket]);
 
   useEffect(() => {
+    if (!isFocused) return;
     const timer = setInterval(() => {
       void loadDashboardAndBroadcasts();
     }, 20000);
     return () => clearInterval(timer);
-  }, [loadDashboardAndBroadcasts]);
+  }, [isFocused, loadDashboardAndBroadcasts]);
 
   const toggleAvailability = async (val: boolean) => {
     try {
@@ -469,15 +469,18 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               onChangeText={(txt) => {
                 manualLabelEditedRef.current = true;
                 setAreaLabel(txt);
+                if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
                 if (txt.trim().length >= 2) {
-                  void api
-                    .get(
-                      `/maps/search?q=${encodeURIComponent(txt.trim())}${
-                        coords ? `&lat=${coords.lat}&lng=${coords.lng}` : ''
-                      }`
-                    )
-                    .then((res) => setPlaceSuggestions((res.data?.data?.places || []).slice(0, 3)))
-                    .catch(() => setPlaceSuggestions([]));
+                  searchDebounceRef.current = setTimeout(() => {
+                    void api
+                      .get(
+                        `/maps/search?q=${encodeURIComponent(txt.trim())}${
+                          coords ? `&lat=${coords.lat}&lng=${coords.lng}` : ''
+                        }`
+                      )
+                      .then((res) => setPlaceSuggestions((res.data?.data?.places || []).slice(0, 3)))
+                      .catch(() => setPlaceSuggestions([]));
+                  }, 320);
                 } else {
                   setPlaceSuggestions([]);
                 }
@@ -557,7 +560,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
             <Pressable
               onPress={() => {
                 manualLabelEditedRef.current = false;
-                void refreshCurrentGps(true);
+                void refreshCurrentGps(true, true);
               }}
               style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99, backgroundColor: Colors.primarySoft, marginRight: 8 }}
             >
@@ -577,6 +580,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
               mapboxToken={mapboxToken}
               peers={broadcasts}
               onlinePeers={onlinePeers}
+              interactive={false}
               onSelectPeer={(p) =>
                 triggerDispatchPopup({
                   kind: 'BROADCAST_REQUEST',
@@ -603,7 +607,7 @@ export function HomeScreen({ navigation }: { navigation: { navigate: (screen: st
                 {gpsError || 'Locking your live GPS location for maps...'}
               </Text>
               <Pressable
-                onPress={() => void refreshCurrentGps(true)}
+                onPress={() => void refreshCurrentGps(true, true)}
                 style={{ backgroundColor: Colors.primary, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12 }}
               >
                 <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '800' }}>Detect My Location Now</Text>

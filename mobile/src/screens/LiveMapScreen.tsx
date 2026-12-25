@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -30,6 +30,7 @@ export function LiveMapScreen({
   route?: { params?: { focusActiveSearch?: boolean; preferredMode?: NativeMapMode } };
   navigation: { navigate: (screen: string, params?: Record<string, unknown>) => void };
 }) {
+  const isFocused = useIsFocused();
   const {
     coords: liveCoords,
     areaLabel: liveAreaLabel,
@@ -39,6 +40,7 @@ export function LiveMapScreen({
     setManualLocation,
   } = useLiveLocation();
   const { socket } = useSocket();
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mapboxToken, setMapboxToken] = useState(MAPBOX_PUBLIC_TOKEN);
   const [radiusKm, setRadiusKm] = useState<number>(5);
   const [mapMode, setMapMode] = useState<NativeMapMode>(route?.params?.preferredMode || 'google');
@@ -98,7 +100,7 @@ export function LiveMapScreen({
 
   const recenterGps = useCallback(async () => {
     setErr('');
-    const next = await refreshCurrentGps(true);
+    const next = await refreshCurrentGps(true, true);
     if (next) {
       await fetchRadar(next.lat, next.lng);
     }
@@ -106,8 +108,12 @@ export function LiveMapScreen({
 
   useFocusEffect(
     useCallback(() => {
-      void recenterGps();
-    }, [recenterGps])
+      if (liveCoords) {
+        void fetchRadar(liveCoords.lat, liveCoords.lng);
+      } else {
+        void refreshCurrentGps(true, false);
+      }
+    }, [fetchRadar, liveCoords, refreshCurrentGps])
   );
 
   useEffect(() => {
@@ -128,9 +134,9 @@ export function LiveMapScreen({
     }
   }, [mapboxToken]);
 
-  // Real-time two-way Socket.IO radar + 10s sync
+  // Real-time two-way Socket.IO radar + 20s sync (paused when tab unfocused)
   useEffect(() => {
-    if (!socket || !myCoords) return;
+    if (!socket || !myCoords || !isFocused) return;
     const onPeerMoved = () => void fetchRadar(myCoords.lat, myCoords.lng);
     socket.on('peer:location_updated', onPeerMoved);
     socket.on('rapido:broadcast_request', onPeerMoved);
@@ -148,7 +154,7 @@ export function LiveMapScreen({
       socket.off('match:accepted', onPeerMoved);
       socket.off('request:expired', onPeerMoved);
     };
-  }, [fetchRadar, myCoords, socket]);
+  }, [fetchRadar, isFocused, myCoords, socket]);
 
   // Walking route polyline fetch whenever a peer pin is tapped (Rapido-style path)
   useEffect(() => {
@@ -183,23 +189,27 @@ export function LiveMapScreen({
     };
   }, [myCoords, selected, selectedOnline]);
 
-  const handlePlaceSearch = async (text: string) => {
+  const handlePlaceSearch = (text: string) => {
     setPlaceQuery(text);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     if (text.trim().length < 2) {
       setPlaceSuggestions([]);
+      setSearchingPlaces(false);
       return;
     }
     setSearchingPlaces(true);
-    try {
-      const q = encodeURIComponent(text.trim());
-      const geo = myCoords ? `&lat=${myCoords.lat}&lng=${myCoords.lng}` : '';
-      const res = await api.get(`/maps/search?q=${q}${geo}`);
-      setPlaceSuggestions(res.data?.data?.places || []);
-    } catch {
-      setPlaceSuggestions([]);
-    } finally {
-      setSearchingPlaces(false);
-    }
+    searchDebounceRef.current = setTimeout(async () => {
+      try {
+        const q = encodeURIComponent(text.trim());
+        const geo = myCoords ? `&lat=${myCoords.lat}&lng=${myCoords.lng}` : '';
+        const res = await api.get(`/maps/search?q=${q}${geo}`);
+        setPlaceSuggestions(res.data?.data?.places || []);
+      } catch {
+        setPlaceSuggestions([]);
+      } finally {
+        setSearchingPlaces(false);
+      }
+    }, 320);
   };
 
   const handleAccept = async (reqId: string, openChat = false) => {
@@ -236,8 +246,14 @@ export function LiveMapScreen({
     notifyMatchFoundState(false);
   };
 
-  const visiblePeers = peers.filter((p) => p.distanceKm <= radiusKm + 2);
-  const visibleOnlinePeers = onlinePeers.filter((op) => op.distanceKm <= radiusKm + 2);
+  const visiblePeers = useMemo(
+    () => peers.filter((p) => p.distanceKm <= radiusKm + 2),
+    [peers, radiusKm]
+  );
+  const visibleOnlinePeers = useMemo(
+    () => onlinePeers.filter((op) => op.distanceKm <= radiusKm + 2),
+    [onlinePeers, radiusKm]
+  );
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>

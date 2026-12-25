@@ -16,7 +16,7 @@ interface LocationContextValue {
   locating: boolean;
   permissionDenied: boolean;
   gpsError: string;
-  refreshCurrentGps: (clearManualOverride?: boolean) => Promise<LiveCoords | null>;
+  refreshCurrentGps: (clearManualOverride?: boolean, forceHardware?: boolean) => Promise<LiveCoords | null>;
   setManualLocation: (lat: number, lng: number, label?: string) => Promise<void>;
 }
 
@@ -49,12 +49,20 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
   const manualOverrideRef = useRef<boolean>(false);
   const lastRevCoordsRef = useRef<LiveCoords | null>(null);
   const lastBackendSyncAtRef = useRef<number>(0);
+  const lastAutoGpsAtRef = useRef<number>(0);
+  const gpsInFlightRef = useRef<Promise<LiveCoords | null> | null>(null);
+  const socketRef = useRef(socket);
+  socketRef.current = socket;
 
   const syncCoordsToServer = useCallback(
     async (lat: number, lng: number, explicitLabel?: string, forceLabelLookup = false) => {
       const cleanLat = Number(lat.toFixed(6));
       const cleanLng = Number(lng.toFixed(6));
-      setCoords({ lat: cleanLat, lng: cleanLng });
+      setCoords((prev) =>
+        prev && Math.abs(prev.lat - cleanLat) < 0.00001 && Math.abs(prev.lng - cleanLng) < 0.00001
+          ? prev
+          : { lat: cleanLat, lng: cleanLng }
+      );
 
       // Only reverse-geocode if moved meaningfully (~150m+) or first lock
       const prev = lastRevCoordsRef.current;
@@ -81,14 +89,14 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
       }
 
       const finalLabel = resolved || 'Live GPS Active';
-      socket?.emit('location:update', {
+      socketRef.current?.emit('location:update', {
         latitude: cleanLat,
         longitude: cleanLng,
         areaLabel: finalLabel,
       });
 
       const now = Date.now();
-      if (forceLabelLookup || now - lastBackendSyncAtRef.current > 12_000) {
+      if (forceLabelLookup || now - lastBackendSyncAtRef.current > 15_000) {
         lastBackendSyncAtRef.current = now;
         await api
           .post('/users/location', {
@@ -99,55 +107,70 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
           .catch(() => undefined);
       }
     },
-    [socket]
+    []
   );
 
   const refreshCurrentGps = useCallback(
-    async (clearManualOverride = true): Promise<LiveCoords | null> => {
+    async (clearManualOverride = true, forceHardware = false): Promise<LiveCoords | null> => {
       if (!isAuthenticated) return null;
-      if (clearManualOverride) manualOverrideRef.current = false;
-      setLocating(true);
-      setGpsError('');
-      try {
-        const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.status !== 'granted') {
-          setPermissionDenied(true);
-          setGpsError('Enable Location permission so FlipZo auto-loads maps for your current area.');
-          return null;
-        }
-        setPermissionDenied(false);
+      if (gpsInFlightRef.current) return gpsInFlightRef.current;
 
-        // Fast lock first (<100ms) so map never opens on stale city while fresh fix arrives
-        const cached = await Location.getLastKnownPositionAsync({ maxAge: 180_000 }).catch(() => null);
-        if (cached && !manualOverrideRef.current) {
-          setCoords({ lat: cached.coords.latitude, lng: cached.coords.longitude });
-        }
-
-        let fresh: Location.LocationObject | null = null;
-        try {
-          fresh = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        } catch {
-          fresh = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(
-            () => cached
-          );
-        }
-
-        if (!fresh) {
-          setGpsError('Unable to detect GPS fix yet — turn on Phone Location/GPS and retry.');
-          return null;
-        }
-
-        const next = { lat: fresh.coords.latitude, lng: fresh.coords.longitude };
-        if (!manualOverrideRef.current) {
-          await syncCoordsToServer(next.lat, next.lng, undefined, true);
-        }
-        return next;
-      } catch {
-        setGpsError('Turn on phone GPS to auto-detect your current location.');
+      const now = Date.now();
+      if (!forceHardware && now - lastAutoGpsAtRef.current < 15_000) {
         return null;
-      } finally {
-        setLocating(false);
       }
+      lastAutoGpsAtRef.current = now;
+
+      if (clearManualOverride) manualOverrideRef.current = false;
+
+      const run = (async (): Promise<LiveCoords | null> => {
+        setLocating(true);
+        setGpsError('');
+        try {
+          const perm = await Location.requestForegroundPermissionsAsync();
+          if (perm.status !== 'granted') {
+            setPermissionDenied(true);
+            setGpsError('Enable Location permission so FlipZo auto-loads maps for your current area.');
+            return null;
+          }
+          setPermissionDenied(false);
+
+          // Fast lock first (<100ms) so map never stalls waiting for cold GPS
+          const cached = await Location.getLastKnownPositionAsync({ maxAge: 300_000 }).catch(() => null);
+          if (cached && !manualOverrideRef.current) {
+            await syncCoordsToServer(cached.coords.latitude, cached.coords.longitude, undefined, false);
+          }
+
+          let fresh: Location.LocationObject | null = null;
+          try {
+            fresh = await Location.getCurrentPositionAsync({
+              accuracy: forceHardware ? Location.Accuracy.High : Location.Accuracy.Balanced,
+            });
+          } catch {
+            fresh = cached;
+          }
+
+          if (!fresh) {
+            setGpsError('Unable to detect GPS fix yet — turn on Phone Location/GPS and retry.');
+            return null;
+          }
+
+          const next = { lat: fresh.coords.latitude, lng: fresh.coords.longitude };
+          if (!manualOverrideRef.current) {
+            await syncCoordsToServer(next.lat, next.lng, undefined, true);
+          }
+          return next;
+        } catch {
+          setGpsError('Turn on phone GPS to auto-detect your current location.');
+          return null;
+        } finally {
+          setLocating(false);
+          gpsInFlightRef.current = null;
+        }
+      })();
+
+      gpsInFlightRef.current = run;
+      return run;
     },
     [isAuthenticated, syncCoordsToServer]
   );

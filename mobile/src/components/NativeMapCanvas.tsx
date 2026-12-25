@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { Colors, formatDistanceCompact } from '../theme/colors';
+import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 const MapWebView = WebView as unknown as React.ComponentType<
   Record<string, unknown> & { ref?: React.Ref<{ injectJavaScript?: (script: string) => void }> }
 >;
-import { Colors, formatDistanceCompact } from '../theme/colors';
-import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 export type NativeMapMode = 'google' | 'streets' | 'radar' | 'satellite';
 
@@ -29,11 +29,12 @@ function getTileUrl(mode: NativeMapMode, z: number, x: number, y: number): strin
   const max = Math.pow(2, z);
   const wrappedX = ((x % max) + max) % max;
   const clampedY = Math.max(0, Math.min(max - 1, y));
+  const shard = Math.abs(wrappedX + clampedY) % 4;
   if (mode === 'google') {
-    return `https://mt1.google.com/vt/lyrs=m&x=${wrappedX}&y=${clampedY}&z=${z}`;
+    return `https://mt${shard}.google.com/vt/lyrs=m&x=${wrappedX}&y=${clampedY}&z=${z}`;
   }
   if (mode === 'satellite') {
-    return `https://mt1.google.com/vt/lyrs=y&x=${wrappedX}&y=${clampedY}&z=${z}`;
+    return `https://mt${shard}.google.com/vt/lyrs=y&x=${wrappedX}&y=${clampedY}&z=${z}`;
   }
   if (mode === 'radar') {
     return `https://a.basemaps.cartocdn.com/dark_all/${z}/${wrappedX}/${clampedY}@2x.png`;
@@ -49,21 +50,18 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body, #map { width: 100%; height: 100%; background: transparent; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    html, body, #map { width: 100%; height: 100%; background: #E2E8F0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
     .leaflet-control-attribution { font-size: 9px !important; opacity: 0.7; }
-    @keyframes pulseRing {
-      0% { transform: scale(0.75); opacity: 0.85; }
-      100% { transform: scale(2.2); opacity: 0; }
-    }
-    .you-pin-wrap { position: relative; width: 92px; height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
-    .you-badge { margin-bottom: 3px; background: #0F172A; color: #FFF; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 99px; box-shadow: 0 3px 8px rgba(15,23,42,0.28); white-space: nowrap; }
-    .you-dot-outer { position: relative; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; }
-    .you-pulse { position: absolute; width: 24px; height: 24px; border-radius: 50%; background: rgba(37,99,235,0.38); animation: pulseRing 1.9s infinite ease-out; }
-    .you-dot { width: 15px; height: 15px; border-radius: 50%; background: #2563EB; border: 3px solid #FFF; box-shadow: 0 2px 8px rgba(37,99,235,0.6); z-index: 2; }
-    .peer-wrap { position: relative; width: 88px; height: 68px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
-    .peer-pill { margin-bottom: 3px; color: #FFF; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 99px; box-shadow: 0 3px 8px rgba(0,0,0,0.28); white-space: nowrap; }
-    .peer-circle { width: 32px; height: 32px; border-radius: 50%; background: #EDE9FE; border: 3px solid #6D28D9; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; color: #4C1D95; box-shadow: 0 3px 10px rgba(0,0,0,0.25); }
-    .spot-pill { background: #10B981; color: #FFF; font-size: 10px; font-weight: 800; padding: 4px 8px; border-radius: 10px; border: 2px solid #FFF; box-shadow: 0 4px 10px rgba(0,0,0,0.25); white-space: nowrap; }
+    .leaflet-tile-container img { image-rendering: auto; }
+    .you-pin-wrap { position: relative; width: 92px; height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+    .you-badge { margin-bottom: 3px; background: #0F172A; color: #FFF; font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 99px; box-shadow: 0 2px 6px rgba(15,23,42,0.28); white-space: nowrap; }
+    .you-dot-outer { position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; }
+    .you-halo { position: absolute; width: 24px; height: 24px; border-radius: 50%; background: rgba(37,99,235,0.28); }
+    .you-dot { width: 15px; height: 15px; border-radius: 50%; background: #2563EB; border: 3px solid #FFF; box-shadow: 0 2px 6px rgba(37,99,235,0.55); z-index: 2; }
+    .peer-wrap { position: relative; width: 88px; height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; }
+    .peer-pill { margin-bottom: 3px; color: #FFF; font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 99px; box-shadow: 0 2px 6px rgba(0,0,0,0.28); white-space: nowrap; }
+    .peer-circle { width: 30px; height: 30px; border-radius: 50%; background: #EDE9FE; border: 3px solid #6D28D9; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; color: #4C1D95; box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+    .spot-pill { background: #10B981; color: #FFF; font-size: 10px; font-weight: 800; padding: 4px 8px; border-radius: 10px; border: 2px solid #FFF; box-shadow: 0 3px 8px rgba(0,0,0,0.25); white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -80,7 +78,13 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         post({ type: 'leafletFailed' });
         return;
       }
-      var map = L.map('map', { zoomControl: false, attributionControl: true }).setView([19.076, 72.8777], 13);
+      var map = L.map('map', {
+        zoomControl: false,
+        attributionControl: true,
+        fadeAnimation: true,
+        zoomAnimation: true,
+        markerZoomAnimation: true
+      }).setView([19.076, 72.8777], 13);
       var tileLayer = null;
       var overlays = L.layerGroup().addTo(map);
       var lastCenterKey = '';
@@ -89,21 +93,30 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         post({ type: 'mapTap', lat: e.latlng.lat, lng: e.latlng.lng });
       });
 
-      function getLayerUrl(mode, tok) {
+      function createTileLayer(mode, tok) {
+        var opts = {
+          maxZoom: 19,
+          tileSize: 256,
+          keepBuffer: 2,
+          updateWhenIdle: false,
+          attribution: mode === 'google' || mode === 'satellite' ? 'Google Maps' : 'FlipZo Radar'
+        };
         if (mode === 'satellite') {
-          return 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
+          return L.tileLayer('https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
         }
         if (mode === 'google') {
-          return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+          return L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
         }
         if (mode === 'radar') {
-          return tok
+          var rUrl = tok
             ? 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/256/{z}/{x}/{y}@2x?access_token=' + tok
             : 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png';
+          return L.tileLayer(rUrl, opts);
         }
-        return tok
-          ? 'https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=' + tok
-          : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+        if (tok) {
+          return L.tileLayer('https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=' + tok, opts);
+        }
+        return L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', Object.assign({ subdomains: ['0', '1', '2', '3'] }, opts));
       }
 
       var activeMode = '';
@@ -115,14 +128,11 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           activeMode = modeKey;
           tileErrCount = 0;
           if (tileLayer) map.removeLayer(tileLayer);
-          tileLayer = L.tileLayer(getLayerUrl(state.mode, state.mapboxToken), {
-            maxZoom: 19,
-            tileSize: 256,
-            attribution: state.mode === 'google' || state.mode === 'satellite' ? 'Google Maps' : 'FlipZo Radar'
-          }).addTo(map);
+          document.getElementById('map').style.background = state.mode === 'radar' ? '#0F172A' : '#E2E8F0';
+          tileLayer = createTileLayer(state.mode, state.mapboxToken).addTo(map);
           tileLayer.on('tileerror', function () {
             tileErrCount++;
-            if (tileErrCount === 3 && tileLayer) {
+            if (tileErrCount === 4 && tileLayer) {
               tileLayer.setUrl(
                 state.mode === 'radar'
                   ? 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'
@@ -136,38 +146,34 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
         var nextCenterKey = state.centerLat.toFixed(4) + ',' + state.centerLng.toFixed(4) + ',' + zoom;
         if (lastCenterKey !== nextCenterKey) {
           lastCenterKey = nextCenterKey;
-          map.setView([state.centerLat, state.centerLng], zoom, { animate: true });
+          map.setView([state.centerLat, state.centerLng], zoom, { animate: false });
         }
 
         overlays.clearLayers();
 
-        // Concentric Rapido radar rings
         var rMeters = Math.max(500, (state.radiusKm || 5) * 1000);
-        [1, 0.6, 0.3].forEach(function (f, i) {
+        [1, 0.55].forEach(function (f, i) {
           L.circle([state.centerLat, state.centerLng], {
             radius: rMeters * f,
-            color: i === 2 ? '#6D28D9' : '#3B82F6',
+            color: i === 1 ? '#6D28D9' : '#3B82F6',
             weight: i === 0 ? 1.5 : 1,
-            fillColor: i === 2 ? '#8B5CF6' : '#60A5FA',
-            fillOpacity: 0.12
+            fillColor: i === 1 ? '#8B5CF6' : '#60A5FA',
+            fillOpacity: 0.11
           }).addTo(overlays);
         });
 
-        // You marker
         var youIcon = L.divIcon({
           className: '',
-          html: '<div class="you-pin-wrap"><div class="you-badge">You · 0 km</div><div class="you-dot-outer"><span class="you-pulse"></span><span class="you-dot"></span></div></div>',
-          iconSize: [92, 64],
-          iconAnchor: [46, 50]
+          html: '<div class="you-pin-wrap"><div class="you-badge">You · 0 km</div><div class="you-dot-outer"><span class="you-halo"></span><span class="you-dot"></span></div></div>',
+          iconSize: [92, 58],
+          iconAnchor: [46, 46]
         });
         L.marker([state.centerLat, state.centerLng], { icon: youIcon, zIndexOffset: 900 }).addTo(overlays);
 
-        // Route polyline
         if (Array.isArray(state.routeCoordinates) && state.routeCoordinates.length >= 2) {
           L.polyline(state.routeCoordinates, { color: '#6D28D9', weight: 4.5, opacity: 0.92 }).addTo(overlays);
         }
 
-        // Meetup or Peer Live Spot
         if (state.meetupSpot) {
           var spotIcon = L.divIcon({
             className: '',
@@ -181,8 +187,8 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           var liveIcon = L.divIcon({
             className: '',
             html: '<div class="peer-wrap"><div class="peer-pill" style="background:#059669">' + String(state.peerLiveSpot.label || 'Peer Live') + '</div><div class="peer-circle" style="border-color:#059669">P</div></div>',
-            iconSize: [88, 68],
-            iconAnchor: [44, 64]
+            iconSize: [88, 64],
+            iconAnchor: [44, 60]
           });
           L.marker([state.peerLiveSpot.lat, state.peerLiveSpot.lng], { icon: liveIcon }).addTo(overlays);
           if (!state.routeCoordinates || state.routeCoordinates.length < 2) {
@@ -192,7 +198,6 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           }
         }
 
-        // Nearby broadcast request peers
         (state.peers || []).forEach(function (p) {
           var lat = p.lat;
           var lng = p.lng;
@@ -201,7 +206,7 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           var ring = isSel ? '#F59E0B' : bg;
           var initial = (p.name || 'U').charAt(0).toUpperCase();
           var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">₹' + Math.round(p.amount) + ' · ' + p.distText + '</div><div class="peer-circle" style="border-color:' + ring + '">' + initial + '</div></div>';
-          var icon = L.divIcon({ className: '', html: html, iconSize: [88, 68], iconAnchor: [44, 64] });
+          var icon = L.divIcon({ className: '', html: html, iconSize: [88, 64], iconAnchor: [44, 60] });
           var m = L.marker([lat, lng], { icon: icon, zIndexOffset: isSel ? 850 : 500 }).addTo(overlays);
           m.on('click', function () {
             post({ type: 'selectBroadcast', requestId: p.requestId });
@@ -213,13 +218,12 @@ const INTERACTIVE_MAP_HTML = `<!DOCTYPE html>
           }
         });
 
-        // Online peers without active broadcast yet
         (state.onlinePeers || []).forEach(function (op) {
           var isSel = state.selectedPeerId === op.userId;
           var initial = (op.name || 'P').charAt(0).toUpperCase();
           var bg = isSel ? '#111827' : '#4F46E5';
           var html = '<div class="peer-wrap"><div class="peer-pill" style="background:' + bg + '">' + op.distText + '</div><div class="peer-circle" style="border-color:' + bg + '">' + initial + '</div></div>';
-          var icon = L.divIcon({ className: '', html: html, iconSize: [88, 68], iconAnchor: [44, 64] });
+          var icon = L.divIcon({ className: '', html: html, iconSize: [88, 64], iconAnchor: [44, 60] });
           var m = L.marker([op.lat, op.lng], { icon: icon, zIndexOffset: isSel ? 850 : 400 }).addTo(overlays);
           m.on('click', function () {
             post({ type: 'selectOnlinePeer', userId: op.userId });
@@ -270,40 +274,53 @@ export function NativeMapCanvas({
   interactive?: boolean;
   height?: number;
 }) {
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 360,
+    height: height || 420,
+  });
   const [mapboxFailed, setMapboxFailed] = useState(false);
   const [webMapReady, setWebMapReady] = useState(false);
   const [webMapFailed, setWebMapFailed] = useState(false);
   const webViewRef = useRef<{ injectJavaScript?: (script: string) => void } | null>(null);
+  const lastInjectedJsonRef = useRef<string>('');
 
-  const mapStatePayload = useMemo(
-    () => ({
-      centerLat,
-      centerLng,
-      radiusKm,
-      mode,
-      mapboxToken: mapboxToken || '',
-      selectedRequestId: selectedRequestId || null,
-      selectedPeerId: selectedPeerId || null,
-      routeCoordinates: routeCoordinates || [],
-      meetupSpot: meetupSpot || null,
-      peerLiveSpot: peerLiveSpot || null,
-      peers: peers.map((p) => ({
-        requestId: p.requestId,
-        lat: p.approximateLocation?.[1] ?? centerLat,
-        lng: p.approximateLocation?.[0] ?? centerLng,
-        amount: p.amount,
-        direction: p.direction,
-        name: p.requester.verifiedLegalName || p.requester.name,
-        distText: formatDistanceCompact(p.distanceKm),
-      })),
-      onlinePeers: onlinePeers.map((op) => ({
-        userId: op.user.id,
-        lat: op.approximateLocation?.[1] ?? centerLat,
-        lng: op.approximateLocation?.[0] ?? centerLng,
-        name: op.user.verifiedLegalName || op.user.name,
-        distText: formatDistanceCompact(op.distanceKm),
-      })),
-    }),
+  const handleLayout = (e: LayoutChangeEvent) => {
+    const { width: w, height: h } = e.nativeEvent.layout;
+    if (w > 40 && h > 40 && (Math.abs(w - stageSize.width) > 4 || Math.abs(h - stageSize.height) > 4)) {
+      setStageSize({ width: w, height: h });
+    }
+  };
+
+  const mapStateJson = useMemo(
+    () =>
+      JSON.stringify({
+        centerLat: Number(centerLat.toFixed(5)),
+        centerLng: Number(centerLng.toFixed(5)),
+        radiusKm,
+        mode,
+        mapboxToken: mapboxToken || '',
+        selectedRequestId: selectedRequestId || null,
+        selectedPeerId: selectedPeerId || null,
+        routeCoordinates: routeCoordinates || [],
+        meetupSpot: meetupSpot || null,
+        peerLiveSpot: peerLiveSpot || null,
+        peers: peers.map((p) => ({
+          requestId: p.requestId,
+          lat: p.approximateLocation?.[1] ?? centerLat,
+          lng: p.approximateLocation?.[0] ?? centerLng,
+          amount: p.amount,
+          direction: p.direction,
+          name: p.requester.verifiedLegalName || p.requester.name,
+          distText: formatDistanceCompact(p.distanceKm),
+        })),
+        onlinePeers: onlinePeers.map((op) => ({
+          userId: op.user.id,
+          lat: op.approximateLocation?.[1] ?? centerLat,
+          lng: op.approximateLocation?.[0] ?? centerLng,
+          name: op.user.verifiedLegalName || op.user.name,
+          distText: formatDistanceCompact(op.distanceKm),
+        })),
+      }),
     [
       centerLat,
       centerLng,
@@ -322,16 +339,16 @@ export function NativeMapCanvas({
 
   useEffect(() => {
     if (!interactive || !webMapReady || !webViewRef.current) return;
-    const js = `window.updateFlipZoMap && window.updateFlipZoMap(${JSON.stringify(mapStatePayload)}); true;`;
-    webViewRef.current?.injectJavaScript?.(js);
-  }, [interactive, mapStatePayload, webMapReady]);
+    if (lastInjectedJsonRef.current === mapStateJson) return;
+    lastInjectedJsonRef.current = mapStateJson;
+    webViewRef.current?.injectJavaScript?.(`window.updateFlipZoMap && window.updateFlipZoMap(${mapStateJson}); true;`);
+  }, [interactive, mapStateJson, webMapReady]);
 
-  // If WebView Leaflet takes too long (e.g. offline CDN), seamlessly keep static native tile fallback visible
   useEffect(() => {
     if (!interactive || webMapReady) return;
     const t = setTimeout(() => {
       if (!webMapReady) setWebMapFailed(true);
-    }, 3500);
+    }, 9000);
     return () => clearTimeout(t);
   }, [interactive, webMapReady]);
 
@@ -347,8 +364,8 @@ export function NativeMapCanvas({
       if (msg.type === 'ready') {
         setWebMapReady(true);
         setWebMapFailed(false);
-        const js = `window.updateFlipZoMap && window.updateFlipZoMap(${JSON.stringify(mapStatePayload)}); true;`;
-        webViewRef.current?.injectJavaScript?.(js);
+        lastInjectedJsonRef.current = mapStateJson;
+        webViewRef.current?.injectJavaScript?.(`window.updateFlipZoMap && window.updateFlipZoMap(${mapStateJson}); true;`);
       } else if (msg.type === 'leafletFailed') {
         setWebMapFailed(true);
       } else if (msg.type === 'selectBroadcast' && msg.requestId) {
@@ -361,7 +378,7 @@ export function NativeMapCanvas({
         onSelectMapPoint?.(msg.lat, msg.lng);
       }
     } catch {
-      // Ignore non-JSON console messages
+      // Ignore non-JSON messages
     }
   };
 
@@ -388,6 +405,11 @@ export function NativeMapCanvas({
   const fracX = centerTile.x - cx;
   const fracY = centerTile.y - cy;
 
+  // Strictly square pixel tiles so map tiles NEVER crop horizontally or split into vertical strips
+  const tilePx = Math.max(256, Math.ceil(Math.max(stageSize.width, stageSize.height) / 1.8));
+  const gridLeft = Math.round(stageSize.width / 2 - (1 + fracX) * tilePx);
+  const gridTop = Math.round(stageSize.height / 2 - (1 + fracY) * tilePx);
+
   const tiles = useMemo(() => {
     const out: Array<{ key: string; url: string; col: number; row: number }> = [];
     for (let dy = -1; dy <= 1; dy++) {
@@ -408,52 +430,53 @@ export function NativeMapCanvas({
 
   return (
     <View
+      onLayout={handleLayout}
       style={[
         styles.stage,
         mode === 'radar' && { backgroundColor: '#0F172A' },
         height ? { height } : { flex: 1 },
       ]}
     >
-      {/* Native 3x3 XYZ / Mapbox Layer underneath as instant zero-flash base & offline fallback */}
+      {/* Pixel-aligned 1:1 square 3x3 XYZ / Mapbox layer */}
       {useMapbox ? (
         <Image
           key={staticMapUrl}
           source={{ uri: staticMapUrl }}
           style={StyleSheet.absoluteFill}
           resizeMode="cover"
+          fadeDuration={0}
           onError={() => setMapboxFailed(true)}
         />
       ) : (
         <View
-          style={[
-            styles.tileGridWrap,
-            {
-              transform: [
-                { translateX: (0.5 - fracX) * 140 },
-                { translateY: (0.5 - fracY) * 140 },
-              ],
-            },
-          ]}
+          style={{
+            position: 'absolute',
+            left: gridLeft,
+            top: gridTop,
+            width: tilePx * 3,
+            height: tilePx * 3,
+          }}
           pointerEvents="none"
         >
           {tiles.map((t) => (
             <Image
               key={t.key}
               source={{ uri: t.url }}
-              style={[
-                styles.tileImg,
-                {
-                  left: `${t.col * 33.3333}%`,
-                  top: `${t.row * 33.3333}%`,
-                },
-              ]}
-              resizeMode="cover"
+              style={{
+                position: 'absolute',
+                left: t.col * tilePx,
+                top: t.row * tilePx,
+                width: tilePx + 1,
+                height: tilePx + 1,
+              }}
+              resizeMode="stretch"
+              fadeDuration={0}
             />
           ))}
         </View>
       )}
 
-      {/* Interactive Pan/Zoom In-App Google Maps & Radar Layer */}
+      {/* Interactive Pan/Zoom WebView (only on full Map screen, never on Home ScrollView) */}
       {showInteractiveWebView && (
         <MapWebView
           ref={webViewRef}
@@ -463,13 +486,15 @@ export function NativeMapCanvas({
           javaScriptEnabled
           domStorageEnabled
           mixedContentMode="always"
+          androidLayerType="hardware"
+          allowsFullscreenVideo={false}
           nestedScrollEnabled
           onMessage={handleWebMessage}
           onError={() => setWebMapFailed(true)}
         />
       )}
 
-      {/* Fallback Native Overlays only shown if Interactive WebView isn't ready yet */}
+      {/* Native Overlays (shown on Home radar preview or if WebView hasn't mounted yet) */}
       {(!showInteractiveWebView || !webMapReady) && (
         <>
           <View style={styles.outerRing} pointerEvents="none" />
@@ -483,11 +508,10 @@ export function NativeMapCanvas({
             const peerLat = p.approximateLocation?.[1] ?? centerLat;
             const peerLng = p.approximateLocation?.[0] ?? centerLng;
             const pt = latLngToTileFloat(peerLat, peerLng, intZoom);
-            const dxTiles = pt.x - centerTile.x;
-            const dyTiles = pt.y - centerTile.y;
-            const spanTiles = useMapbox ? 2.1 : 2.6;
-            const leftPct = Math.max(8, Math.min(92, 50 + (dxTiles / spanTiles) * 84));
-            const topPct = Math.max(10, Math.min(86, 50 + (dyTiles / spanTiles) * 84));
+            const dxPx = (pt.x - centerTile.x) * tilePx;
+            const dyPx = (pt.y - centerTile.y) * tilePx;
+            const leftPx = Math.max(24, Math.min(stageSize.width - 72, stageSize.width / 2 + dxPx - 36));
+            const topPx = Math.max(16, Math.min(stageSize.height - 40, stageSize.height / 2 + dyPx - 14));
             const isSelected = selectedRequestId === p.requestId;
             const hasCash = p.direction === 'CASH_TO_UPI';
 
@@ -498,10 +522,10 @@ export function NativeMapCanvas({
                 style={[
                   styles.peerPin,
                   {
-                    left: `${leftPct}%`,
-                    top: `${topPct}%`,
+                    left: leftPx,
+                    top: topPx,
                     backgroundColor: hasCash ? '#059669' : Colors.primary,
-                    transform: [{ scale: isSelected ? 1.16 : 1 }],
+                    transform: [{ scale: isSelected ? 1.12 : 1 }],
                   },
                 ]}
               >
@@ -527,32 +551,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tileGridWrap: {
-    position: 'absolute',
-    width: '150%',
-    height: '150%',
-  },
-  tileImg: {
-    position: 'absolute',
-    width: '33.6%',
-    height: '33.6%',
-  },
   outerRing: {
     position: 'absolute',
-    width: 240,
-    height: 240,
-    borderRadius: 120,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
     borderWidth: 1.5,
-    borderColor: 'rgba(109, 40, 217, 0.5)',
+    borderColor: 'rgba(109, 40, 217, 0.45)',
     backgroundColor: 'rgba(124, 58, 237, 0.08)',
   },
   innerRing: {
     position: 'absolute',
-    width: 126,
-    height: 126,
-    borderRadius: 63,
+    width: 116,
+    height: 116,
+    borderRadius: 58,
     borderWidth: 1.5,
-    borderColor: 'rgba(59, 130, 246, 0.55)',
+    borderColor: 'rgba(59, 130, 246, 0.5)',
     backgroundColor: 'rgba(59, 130, 246, 0.10)',
   },
   youPin: {
@@ -564,7 +578,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: 'rgba(37, 99, 235, 0.28)',
+    backgroundColor: 'rgba(37, 99, 235, 0.26)',
   },
   youDot: {
     width: 18,
@@ -586,8 +600,6 @@ const styles = StyleSheet.create({
   },
   peerPin: {
     position: 'absolute',
-    marginLeft: -36,
-    marginTop: -14,
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 14,
@@ -595,7 +607,7 @@ const styles = StyleSheet.create({
     borderColor: '#FFF',
     elevation: 4,
     shadowColor: '#000',
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.22,
     shadowRadius: 4,
   },
   peerPinText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
