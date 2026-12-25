@@ -68,10 +68,10 @@ export function getIntegrationStatus(): IntegrationStatus {
   return {
     email: {
       configured: emailConfigured,
-      provider: emailWebhookConfigured
-        ? 'email-webhook'
-        : brevoConfigured
-          ? 'brevo'
+      provider: brevoConfigured
+        ? 'brevo'
+        : emailWebhookConfigured
+          ? 'email-webhook'
           : resendConfigured
             ? 'resend'
             : smtpConfigured
@@ -131,7 +131,47 @@ export async function sendEmail(params: {
     return { delivered: false, mode: 'dev-log' };
   }
 
-  // 1. HTTPS Google Apps Script / Custom Email Webhook (works reliably on Render Free Tier — port 443)
+  // 1. Brevo HTTP REST API (300 free real transactional emails/day to ANY user Inbox over port 443)
+  if (env.BREVO_API_KEY) {
+    const fromMatch = env.EMAIL_FROM.match(/^(.*?)<([^>]+)>$/);
+    const senderName = fromMatch ? fromMatch[1].trim() || 'FlipZo Security' : 'FlipZo Security';
+    const senderEmail = fromMatch ? fromMatch[2].trim() : env.EMAIL_FROM.trim();
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': env.BREVO_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: senderName, email: senderEmail },
+        to: [{ email: params.to }],
+        subject: params.subject,
+        htmlContent: params.html,
+        textContent: params.text,
+        ...(params.attachments?.length
+          ? {
+              attachment: params.attachments.map((att) => ({
+                name: att.filename,
+                content: att.content.toString('base64'),
+              })),
+            }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new AppError(
+        `Brevo email delivery failed (${resp.status}): ${errBody.slice(0, 160)}`,
+        502,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+    return { delivered: true, mode: 'brevo' };
+  }
+
+  // 2. HTTPS Google Apps Script / Custom Email Webhook (fallback for free hosting)
   if (env.EMAIL_WEBHOOK_URL) {
     try {
       const resp = await fetch(env.EMAIL_WEBHOOK_URL, {
@@ -191,46 +231,6 @@ export async function sendEmail(params: {
         'EMAIL_DELIVERY_FAILED'
       );
     }
-  }
-
-  // 2. Brevo HTTP REST API (300 free emails/day over HTTPS port 443; single Gmail sender supported)
-  if (env.BREVO_API_KEY) {
-    const fromMatch = env.EMAIL_FROM.match(/^(.*?)<([^>]+)>$/);
-    const senderName = fromMatch ? fromMatch[1].trim() || 'FlipZo Security' : 'FlipZo Security';
-    const senderEmail = fromMatch ? fromMatch[2].trim() : env.EMAIL_FROM.trim();
-    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        'api-key': env.BREVO_API_KEY,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        sender: { name: senderName, email: senderEmail },
-        to: [{ email: params.to }],
-        subject: params.subject,
-        htmlContent: params.html,
-        textContent: params.text,
-        ...(params.attachments?.length
-          ? {
-              attachment: params.attachments.map((att) => ({
-                name: att.filename,
-                content: att.content.toString('base64'),
-              })),
-            }
-          : {}),
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!resp.ok) {
-      const errBody = await resp.text().catch(() => '');
-      throw new AppError(
-        `Brevo email delivery failed (${resp.status}): ${errBody.slice(0, 160)}`,
-        502,
-        'EMAIL_DELIVERY_FAILED'
-      );
-    }
-    return { delivered: true, mode: 'brevo' };
   }
 
   // 3. Resend HTTPS REST API
