@@ -554,7 +554,7 @@ export function HomeScreen({
               manualLabelEditedRef.current = false;
               void refreshCurrentGps(true, true);
             }}
-            recenterBottomOffset={!isOnline ? 178 : activeRequest ? 196 : 184}
+            recenterBottomOffset={!isOnline ? 178 : activeRequest ? 206 : 218}
             onSelectPeer={(p) =>
               triggerDispatchPopup({
                 kind: 'BROADCAST_REQUEST',
@@ -670,7 +670,7 @@ export function HomeScreen({
               </View>
 
               <View style={styles.quickTapRow}>
-                <Text style={styles.quickTapHint}>⚡ 1-Tap Search:</Text>
+                <Text style={styles.quickTapHint}>⚡ Search:</Text>
                 {[500, 1000, 2000].map((amt) => (
                   <Pressable
                     key={amt}
@@ -684,6 +684,29 @@ export function HomeScreen({
                 <Pressable onPress={() => setDrawerOpen(true)} style={styles.quickMoreChip}>
                   <Text style={styles.quickMoreText}>Studio ↑</Text>
                 </Pressable>
+              </View>
+
+              <View style={styles.quickRadiusRow}>
+                <Text style={styles.quickTapHint}>📡 Range:</Text>
+                {[5, 25, 50, 100].map((r) => (
+                  <Pressable
+                    key={r}
+                    onPress={() => void handleExpandRadiusHome(r)}
+                    style={[
+                      styles.quickRadPill,
+                      radiusKm === r && styles.quickRadPillActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.quickRadText,
+                        radiusKm === r && { color: '#FFF' },
+                      ]}
+                    >
+                      {r}km
+                    </Text>
+                  </Pressable>
+                ))}
               </View>
             </View>
           )}
@@ -1295,6 +1318,25 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   quickMoreText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  quickRadiusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 2,
+  },
+  quickRadPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  quickRadPillActive: {
+    backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
+  },
+  quickRadText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
   blinkitZoneCard: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -164,7 +164,21 @@ export function RapidoSearchingBar({
         {!matchFound && onExpandRadius && (radiusKm || 5) < 10 ? (
           <Pressable onPress={() => onExpandRadius(10)} style={styles.actionPill}>
             <Ionicons name="expand-outline" size={13} color={Colors.primaryDark} />
-            <Text style={styles.actionText}>Expand 10km</Text>
+            <Text style={styles.actionText}>10km</Text>
+          </Pressable>
+        ) : null}
+
+        {!matchFound && onExpandRadius && (radiusKm || 5) < 50 ? (
+          <Pressable onPress={() => onExpandRadius(50)} style={styles.actionPill}>
+            <Ionicons name="expand-outline" size={13} color={Colors.primaryDark} />
+            <Text style={styles.actionText}>50km</Text>
+          </Pressable>
+        ) : null}
+
+        {!matchFound && onExpandRadius && (radiusKm || 5) < 100 ? (
+          <Pressable onPress={() => onExpandRadius(100)} style={styles.actionPill}>
+            <Ionicons name="globe-outline" size={13} color={Colors.primaryDark} />
+            <Text style={styles.actionText}>100km</Text>
           </Pressable>
         ) : null}
 
