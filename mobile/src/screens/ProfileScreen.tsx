@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import * as ImagePicker from 'expo-image-picker';
+import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { triggerManualUpdateCheck } from '../components/AppUpdateModal';
+import { AvatarStudioModal } from '../components/AvatarStudioModal';
 import { CURRENT_APP_VERSION, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -37,6 +38,7 @@ export function ProfileScreen({
   >([]);
   const [refreshing, setRefreshing] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [editName, setEditName] = useState(user?.name || '');
 
@@ -87,40 +89,17 @@ export function ProfileScreen({
     setRefreshing(false);
   };
 
-  const pickProfileAvatar = async () => {
+  const handleSaveStudioAvatar = async (imageDataUrl: string) => {
+    setAvatarBusy(true);
+    setProfileNotice('');
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        Alert.alert('Permission Needed', 'Allow photo access to update your profile avatar.');
-        return;
-      }
-      const picked = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.45,
-        base64: true,
-      });
-      if (picked.canceled || !picked.assets[0]?.uri) return;
-      const asset = picked.assets[0];
-      setAvatarBusy(true);
-      setProfileNotice('');
-      if (asset.base64) {
-        const safeMime =
-          asset.mimeType && /^image\/(jpeg|jpg|png|webp)$/i.test(asset.mimeType)
-            ? asset.mimeType.toLowerCase() === 'image/jpg'
-              ? 'image/jpeg'
-              : asset.mimeType.toLowerCase()
-            : 'image/jpeg';
-        await api.post('/profile/avatar', {
-          imageBase64: asset.base64,
-          mimeType: safeMime,
-        });
+      if (imageDataUrl.startsWith('data:image/')) {
+        await api.post('/profile/avatar', { imageDataUrl });
       } else {
         const form = new FormData();
         form.append('avatar', {
-          uri: asset.uri,
-          type: asset.mimeType || 'image/jpeg',
+          uri: imageDataUrl,
+          type: 'image/jpeg',
           name: 'avatar.jpg',
         } as unknown as Blob);
         await api.post('/profile/avatar', form, {
@@ -129,7 +108,9 @@ export function ProfileScreen({
       }
       setAvatarFailed(false);
       await refreshUser();
-      setProfileNotice('Profile photo updated!');
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      setAvatarStudioOpen(false);
+      setProfileNotice('Profile photo updated! ✨');
     } catch (e) {
       Alert.alert('Upload Failed', getApiErrorMessage(e));
     } finally {
@@ -145,21 +126,33 @@ export function ProfileScreen({
       >
         <Text style={styles.pageHeader}>My Profile</Text>
         <View style={styles.profileCard}>
-          <Pressable onPress={pickProfileAvatar} disabled={avatarBusy} style={styles.avatar}>
-            {avatarBusy ? (
-              <ActivityIndicator color="#FFF" />
-            ) : resolveMediaUrl(user?.profileImage) && !avatarFailed ? (
-              <Image
-                source={{ uri: resolveMediaUrl(user?.profileImage)! }}
-                style={styles.avatarImg}
-                onError={() => setAvatarFailed(true)}
-              />
-            ) : (
-              <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
-            )}
-            <View style={styles.camBadge}>
-              <Ionicons name="camera" size={12} color="#FFF" />
+          <Pressable
+            onPress={() => setAvatarStudioOpen(true)}
+            disabled={avatarBusy}
+            style={styles.avatarRingOuter}
+          >
+            <View style={styles.avatar}>
+              {avatarBusy ? (
+                <ActivityIndicator color="#FFF" />
+              ) : resolveMediaUrl(user?.profileImage) && !avatarFailed ? (
+                <Image
+                  source={{ uri: resolveMediaUrl(user?.profileImage)! }}
+                  style={styles.avatarImg}
+                  onError={() => setAvatarFailed(true)}
+                />
+              ) : (
+                <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
+              )}
+              <View style={styles.camBadge}>
+                <Ionicons name="sparkles" size={11} color="#FFF" />
+              </View>
             </View>
+          </Pressable>
+          <Pressable onPress={() => setAvatarStudioOpen(true)} style={styles.editAvatarPill}>
+            <Ionicons name="camera-outline" size={13} color={Colors.primaryDark} />
+            <Text style={styles.editAvatarPillText}>
+              {user?.profileImage ? 'Customize Avatar Studio' : 'Add Creative Profile Photo'}
+            </Text>
           </Pressable>
           <View style={{ alignItems: 'center' }}>
             <Text style={styles.name}>{user?.verifiedLegalName || user?.name}</Text>
@@ -329,6 +322,13 @@ export function ProfileScreen({
           <Text style={styles.logoutText}>Sign Out</Text>
         </Pressable>
       </ScrollView>
+
+      <AvatarStudioModal
+        visible={avatarStudioOpen}
+        saving={avatarBusy}
+        onClose={() => setAvatarStudioOpen(false)}
+        onSaveAvatar={handleSaveStudioAvatar}
+      />
     </SafeAreaView>
   );
 }
@@ -346,15 +346,32 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EDE9FE',
   },
+  avatarRingOuter: {
+    padding: 4,
+    borderRadius: 46,
+    backgroundColor: '#EDE9FE',
+    borderWidth: 2,
+    borderColor: '#C4B5FD',
+  },
   avatar: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
+    width: 82,
+    height: 82,
+    borderRadius: 41,
     backgroundColor: Colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarImg: { width: 78, height: 78, borderRadius: 39 },
+  avatarImg: { width: 82, height: 82, borderRadius: 41 },
+  editAvatarPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 99,
+  },
+  editAvatarPillText: { fontSize: 11, fontWeight: '800', color: Colors.primaryDark },
   camBadge: {
     position: 'absolute',
     right: -2,
