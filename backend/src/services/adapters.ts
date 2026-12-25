@@ -167,6 +167,11 @@ export async function sendEmail(params: {
         }
       } catch (parseErr) {
         if (parseErr instanceof AppError) throw parseErr;
+        throw new AppError(
+          'Email webhook returned an invalid/HTML response. Verify EMAIL_WEBHOOK_URL deployment & "Anyone" access on Render.',
+          502,
+          'EMAIL_DELIVERY_FAILED'
+        );
       }
       return { delivered: true, mode: 'email-webhook' };
     } catch (err) {

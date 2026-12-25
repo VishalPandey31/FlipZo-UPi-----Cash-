@@ -216,8 +216,8 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
     data: {
       email: user.email,
       message:
-        delivery.mode === 'resend' || delivery.mode === 'smtp'
-          ? `6-digit OTP sent to ${user.email}. Check Inbox/Spam.`
+        delivery.mode !== 'dev-log'
+          ? `6-digit OTP sent to ${user.email}. Check Inbox or Spam.`
           : 'Email OTP provider is in local-dev mode. Use the generated 6-digit OTP below.',
       mode: delivery.mode,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log'

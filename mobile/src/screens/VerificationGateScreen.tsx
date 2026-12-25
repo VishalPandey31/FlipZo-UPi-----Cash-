@@ -158,9 +158,11 @@ export function VerificationGateScreen({
     if (emailCooldown > 0) return;
     setErr('');
     try {
-      const target = emailInput.trim();
+      const target = emailInput.trim().toLowerCase();
       const res = await api.post('/verification/email/send', target ? { email: target } : {});
-      setEmailSentMsg(`OTP sent to ${res.data.data.email || target}`);
+      setEmailSentMsg(
+        res.data?.data?.message || `OTP sent to ${res.data.data.email || target}. Check Inbox or Spam.`
+      );
       setEmailCooldown(60);
       if (res.data.data.devEmailOtp) setFeedback(`Dev Email OTP: ${res.data.data.devEmailOtp}`);
     } catch (e) {
