@@ -388,20 +388,37 @@ ${params.contextSummary}`;
   }
 }
 
-function getTwilioVoiceWebhookUrl(): string {
-  if (env.AI_VOICE_WEBHOOK_URL) return env.AI_VOICE_WEBHOOK_URL.trim();
-  if (env.API_BASE_URL.startsWith('https://')) {
-    return `${env.API_BASE_URL.replace(/\/$/, '')}/api/ai/call/twiml`;
+export function resolvePublicHttpsOrigin(requestOrigin?: string): string {
+  const candidates = [
+    env.API_BASE_URL,
+    process.env.RENDER_EXTERNAL_URL || '',
+    requestOrigin || '',
+  ];
+  for (const raw of candidates) {
+    const clean = raw.trim().replace(/\/$/, '');
+    if (clean.startsWith('https://')) {
+      return clean;
+    }
   }
   return '';
 }
 
-function getTwilioStatusCallbackUrl(voiceWebhookUrl: string): string {
+function getTwilioVoiceWebhookUrl(requestOrigin?: string): string {
+  if (env.AI_VOICE_WEBHOOK_URL) return env.AI_VOICE_WEBHOOK_URL.trim();
+  const httpsOrigin = resolvePublicHttpsOrigin(requestOrigin);
+  if (httpsOrigin) {
+    return `${httpsOrigin}/api/ai/call/twiml`;
+  }
+  return '';
+}
+
+function getTwilioStatusCallbackUrl(voiceWebhookUrl: string, requestOrigin?: string): string {
   if (voiceWebhookUrl.includes('/twiml')) {
     return voiceWebhookUrl.replace('/twiml', '/twilio-status');
   }
-  if (env.API_BASE_URL.startsWith('https://')) {
-    return `${env.API_BASE_URL.replace(/\/$/, '')}/api/ai/call/twilio-status`;
+  const httpsOrigin = resolvePublicHttpsOrigin(requestOrigin);
+  if (httpsOrigin) {
+    return `${httpsOrigin}/api/ai/call/twilio-status`;
   }
   return '';
 }
@@ -522,13 +539,12 @@ export async function requestAiCallback(params: {
   purpose: CallPurpose;
   language: SupportedCallLanguage;
   notes?: string;
+  requestOrigin?: string;
 }) {
   const normalizedPhone = normalizePhoneForCall(params.phone);
   const callerUser = params.user || (await User.findOne({ phone: normalizedPhone })) || undefined;
   const allowLivePstn = env.NODE_ENV !== 'test';
-  const bolnaReady = allowLivePstn && Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID);
-  const vapiReady = allowLivePstn && Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
-  const voiceWebhookUrl = getTwilioVoiceWebhookUrl();
+  const voiceWebhookUrl = getTwilioVoiceWebhookUrl(params.requestOrigin);
   const twilioReady =
     allowLivePstn &&
     Boolean(
@@ -537,13 +553,17 @@ export async function requestAiCallback(params: {
         env.TWILIO_PHONE_NUMBER &&
         voiceWebhookUrl
     );
+  const bolnaReady =
+    allowLivePstn &&
+    Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID && (env.BOLNA_FROM_PHONE_NUMBER || !twilioReady));
+  const vapiReady = allowLivePstn && Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
 
   const provider: 'bolna-pstn' | 'vapi-pstn' | 'twilio-pstn' | 'in-app-ai-call' = bolnaReady
     ? 'bolna-pstn'
-    : vapiReady
-      ? 'vapi-pstn'
-      : twilioReady
-        ? 'twilio-pstn'
+    : twilioReady
+      ? 'twilio-pstn'
+      : vapiReady
+        ? 'vapi-pstn'
         : 'in-app-ai-call';
 
   const callRecord = await AiCallRequest.create({
@@ -739,7 +759,7 @@ ${contextSnapshot}`,
     ).toString('base64');
     const separator = voiceWebhookUrl.includes('?') ? '&' : '?';
     const twimlUrl = `${voiceWebhookUrl}${separator}callId=${callRecord._id.toString()}&purpose=${params.purpose}&lang=${params.language}`;
-    const statusCallbackUrl = getTwilioStatusCallbackUrl(voiceWebhookUrl);
+    const statusCallbackUrl = getTwilioStatusCallbackUrl(voiceWebhookUrl, params.requestOrigin);
 
     const paramsForm = new URLSearchParams({
       To: normalizedPhone,
@@ -1495,16 +1515,18 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
   };
 }
 
-export function getAiIntegrationStatus() {
-  const bolnaReady = Boolean(env.BOLNA_API_KEY && env.BOLNA_AGENT_ID);
-  const vapiReady = Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
-  const voiceWebhookUrl = getTwilioVoiceWebhookUrl();
+export function getAiIntegrationStatus(requestOrigin?: string) {
+  const voiceWebhookUrl = getTwilioVoiceWebhookUrl(requestOrigin);
   const twilioReady = Boolean(
     env.TWILIO_ACCOUNT_SID &&
       env.TWILIO_AUTH_TOKEN &&
       env.TWILIO_PHONE_NUMBER &&
       voiceWebhookUrl
   );
+  const bolnaReady = Boolean(
+    env.BOLNA_API_KEY && env.BOLNA_AGENT_ID && (env.BOLNA_FROM_PHONE_NUMBER || !twilioReady)
+  );
+  const vapiReady = Boolean(env.VAPI_API_KEY && env.VAPI_PHONE_NUMBER_ID);
 
   return {
     llm: {
@@ -1516,13 +1538,13 @@ export function getAiIntegrationStatus() {
       provider: env.GEMINI_API_KEY ? 'gemini-2.5-flash-preview-tts' : 'web-speech-api',
     },
     pstnTelephony: {
-      configured: bolnaReady || vapiReady || twilioReady,
+      configured: bolnaReady || twilioReady || vapiReady,
       provider: bolnaReady
         ? 'bolna-pstn'
-        : vapiReady
-          ? 'vapi-pstn'
-          : twilioReady
-            ? 'twilio-pstn'
+        : twilioReady
+          ? 'twilio-pstn'
+          : vapiReady
+            ? 'vapi-pstn'
             : 'in-app-ai-call',
     },
   };

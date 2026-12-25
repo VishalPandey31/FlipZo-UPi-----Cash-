@@ -10,6 +10,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: API_BASE_URL
+        value: https://flipzo-api.onrender.com
       - key: CLIENT_URL
         value: https://flipzo.surge.sh,https://flipzo-upicash.surge.sh
       - key: COOKIE_SECURE

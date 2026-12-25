@@ -13,6 +13,7 @@ import {
   getAiIntegrationStatus,
   processAiConciergeTurn,
   requestAiCallback,
+  resolvePublicHttpsOrigin,
   synthesizeGeminiSpeechWav,
   updateAiCallStatus,
   VoiceToolInput,
@@ -79,6 +80,14 @@ async function resolveOptionalUser(req: Request): Promise<IUser | undefined> {
   return undefined;
 }
 
+function getRequestOrigin(req: Request): string {
+  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined) || req.protocol || 'http';
+  const proto = protoHeader.split(',')[0].trim();
+  const host = (req.headers['x-forwarded-host'] as string | undefined) || req.get('host') || '';
+  if (!host) return '';
+  return `${proto}://${host.split(',')[0].trim()}`;
+}
+
 export async function handleAiConciergeTurn(req: Request, res: Response): Promise<void> {
   const body = req.body as z.infer<typeof aiTurnSchema>;
   const user = await resolveOptionalUser(req);
@@ -100,7 +109,7 @@ export async function handleAiConciergeTurn(req: Request, res: Response): Promis
     success: true,
     data: {
       ...result,
-      capabilities: getAiIntegrationStatus(),
+      capabilities: getAiIntegrationStatus(getRequestOrigin(req)),
     },
   });
 }
@@ -115,6 +124,7 @@ export async function createCallbackRequest(req: Request, res: Response): Promis
     purpose: body.purpose,
     language: body.language,
     notes: body.notes,
+    requestOrigin: getRequestOrigin(req),
   });
 
   const isRealPhone =
@@ -332,8 +342,8 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
   }
 
   const safeText = escapeXml(replyText);
-  const voiceBaseUrl =
-    env.AI_VOICE_WEBHOOK_URL || `${env.API_BASE_URL.replace(/\/$/, '')}/api/ai/call/twiml`;
+  const publicOrigin = resolvePublicHttpsOrigin(getRequestOrigin(req)) || env.API_BASE_URL.replace(/\/$/, '');
+  const voiceBaseUrl = env.AI_VOICE_WEBHOOK_URL || `${publicOrigin}/api/ai/call/twiml`;
   const sep = voiceBaseUrl.includes('?') ? '&' : '?';
   const actionUrl = escapeXml(
     `${voiceBaseUrl}${sep}callId=${encodeURIComponent(callId)}&purpose=${encodeURIComponent(purpose)}&lang=${language}&langSelected=1`
@@ -548,10 +558,10 @@ export async function handleBolnaWebhook(req: Request, res: Response): Promise<v
   res.json({ ok: true });
 }
 
-export async function getAiCapabilities(_req: Request, res: Response): Promise<void> {
+export async function getAiCapabilities(req: Request, res: Response): Promise<void> {
   res.json({
     success: true,
-    data: { capabilities: getAiIntegrationStatus() },
+    data: { capabilities: getAiIntegrationStatus(getRequestOrigin(req)) },
   });
 }
 
