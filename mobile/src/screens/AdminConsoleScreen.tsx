@@ -61,8 +61,30 @@ interface ComplaintItem {
   pdfUrl?: string;
 }
 
+interface AdminUserItem {
+  id: string;
+  name: string;
+  verifiedLegalName?: string;
+  email?: string;
+  phone: string;
+  role: 'USER' | 'ADMIN' | 'SUPPORT';
+  isAvailable: boolean;
+  accountStatus: 'ACTIVE' | 'SUSPENDED' | 'BANNED';
+  verificationStatus?: {
+    emailVerified?: boolean;
+    phoneVerified?: boolean;
+    identityVerified?: boolean;
+    liveSelfieVerified?: boolean;
+    level?: string;
+  };
+  createdAt?: string;
+}
+
 export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () => void } }) {
-  const [tab, setTab] = useState<'overview' | 'kyc' | 'complaints'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'kyc' | 'complaints'>('overview');
+  const [userFilter, setUserFilter] = useState<'all' | 'active' | 'verified' | 'blocked'>('all');
+  const [userSearch, setUserSearch] = useState('');
+  const [usersList, setUsersList] = useState<AdminUserItem[]>([]);
   const [overview, setOverview] = useState<{
     registeredUsers?: number;
     activeUsers?: number;
@@ -92,16 +114,22 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
   const loadAdmin = useCallback(async () => {
     setErr('');
     try {
-      const [ovRes, kycRes, compRes] = await Promise.allSettled([
+      const [ovRes, kycRes, compRes, usersRes] = await Promise.allSettled([
         api.get('/admin/overview'),
         api.get('/admin/verifications'),
         api.get('/admin/complaints'),
+        api.get('/admin/users?limit=50'),
       ]);
       const errors: string[] = [];
       if (ovRes.status === 'fulfilled') {
         setOverview(ovRes.value.data?.data?.metrics || null);
       } else {
         errors.push(getApiErrorMessage(ovRes.reason));
+      }
+      if (usersRes.status === 'fulfilled') {
+        setUsersList(usersRes.value.data?.data?.users || []);
+      } else {
+        errors.push(getApiErrorMessage(usersRes.reason));
       }
       if (kycRes.status === 'fulfilled') {
         const rawList: KycSubmission[] = kycRes.value.data?.data?.submissions || [];
@@ -262,6 +290,29 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
     }
   };
 
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return usersList.filter((u) => {
+      if (userFilter === 'active' && !(u.accountStatus === 'ACTIVE' && u.isAvailable)) {
+        return false;
+      }
+      if (userFilter === 'verified' && !u.verificationStatus?.identityVerified) {
+        return false;
+      }
+      if (
+        userFilter === 'blocked' &&
+        u.accountStatus !== 'BANNED' &&
+        u.accountStatus !== 'SUSPENDED'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return [u.name, u.verifiedLegalName, u.phone, u.email, u.role]
+        .filter(Boolean)
+        .some((f) => String(f).toLowerCase().includes(q));
+    });
+  }, [userFilter, userSearch, usersList]);
+
   const filteredComplaints = useMemo(() => {
     const q = complaintSearch.trim().toLowerCase();
     if (!q) return complaints;
@@ -334,6 +385,14 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
           <Text style={[styles.tabText, tab === 'overview' && { color: '#FFF' }]}>Overview</Text>
         </Pressable>
         <Pressable
+          onPress={() => setTab('users')}
+          style={[styles.tabPill, tab === 'users' && styles.tabPillActive]}
+        >
+          <Text style={[styles.tabText, tab === 'users' && { color: '#FFF' }]}>
+            Users ({usersList.length})
+          </Text>
+        </Pressable>
+        <Pressable
           onPress={() => setTab('kyc')}
           style={[styles.tabPill, tab === 'kyc' && styles.tabPillActive]}
         >
@@ -363,14 +422,34 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
         ) : tab === 'overview' ? (
           <View style={{ gap: 12 }}>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <View style={[styles.kpiTile, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
-                <Text style={styles.kpiLabel}>Total Users</Text>
+              <Pressable
+                onPress={() => {
+                  setUserFilter('all');
+                  setTab('users');
+                }}
+                style={[styles.kpiTile, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}
+              >
+                <View style={styles.kpiTopRow}>
+                  <Text style={styles.kpiLabel}>Total Users</Text>
+                  <Ionicons name="chevron-forward" size={14} color="#059669" />
+                </View>
                 <Text style={styles.kpiValue}>{overview?.registeredUsers ?? 0}</Text>
-              </View>
-              <View style={[styles.kpiTile, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE' }]}>
-                <Text style={styles.kpiLabel}>Active Today</Text>
+                <Text style={styles.kpiHint}>Tap to view all</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setUserFilter('active');
+                  setTab('users');
+                }}
+                style={[styles.kpiTile, { backgroundColor: '#F5F3FF', borderColor: '#DDD6FE' }]}
+              >
+                <View style={styles.kpiTopRow}>
+                  <Text style={styles.kpiLabel}>Active Today</Text>
+                  <Ionicons name="chevron-forward" size={14} color={Colors.primary} />
+                </View>
                 <Text style={styles.kpiValue}>{overview?.activeUsers ?? 0}</Text>
-              </View>
+                <Text style={styles.kpiHint}>Tap to view online</Text>
+              </Pressable>
             </View>
 
             <View style={styles.card}>
@@ -390,6 +469,116 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
             <Pressable onPress={() => setTab('kyc')} style={styles.reviewKycBtn}>
               <Text style={styles.reviewKycText}>Review KYC →</Text>
             </Pressable>
+          </View>
+        ) : tab === 'users' ? (
+          <View style={{ gap: 12 }}>
+            <View style={styles.searchBarWrap}>
+              <Ionicons name="search" size={16} color="#64748B" />
+              <TextInput
+                value={userSearch}
+                onChangeText={setUserSearch}
+                placeholder="Search users by name, phone, email..."
+                placeholderTextColor="#94A3B8"
+                style={styles.searchInput}
+              />
+              {userSearch ? (
+                <Pressable onPress={() => setUserSearch('')}>
+                  <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View style={styles.filterRow}>
+              {[
+                { key: 'all' as const, label: `All (${usersList.length})` },
+                {
+                  key: 'active' as const,
+                  label: `Active (${usersList.filter((u) => u.accountStatus === 'ACTIVE' && u.isAvailable).length})`,
+                },
+                {
+                  key: 'verified' as const,
+                  label: `KYC OK (${usersList.filter((u) => u.verificationStatus?.identityVerified).length})`,
+                },
+                {
+                  key: 'blocked' as const,
+                  label: `Blocked (${usersList.filter((u) => u.accountStatus !== 'ACTIVE').length})`,
+                },
+              ].map((chip) => (
+                <Pressable
+                  key={chip.key}
+                  onPress={() => setUserFilter(chip.key)}
+                  style={[styles.filterPill, userFilter === chip.key && styles.filterPillActive]}
+                >
+                  <Text
+                    style={[
+                      styles.filterPillText,
+                      userFilter === chip.key && { color: '#FFF' },
+                    ]}
+                  >
+                    {chip.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {filteredUsers.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.meta}>No users match this filter.</Text>
+              </View>
+            ) : (
+              filteredUsers.map((u) => {
+                const isBlocked = u.accountStatus !== 'ACTIVE';
+                const kycDone = Boolean(u.verificationStatus?.identityVerified);
+                const displayName = u.verifiedLegalName || u.name;
+                return (
+                  <View key={u.id} style={styles.card}>
+                    <View style={styles.cardHead}>
+                      <Text style={styles.cardTitle}>{displayName}</Text>
+                      <View style={styles.chipRow}>
+                        {u.role !== 'USER' ? (
+                          <Text style={styles.roleChip}>{u.role}</Text>
+                        ) : null}
+                        <Text style={u.isAvailable && !isBlocked ? styles.onlineChip : styles.offlineChip}>
+                          {isBlocked ? 'BLOCKED' : u.isAvailable ? 'ONLINE' : 'OFFLINE'}
+                        </Text>
+                        <Text style={kycDone ? styles.kycOkChip : styles.kycNoChip}>
+                          {kycDone ? 'KYC OK' : 'NO KYC'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.meta}>
+                      {u.phone || 'No phone'}
+                      {u.email ? ` · ${u.email}` : ''}
+                    </Text>
+                    <Text style={styles.meta}>
+                      Phone OTP: {u.verificationStatus?.phoneVerified ? 'Yes' : 'No'} · Gmail OTP:{' '}
+                      {u.verificationStatus?.emailVerified ? 'Yes' : 'No'}
+                      {u.createdAt ? ` · Joined ${new Date(u.createdAt).toLocaleDateString()}` : ''}
+                    </Text>
+                    {u.role !== 'ADMIN' ? (
+                      <Pressable
+                        onPress={() => void toggleBlockUser(u.id, displayName, u.accountStatus)}
+                        disabled={busyId === u.id}
+                        style={isBlocked ? styles.unblockBtn : styles.blockBtn}
+                      >
+                        <Ionicons
+                          name={isBlocked ? 'lock-open-outline' : 'ban-outline'}
+                          size={15}
+                          color="#FFF"
+                        />
+                        <Text style={styles.btnText}>
+                          {busyId === u.id
+                            ? 'Updating...'
+                            : isBlocked
+                              ? 'Unblock User'
+                              : 'Block User'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
           </View>
         ) : tab === 'kyc' ? (
           submissions.map((s) => {
@@ -731,8 +920,66 @@ const styles = StyleSheet.create({
   modalStateTitle: { fontSize: 15, fontWeight: '900', color: '#FFF' },
   modalStateText: { fontSize: 13, color: '#E2E8F0', textAlign: 'center', lineHeight: 19 },
   kpiTile: { flex: 1, borderRadius: 18, padding: 16, borderWidth: 1, gap: 4 },
+  kpiTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   kpiLabel: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },
   kpiValue: { fontSize: 24, fontWeight: '900', color: Colors.navy },
+  kpiHint: { fontSize: 10, fontWeight: '700', color: Colors.textMuted },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  filterPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  filterPillActive: { backgroundColor: Colors.navy, borderColor: Colors.navy },
+  filterPillText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  roleChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#6D28D9',
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  onlineChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#065F46',
+    backgroundColor: '#D1FAE5',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  offlineChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#475569',
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  kycOkChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#047857',
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  kycNoChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#B45309',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
   kpiRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8 },
   kpiRowBorder: { borderTopWidth: 1, borderTopColor: '#F1F5F9' },
   kpiRowVal: { fontSize: 15, fontWeight: '900', color: Colors.navy },
