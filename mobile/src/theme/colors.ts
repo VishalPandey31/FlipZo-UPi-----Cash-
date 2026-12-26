@@ -38,3 +38,16 @@ export function formatDistanceCompact(km: number): string {
   if (meters < 1000) return `${Math.max(10, meters)} m`;
   return `${km.toFixed(1)} km`;
 }
+
+export function formatUserRating(rep?: {
+  score?: number;
+  totalRatings?: number;
+  completedExchanges?: number;
+}): string {
+  const ratingsCount = rep?.totalRatings ?? 0;
+  const swapsCount = rep?.completedExchanges ?? 0;
+  if (ratingsCount === 0 && swapsCount === 0) {
+    return '0.0';
+  }
+  return typeof rep?.score === 'number' && rep.score > 0 ? rep.score.toFixed(1) : '0.0';
+}

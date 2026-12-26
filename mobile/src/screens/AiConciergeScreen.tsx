@@ -23,7 +23,7 @@ import { SERVER_ORIGIN } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
+import { Colors, formatDistanceCompact, formatINR, formatUserRating } from '../theme/colors';
 import { CandidateMatch } from '../types';
 import { downloadAndOpenComplaintPdf } from '../utils/complaintPdf';
 
@@ -704,7 +704,7 @@ export function AiConciergeScreen({
                                   {c.user.verifiedLegalName || c.user.name} · {formatINR(c.agreedAmount)}
                                 </Text>
                                 <Text style={styles.candMeta}>
-                                  {formatDistanceCompact(c.distanceKm)} away · ★ {c.user.reputation?.score?.toFixed(1) || '5.0'} · {c.areaLabel}
+                                  {formatDistanceCompact(c.distanceKm)} away · ★ {formatUserRating(c.user.reputation)} · {c.areaLabel}
                                 </Text>
                               </View>
                               <Pressable

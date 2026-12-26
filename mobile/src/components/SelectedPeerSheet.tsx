@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { resolveMediaUrl } from '../config/env';
-import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
+import { Colors, formatDistanceCompact, formatINR, formatUserRating, haversineKm } from '../theme/colors';
 import { NearbyOnlinePeer, RapidoBroadcastItem } from '../types';
 
 export function SelectedPeerSheet({
@@ -71,7 +71,7 @@ export function SelectedPeerSheet({
             <View style={styles.ratingPill}>
               <Ionicons name="star" size={11} color="#D97706" />
               <Text style={styles.ratingText}>
-                {peerUser.reputation?.score?.toFixed(1) || '5.0'} ({peerUser.reputation?.completedExchanges || 0})
+                {formatUserRating(peerUser.reputation)} ({peerUser.reputation?.completedExchanges || 0})
               </Text>
             </View>
           </View>

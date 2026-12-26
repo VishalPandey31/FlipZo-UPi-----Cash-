@@ -19,7 +19,7 @@ import { AvatarStudioModal } from '../components/AvatarStudioModal';
 import { CURRENT_APP_VERSION, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatINR } from '../theme/colors';
+import { Colors, formatINR, formatUserRating } from '../theme/colors';
 
 export function ProfileScreen({
   navigation,
@@ -207,7 +207,7 @@ export function ProfileScreen({
                 </Text>
               </View>
               <Text style={styles.repText}>
-                ★ {user?.reputation?.score?.toFixed(1) || '5.0'} · {user?.reputation?.completedExchanges || 0} completed
+                ★ {formatUserRating(user?.reputation)} · {user?.reputation?.completedExchanges || 0} completed
               </Text>
             </View>
           </View>

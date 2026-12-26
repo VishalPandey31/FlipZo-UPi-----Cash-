@@ -22,7 +22,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
+import { Colors, formatDistanceCompact, formatINR, formatUserRating } from '../theme/colors';
 import { CandidateMatch, ExchangeDirection, NearbyOnlinePeer } from '../types';
 
 const PRESET_AMOUNTS = [500, 1000, 2000, 5000, 10000];
@@ -693,7 +693,7 @@ export function CreateRequestScreen({
                       </View>
                     </View>
                     <Text style={styles.sub}>
-                      {formatINR(c.agreedAmount)} · {formatDistanceCompact(c.distanceKm)} · ★ {c.user.reputation?.score?.toFixed(1) || '5.0'} · {c.areaLabel}
+                      {formatINR(c.agreedAmount)} · {formatDistanceCompact(c.distanceKm)} · ★ {formatUserRating(c.user.reputation)} · {c.areaLabel}
                     </Text>
                     <Pressable
                       disabled={invited || busy}

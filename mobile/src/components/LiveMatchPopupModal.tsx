@@ -19,7 +19,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
 import { api, getApiErrorMessage } from '../services/api';
-import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
+import { Colors, formatDistanceCompact, formatINR, formatUserRating } from '../theme/colors';
 import { BroadcastOfferItem, CandidateMatch, ExchangeDirection, PublicUser } from '../types';
 
 export type DispatchPopupPayload =
@@ -871,7 +871,7 @@ export function LiveMatchPopupModal() {
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
                           <Text style={styles.offerMeta}>
-                            ★ {offer.peer.reputation?.score?.toFixed(1) || '5.0'} · {offer.peer.reputation?.completedExchanges || 0} swaps
+                            ★ {formatUserRating(offer.peer.reputation)} · {offer.peer.reputation?.completedExchanges || 0} swaps
                           </Text>
                           <View style={styles.scoreBadge}>
                             <Text style={styles.scoreBadgeText}>{Math.round(offer.matchScore)}% Match</Text>
@@ -1040,7 +1040,7 @@ export function LiveMatchPopupModal() {
               <View style={styles.statsRow}>
                 <View style={styles.starChip}>
                   <Ionicons name="star" size={12} color="#D97706" />
-                  <Text style={styles.starText}>{peer?.reputation?.score?.toFixed(1) || '5.0'}</Text>
+                  <Text style={styles.starText}>{formatUserRating(peer?.reputation)}</Text>
                 </View>
                 <Text style={styles.statText}>{completedSwaps} swaps completed</Text>
                 {matchScoreText ? (
@@ -1079,7 +1079,7 @@ export function LiveMatchPopupModal() {
             <View style={styles.waitingStrip}>
               <ActivityIndicator size="small" color={Colors.primary} />
               <Text style={styles.waitingStripText}>
-                Waiting for {peerName.split(' ')[0]} to choose 1 peer. Jaise hi select honge, Match Room automatic open ho jayega!
+                Waiting for {peerName.split(' ')[0]} to choose 1 peer. Match Room will open automatically once you're selected!
               </Text>
             </View>
           ) : null}

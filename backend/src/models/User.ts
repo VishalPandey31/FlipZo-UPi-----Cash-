@@ -128,7 +128,7 @@ const userSchema = new Schema<IUser>(
     currentAreaLabel: { type: String, default: '', maxlength: 120 },
     lastLocationAt: { type: Date },
     reputation: {
-      score: { type: Number, default: 5.0, min: 0, max: 5 },
+      score: { type: Number, default: 0, min: 0, max: 5 },
       totalRatings: { type: Number, default: 0, min: 0 },
       completedExchanges: { type: Number, default: 0, min: 0 },
       cancelledExchanges: { type: Number, default: 0, min: 0 },
