@@ -415,6 +415,13 @@ export async function resolveDispute(req: Request, res: Response): Promise<void>
     throw new AppError('Exchange record not found.', 404, 'NOT_FOUND');
   }
 
+  if (disputeStatus === 'RESOLVED') {
+    await Match.updateOne(
+      { _id: record.matchId, status: 'DISPUTED' },
+      { $set: { status: 'CANCELLED' } }
+    );
+  }
+
   await recordAuditLog({
     actorId: req.user!._id,
     action: 'ADMIN_DISPUTE_UPDATED',

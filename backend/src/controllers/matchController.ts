@@ -231,7 +231,13 @@ export async function getMyActiveMatches(req: Request, res: Response): Promise<v
   const records = await ExchangeRecord.find({ matchId: { $in: matchIds } });
   const recordMap = new Map(records.map((r) => [r.matchId.toString(), r]));
 
-  const data = matches.map((m) => {
+  const activeMatches = matches.filter((m) => {
+    if (m.status !== 'DISPUTED') return true;
+    const rec = recordMap.get(m._id.toString());
+    return rec?.disputeStatus !== 'RESOLVED';
+  });
+
+  const data = activeMatches.map((m) => {
     const reqUser = m.requesterId as unknown as IUser;
     const recUser = m.receiverId as unknown as IUser;
     const counterparty =

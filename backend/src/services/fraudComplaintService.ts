@@ -1080,6 +1080,12 @@ export async function adjudicateFraudComplaintByAdmin(params: {
       }
     );
   }
+  if (complaint.matchId) {
+    await Match.updateOne(
+      { _id: complaint.matchId, status: 'DISPUTED' },
+      { $set: { status: 'CANCELLED' } }
+    );
+  }
 
   complaint.status = 'RESOLVED';
   complaint.resolutionDecision = params.decision;
