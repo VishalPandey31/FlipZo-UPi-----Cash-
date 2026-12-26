@@ -238,6 +238,159 @@ export function buildCyberComplaintPdfBuffer(complaint: IFraudComplaint): Buffer
   return Buffer.from(chunks.join(''), 'utf8');
 }
 
+function escapeHtmlText(value?: string | number | null): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildComplaintSignedPdfUrl(complaintId: string): string {
+  const publicBase = (env.API_BASE_URL.startsWith('https://')
+    ? env.API_BASE_URL
+    : process.env.RENDER_EXTERNAL_URL || 'https://flipzo-api.onrender.com'
+  ).replace(/\/$/, '');
+  return `${publicBase}/api/ai/complaints/${complaintId}/pdf?dl=${signComplaintPdfToken(complaintId)}`;
+}
+
+function buildPolishedFraudAlertEmail(params: {
+  complaint: IFraudComplaint;
+  sourceLabel: string;
+  statement: string;
+  signedPdfUrl: string;
+  accusedActionLabel: string;
+}): { text: string; html: string } {
+  const c = params.complaint;
+  const e = c.evidenceSnapshot;
+  const createdAt = new Date(c.createdAt || Date.now());
+  const filedIst = createdAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
+  const agreedText = c.disputedAmount !== undefined ? `INR ${c.disputedAmount.toLocaleString('en-IN')}` : 'N/A';
+  const receivedText = c.receivedAmount !== undefined ? `INR ${c.receivedAmount.toLocaleString('en-IN')}` : 'N/A';
+  const shortfallVal =
+    c.shortfallAmount ??
+    (c.disputedAmount !== undefined && c.receivedAmount !== undefined
+      ? Math.max(0, c.disputedAmount - c.receivedAmount)
+      : undefined);
+  const shortfallText = shortfallVal !== undefined ? `INR ${shortfallVal.toLocaleString('en-IN')}` : agreedText;
+  const reasonLabel = c.reasonCode || 'PAYMENT_DISPUTE';
+  const coordsText =
+    e.meetupCoordinates && e.meetupCoordinates.length === 2
+      ? `${e.meetupCoordinates[1].toFixed(5)}, ${e.meetupCoordinates[0].toFixed(5)}`
+      : 'Logged on FlipZo Server';
+
+  const text = [
+    `FLIPZO SECURITY & 1930 CYBER-CELL ESCALATION (${c.complaintCode})`,
+    `Alert Type: ${params.sourceLabel}`,
+    `Filed At (IST): ${filedIst}`,
+    `Fraud Category: ${reasonLabel}`,
+    `Agreed Amount: ${agreedText} | Received: ${receivedText} | Disputed Shortfall: ${shortfallText}`,
+    `Exchange Code: ${e.exchangeCode || 'N/A'} | Meetup Area: ${e.meetupArea || 'N/A'}`,
+    `GPS Coordinates: ${coordsText}`,
+    ``,
+    `1. COMPLAINANT (VICTIM):`,
+    `   Name: ${e.reporterName || 'FlipZo User'}`,
+    `   Phone: ${e.reporterPhone || 'N/A'} | Email: ${e.reporterEmail || 'N/A'}`,
+    ``,
+    `2. ACCUSED COUNTERPARTY (${params.accusedActionLabel}):`,
+    `   Name: ${e.accusedName || c.accusedNameHint || 'Pending Lookup'}`,
+    `   Phone: ${e.accusedPhone || 'N/A'} | Email: ${e.accusedEmail || 'N/A'}`,
+    `   KYC Level: ${e.accusedVerificationLevel || 'UNVERIFIED'} | Devices Logged: ${e.accusedDeviceCount ?? 0}`,
+    ...(c.utrCounterProof ? [`   Counterparty UTR Submitted: ${c.utrCounterProof}`] : []),
+    ``,
+    `3. VICTIM STATEMENT:`,
+    `   ${params.statement}`,
+    ``,
+    `4. DOWNLOAD OFFICIAL 1930 CYBER-CELL DOSSIER PDF:`,
+    `   ${params.signedPdfUrl}`,
+  ].join('\n');
+
+  const html = `
+  <div style="margin:0;padding:24px;background:#F1F5F9;font-family:'Segoe UI',Arial,sans-serif;color:#0F172A;">
+    <div style="max-width:640px;margin:0 auto;background:#FFFFFF;border-radius:16px;overflow:hidden;border:1px solid #E2E8F0;box-shadow:0 4px 18px rgba(15,23,42,0.08);">
+      <div style="background:linear-gradient(135deg,#4C1D95,#BE123C);padding:22px 24px;color:#FFFFFF;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;opacity:0.9;">FlipZo Security &amp; 1930 Cyber-Cell Escalation</div>
+        <h1 style="margin:6px 0 4px;font-size:21px;line-height:1.3;color:#FFFFFF;">${escapeHtmlText(params.sourceLabel)}</h1>
+        <div style="font-size:13px;opacity:0.95;">Case ID: <strong>${escapeHtmlText(c.complaintCode)}</strong> &nbsp;|&nbsp; ${escapeHtmlText(filedIst)} (IST)</div>
+      </div>
+
+      <div style="padding:22px 24px;">
+        <div style="display:inline-block;background:#FEE2E2;color:#991B1B;font-size:12px;font-weight:700;padding:6px 12px;border-radius:999px;margin-bottom:16px;">
+          Category: ${escapeHtmlText(reasonLabel)} &nbsp;•&nbsp; ${escapeHtmlText(params.accusedActionLabel)}
+        </div>
+
+        <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:18px;">
+          <tr>
+            <td style="padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;font-weight:700;width:38%;">Agreed Amount</td>
+            <td style="padding:9px 12px;border:1px solid #E2E8F0;font-weight:700;color:#0F172A;">${escapeHtmlText(agreedText)}</td>
+          </tr>
+          <tr>
+            <td style="padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;font-weight:700;">Received / Disputed Shortfall</td>
+            <td style="padding:9px 12px;border:1px solid #E2E8F0;"><strong style="color:#BE123C;">Shortfall: ${escapeHtmlText(shortfallText)}</strong> (Received: ${escapeHtmlText(receivedText)})</td>
+          </tr>
+          <tr>
+            <td style="padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;font-weight:700;">Exchange Code &amp; Area</td>
+            <td style="padding:9px 12px;border:1px solid #E2E8F0;">${escapeHtmlText(e.exchangeCode || 'N/A')} &nbsp;•&nbsp; ${escapeHtmlText(e.meetupArea || 'N/A')}</td>
+          </tr>
+          <tr>
+            <td style="padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;font-weight:700;">Logged GPS Coordinates</td>
+            <td style="padding:9px 12px;border:1px solid #E2E8F0;">${escapeHtmlText(coordsText)}</td>
+          </tr>
+          ${
+            c.utrCounterProof
+              ? `<tr>
+                  <td style="padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;font-weight:700;">Counterparty UTR ID</td>
+                  <td style="padding:9px 12px;border:1px solid #E2E8F0;font-family:monospace;">${escapeHtmlText(c.utrCounterProof)}</td>
+                </tr>`
+              : ''
+          }
+        </table>
+
+        <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:12px;padding:14px 16px;margin-bottom:14px;">
+          <div style="font-size:11px;font-weight:800;color:#166534;letter-spacing:0.6px;margin-bottom:6px;">COMPLAINANT (VICTIM) DETAILS</div>
+          <div style="font-size:13px;line-height:1.6;">
+            <strong>Name:</strong> ${escapeHtmlText(e.reporterName || 'FlipZo User')}<br/>
+            <strong>Phone:</strong> ${escapeHtmlText(e.reporterPhone || 'N/A')} &nbsp;|&nbsp; <strong>Email:</strong> ${escapeHtmlText(e.reporterEmail || 'N/A')}
+          </div>
+        </div>
+
+        <div style="background:#FFF1F2;border:1px solid #FECDD3;border-radius:12px;padding:14px 16px;margin-bottom:14px;">
+          <div style="font-size:11px;font-weight:800;color:#9F1239;letter-spacing:0.6px;margin-bottom:6px;">ACCUSED COUNTERPARTY AUDIT TRAIL</div>
+          <div style="font-size:13px;line-height:1.6;">
+            <strong>Name:</strong> ${escapeHtmlText(e.accusedName || c.accusedNameHint || 'Pending Lookup')}<br/>
+            <strong>Phone:</strong> ${escapeHtmlText(e.accusedPhone || 'N/A')} &nbsp;|&nbsp; <strong>Email:</strong> ${escapeHtmlText(e.accusedEmail || 'N/A')}<br/>
+            <strong>KYC Tier:</strong> ${escapeHtmlText(e.accusedVerificationLevel || 'UNVERIFIED')} &nbsp;|&nbsp; <strong>Devices Logged:</strong> ${e.accusedDeviceCount ?? 0} &nbsp;|&nbsp; <strong>Live Face Check:</strong> ${e.faceCheckCaptured ? 'Captured' : 'Not Captured'}
+          </div>
+        </div>
+
+        <div style="background:#F8FAFC;border-left:4px solid #6D28D9;border-radius:8px;padding:12px 16px;margin-bottom:18px;">
+          <div style="font-size:11px;font-weight:800;color:#4C1D95;letter-spacing:0.5px;margin-bottom:4px;">USER COMPLAINT / STATEMENT</div>
+          <div style="font-size:14px;color:#1E293B;line-height:1.55;">${escapeHtmlText(params.statement)}</div>
+        </div>
+
+        <div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:12px;padding:14px 16px;margin-bottom:20px;">
+          <div style="font-size:12px;font-weight:800;color:#1E40AF;margin-bottom:6px;">Recommended Action (BNS Sec 316 / 318 &amp; IT Act 66D)</div>
+          <ol style="margin:0;padding-left:18px;font-size:12.5px;color:#1E3A8A;line-height:1.65;">
+            <li>Review the attached PDF Dossier &amp; verify victim statement against chat/UPI UTR logs inside FlipZo Admin Dashboard.</li>
+            <li>For live financial recovery, advise complainant to call <strong>1930</strong> or file on <strong>https://cybercrime.gov.in</strong> with the Cyber-Cell PDF attached.</li>
+            <li>Keep accused account frozen until Admin adjudication confirms scam ban or false claim.</li>
+          </ol>
+        </div>
+
+        <div style="text-align:center;margin:20px 0 8px;">
+          <a href="${escapeHtmlText(params.signedPdfUrl)}" style="display:inline-block;background:#6D28D9;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:10px;">Download Official Cyber-Cell Dossier PDF</a>
+        </div>
+      </div>
+
+      <div style="background:#F8FAFC;border-top:1px solid #E2E8F0;padding:12px 24px;font-size:11px;color:#64748B;text-align:center;">
+        Automated Security Dispatch from FlipZo Risk &amp; Trust Desk &nbsp;•&nbsp; Case ${escapeHtmlText(c.complaintCode)}
+      </div>
+    </div>
+  </div>`;
+
+  return { text, html };
+}
+
 export async function escalateFraudComplaintFromAi(params: {
   user?: IUser;
   message: string;
@@ -372,34 +525,25 @@ export async function escalateFraudComplaintFromAi(params: {
   });
 
   const pdfBuffer = buildCyberComplaintPdfBuffer(complaint);
-  const publicBase = (env.API_BASE_URL.startsWith('https://')
-    ? env.API_BASE_URL
-    : process.env.RENDER_EXTERNAL_URL || 'https://flipzo-api.onrender.com'
-  ).replace(/\/$/, '');
-  const signedPdfUrl = `${publicBase}/api/ai/complaints/${complaint._id.toString()}/pdf?dl=${signComplaintPdfToken(complaint._id.toString())}`;
-  const filedIst = new Date(complaint.createdAt || Date.now()).toLocaleString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    hour12: true,
-  });
+  const signedPdfUrl = buildComplaintSignedPdfUrl(complaint._id.toString());
 
   let ownerEmailDelivered = false;
   let ownerSmsDelivered = false;
 
   if (ownerAlertEmail) {
     try {
+      const formattedMail = buildPolishedFraudAlertEmail({
+        complaint,
+        sourceLabel: 'AI Fraud Desk Escalation',
+        statement: params.message,
+        signedPdfUrl,
+        accusedActionLabel: 'Account Flagged for Review',
+      });
       const emailRes = await sendEmail({
         to: ownerAlertEmail,
         subject: `[URGENT FLIPZO FRAUD] ${complaintCode} (${classification.reasonCode}) — INR ${disputedAmount ?? 'N/A'}`,
-        text: `Urgent FlipZo Fraud Alert\nCase ID: ${complaintCode}\nDate (IST): ${filedIst}\nCategory: ${classification.reasonCode}\nVictim: ${complaint.evidenceSnapshot.reporterName} (${complaint.evidenceSnapshot.reporterPhone || 'N/A'}, ${complaint.evidenceSnapshot.reporterEmail || 'N/A'})\nAccused: ${accusedUser?.name || 'Pending lookup'} (${accusedUser?.phone || 'N/A'}, ${accusedUser?.email || 'N/A'})\nExchange Code: ${matchedExchange?.exchangeCode || 'N/A'}\nDisputed Amount: INR ${disputedAmount ?? 'N/A'}\nUser Query/Statement: ${params.message}\nDownload Official Dossier PDF: ${signedPdfUrl}`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:20px;border:1px solid #FECACA;border-radius:14px;">
-          <h2 style="color:#DC2626;margin:0 0 8px;">Urgent FlipZo Fraud Alert (${complaintCode})</h2>
-          <p style="color:#475569;font-size:13px;"><strong>Filed At (IST):</strong> ${filedIst} | <strong>Category:</strong> ${classification.reasonCode}</p>
-          <p><strong>Victim Details:</strong> ${complaint.evidenceSnapshot.reporterName} · ${complaint.evidenceSnapshot.reporterPhone || 'N/A'} · ${complaint.evidenceSnapshot.reporterEmail || 'N/A'}</p>
-          <p><strong>Accused Counterparty:</strong> ${accusedUser?.name || 'Pending lookup'} · ${accusedUser?.phone || 'N/A'} · ${accusedUser?.email || 'N/A'}</p>
-          <p><strong>Transaction Details:</strong> INR ${disputedAmount ?? 'N/A'} · Exchange Code: ${matchedExchange?.exchangeCode || 'N/A'} · Area: ${complaint.evidenceSnapshot.meetupArea || 'N/A'}</p>
-          <p><strong>User Complaint / Query:</strong><br/>${params.message}</p>
-          <p style="margin-top:16px;"><a href="${signedPdfUrl}" style="background:#6D28D9;color:#FFF;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold;">Download Full Case Dossier PDF</a></p>
-        </div>`,
+        text: formattedMail.text,
+        html: formattedMail.html,
         attachments: [
           {
             filename: `${complaintCode}-cybercell-evidence.pdf`,
@@ -498,7 +642,9 @@ export async function createFraudComplaintFromRoomFreeze(params: {
   const complaintCode = `FZ-CYBER-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const adminUsers = await User.find({ role: 'ADMIN' }).select('email phone _id').limit(5);
   const ownerAlertEmail =
-    env.OWNER_ALERT_EMAIL?.trim() || adminUsers.find((a) => a.email)?.email || '';
+    env.OWNER_ALERT_EMAIL?.trim() ||
+    adminUsers.find((a) => a.email)?.email ||
+    'vishalpandey000090@gmail.com';
   const ownerAlertPhone =
     env.OWNER_ALERT_PHONE?.trim() || adminUsers.find((a) => a.phone)?.phone || '';
 
@@ -537,27 +683,24 @@ export async function createFraudComplaintFromRoomFreeze(params: {
   });
 
   const pdfBuffer = buildCyberComplaintPdfBuffer(complaint);
+  const signedPdfUrl = buildComplaintSignedPdfUrl(complaint._id.toString());
   let ownerEmailDelivered = false;
   let ownerSmsDelivered = false;
 
   if (ownerAlertEmail) {
     try {
+      const formattedMail = buildPolishedFraudAlertEmail({
+        complaint,
+        sourceLabel: `In-Room Fraud Freeze (${params.reasonCode})`,
+        statement: params.description,
+        signedPdfUrl,
+        accusedActionLabel: 'Exchange Frozen & Peer Blocked',
+      });
       const emailRes = await sendEmail({
         to: ownerAlertEmail,
         subject: `[FLIPZO MATCH FREEZE - ${params.reasonCode}] ${complaintCode} (INR ${params.agreedAmount})`,
-        text: `In-Room Fraud Freeze by ${params.reporter.name} (${params.reporter.phone}). Reason: ${params.reasonCode}. Accused: ${
-          params.accusedUser?.name || 'Peer'
-        } (${params.accusedUser?.phone || 'N/A'}). Agreed: INR ${params.agreedAmount}, Received: INR ${
-          params.receivedAmount ?? 'N/A'
-        }. Statement: ${params.description}`,
-        html: `<p><strong>FlipZo In-Room Fraud Freeze (${complaintCode})</strong></p>
-          <p><strong>Reason:</strong> ${params.reasonCode}</p>
-          <p><strong>Victim:</strong> ${params.reporter.name} (${params.reporter.phone})</p>
-          <p><strong>Accused:</strong> ${params.accusedUser?.name || 'Peer'} (${params.accusedUser?.phone || 'N/A'})</p>
-          <p><strong>Agreed:</strong> INR ${params.agreedAmount} | <strong>Received:</strong> INR ${
-            params.receivedAmount ?? 'N/A'
-          }</p>
-          <p><strong>Statement:</strong> ${params.description}</p>`,
+        text: formattedMail.text,
+        html: formattedMail.html,
         attachments: [
           {
             filename: `${complaintCode}-cybercell-evidence.pdf`,
