@@ -8,7 +8,7 @@ import { AiCallRequest } from '../models/AiCallRequest.js';
 import { FraudComplaint } from '../models/FraudComplaint.js';
 import { IUser, User } from '../models/User.js';
 import {
-  buildCyberComplaintPdfBuffer,
+  buildEnrichedCyberComplaintPdfBuffer,
   escalateFraudComplaintFromAi,
   signComplaintPdfToken,
   verifyComplaintPdfToken,
@@ -726,7 +726,7 @@ export async function downloadFraudComplaintPdf(req: Request, res: Response): Pr
     }
   }
 
-  const pdfBuffer = buildCyberComplaintPdfBuffer(complaint);
+  const pdfBuffer = await buildEnrichedCyberComplaintPdfBuffer(complaint);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader(
     'Content-Disposition',
