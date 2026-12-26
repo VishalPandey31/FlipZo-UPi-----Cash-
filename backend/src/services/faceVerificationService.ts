@@ -205,7 +205,7 @@ async function analyzeFaceWithGemini(params: {
   captured: ParsedImageData;
   profilePhoto: { mimeType: string; base64Data: string } | null;
   blacklistImages: Array<{ mimeType: string; base64Data: string }>;
-  captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
+  captureContext?: 'FACE_IDENTITY' | 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
   agreedAmount?: number;
   testSimulation?: PeerFaceTestSimulation;
 }): Promise<GeminiFaceResult | null> {
@@ -226,7 +226,7 @@ async function analyzeFaceWithGemini(params: {
         ? `physical INR ${params.agreedAmount ?? ''} cash notes held by the peer`
         : params.captureContext === 'FACE_AND_UPI_TRANSFER'
           ? `peer's phone screen showing INR ${params.agreedAmount ?? ''} UPI money transfer`
-          : 'in-person Cash/UPI meetup context';
+          : 'clear front-facing face at meetup start';
 
     const promptLines = [
       'You are FlipZo anti-fraud face & meetup identity AI.',
@@ -341,7 +341,7 @@ export async function verifyAndSavePeerFaceCheck(params: {
   capturedByUserId: Types.ObjectId;
   subjectUser: IUser;
   imageDataUrl: string;
-  captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
+  captureContext?: 'FACE_IDENTITY' | 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
   ipAddress?: string;
   testSimulation?: PeerFaceTestSimulation;
 }) {

@@ -91,8 +91,9 @@ export function MatchRoomScreen({
   const [fraudEvidenceDataUrl, setFraudEvidenceDataUrl] = useState('');
   const [fraudCameraOpen, setFraudCameraOpen] = useState(false);
   const [fraudBusy, setFraudBusy] = useState(false);
-  const [faceCameraOpen, setFaceCameraOpen] = useState(false);
+  const [verifyCamMode, setVerifyCamMode] = useState<'face' | 'handover' | null>(null);
   const [faceChecking, setFaceChecking] = useState(false);
+  const [handoverUploading, setHandoverUploading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
@@ -339,15 +340,21 @@ export function MatchRoomScreen({
       return;
     }
     if (!bothFacesVerified) {
-      const photoMsg = `First take 1 live photo of ${firstPeerName}'s face + ${
-        isCashGiver ? 'UPI transfer' : 'cash notes'
-      }, and let ${firstPeerName} take 1 photo of you so both accounts verify!`;
+      const photoMsg = `First complete Step 2A: both of you must capture and match each other's face with your Profile Photo.`;
       setErr(photoMsg);
-      Alert.alert('Live Photo Needed 📸', photoMsg);
+      Alert.alert('Verify Face First 📸', photoMsg);
+      return;
+    }
+    if (!bothHandoverDone) {
+      const handMsg = `Now complete Step 2B: take 1 photo of ${firstPeerName} + ${
+        isCashGiver ? 'UPI transfer' : 'cash notes'
+      }, and let ${firstPeerName} upload yours before completing.`;
+      setErr(handMsg);
+      Alert.alert('Handover Photo Needed 📸', handMsg);
       return;
     }
     if (!match.meetupOtpVerified) {
-      const msgText = 'Verify the 4-digit Meetup Code in Step 2 first, then tap Complete Exchange.';
+      const msgText = 'Verify the 4-digit Meetup Code in Step 2C first, then tap Complete Exchange.';
       setErr(msgText);
       Alert.alert('Enter Meetup Code First', msgText);
       return;
@@ -434,38 +441,73 @@ export function MatchRoomScreen({
     }
   };
 
-  const handleCapturePeerFaceAndHandover = async (photo: CapturedPhoto) => {
-    setFaceCameraOpen(false);
-    if (!match) return;
-    setFaceChecking(true);
+  const handleVerifyCameraCapture = async (photo: CapturedPhoto) => {
+    const mode = verifyCamMode;
+    setVerifyCamMode(null);
+    if (!match || !mode) return;
+    const imageDataUrl = photo.base64
+      ? `data:image/jpeg;base64,${photo.base64}`
+      : photo.uri;
+
+    if (mode === 'face') {
+      setFaceChecking(true);
+      setErr('');
+      setNotice('');
+      try {
+        const gps = await getFreshGps();
+        const res = await api.post(`/exchanges/${matchId}/face-check`, {
+          imageDataUrl,
+          captureContext: 'FACE_IDENTITY',
+          ...gps,
+        });
+        const msg =
+          res.data?.data?.message ||
+          `Face Matched! ${firstPeerName} matches their locked Profile Photo ✅`;
+        setNotice(msg);
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Alert.alert('Face Matched ✅', msg);
+        await loadRoom();
+      } catch (e) {
+        const errMsg = getApiErrorMessage(e);
+        setErr(errMsg);
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+        Alert.alert('Face Check Alert 🚨', errMsg);
+        await loadRoom();
+      } finally {
+        setFaceChecking(false);
+      }
+      return;
+    }
+
+    // Stage 2B: Mutual Face Matched -> Upload Cash/UPI Transfer + Face Handover Proof
+    setHandoverUploading(true);
     setErr('');
     setNotice('');
     try {
-      const imageDataUrl = photo.base64
-        ? `data:image/jpeg;base64,${photo.base64}`
-        : photo.uri;
       const gps = await getFreshGps();
-      const captureContext = isCashGiver ? 'FACE_AND_UPI_TRANSFER' : 'FACE_AND_CASH';
-      const res = await api.post(`/exchanges/${matchId}/face-check`, {
+      const proofType = isCashGiver ? 'UPI_SCREEN_PHOTO' : 'CASH_RECEIVED_LIVE_PHOTO';
+      await api.post(`/exchanges/${matchId}/proofs`, {
+        proofType,
+        captureMode: 'LIVE_CAMERA',
         imageDataUrl,
-        captureContext,
+        ...(upiRefInput.trim() ? { claimedUtr: upiRefInput.trim() } : {}),
         ...gps,
       });
-      const msg =
-        res.data?.data?.message ||
-        `Face Matched! ${firstPeerName} is verified as the real user ✅`;
-      setNotice(msg);
+      const okMsg = isCashGiver
+        ? `${firstPeerName} + UPI Transfer photo verified ✅`
+        : `${firstPeerName} + ${formatINR(match.agreedAmount)} Cash photo verified ✅`;
+      setNotice(okMsg);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('Face Matched ✅', msg);
+      Alert.alert('Handover Photo Saved ✅', okMsg);
       await loadRoom();
     } catch (e) {
       const errMsg = getApiErrorMessage(e);
       setErr(errMsg);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
-      Alert.alert('Face Verification Alert 🚨', errMsg);
+      Alert.alert('Handover Photo Alert', errMsg);
       await loadRoom();
     } finally {
-      setFaceChecking(false);
+      setHandoverUploading(false);
     }
   };
 
@@ -518,7 +560,28 @@ export function MatchRoomScreen({
   const bothFacesVerified = Boolean(
     record?.mutualFaceVerified || (myPeerFaceVerified && peerVerifiedMyFace)
   );
-  const stepIndex = isTerminal ? 3 : match.meetupOtpVerified && bothFacesVerified ? 2 : 1;
+  const myHandoverDone = Boolean(
+    record?.exchangeProofs?.some(
+      (p) =>
+        p.uploadedByUserId === user?.id &&
+        (p.proofType === 'UPI_SCREEN_PHOTO' || p.proofType === 'CASH_RECEIVED_LIVE_PHOTO') &&
+        p.aiAudit?.passed
+    )
+  );
+  const peerHandoverDone = Boolean(
+    record?.exchangeProofs?.some(
+      (p) =>
+        p.uploadedByUserId !== user?.id &&
+        (p.proofType === 'UPI_SCREEN_PHOTO' || p.proofType === 'CASH_RECEIVED_LIVE_PHOTO') &&
+        p.aiAudit?.passed
+    )
+  );
+  const bothHandoverDone = Boolean(myHandoverDone && peerHandoverDone);
+  const stepIndex = isTerminal
+    ? 3
+    : match.meetupOtpVerified && bothFacesVerified && bothHandoverDone
+      ? 2
+      : 1;
   const meetupCoords = match.meetupPoint?.coordinates;
   const resolvedMyCoords =
     myLiveCoords ||
@@ -809,17 +872,17 @@ export function MatchRoomScreen({
             </View>
           )}
 
-          {/* Step 2: Super Easy Face + Cash/Transfer Photo Check & 4-Digit Meetup Code */}
+          {/* Step 2: Two-Stage Mutual Meetup Security -> 2A Face Match -> unlocks 2B Handover Photo -> unlocks 2C Code */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Step 2 · Live Photo Check + Meetup Code</Text>
+            <Text style={styles.cardTitle}>Step 2 · Photo Verification &amp; Meetup Code</Text>
 
-            {/* A) Ultra-Simple One-Tap Live Photo Verification (Matches Locked Profile Photo!) */}
+            {/* STAGE 2A: Starting Meetup — Mutual Face Match vs Locked Profile Photo */}
             <View
               style={[
                 styles.easyPhotoBox,
                 faceMismatchAlert
                   ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }
-                  : myPeerFaceVerified
+                  : bothFacesVerified
                     ? { backgroundColor: '#ECFDF5', borderColor: '#86EFAC' }
                     : null,
               ]}
@@ -839,21 +902,17 @@ export function MatchRoomScreen({
                 )}
                 <View style={{ flex: 1 }}>
                   <Text style={styles.easyPhotoTitle}>
-                    {isCashGiver
-                      ? `Photo of ${firstPeerName}'s Face + UPI Transfer`
-                      : `Photo of ${firstPeerName}'s Face + ${formatINR(match.agreedAmount)} Cash`}
+                    Step 2A · Match {firstPeerName}&apos;s Face First
                   </Text>
                   <Text style={styles.easyPhotoSub}>
-                    {isCashGiver
-                      ? `Capture ${firstPeerName}'s face & phone showing ₹${match.agreedAmount} UPI payment together. Auto-matches with their profile photo!`
-                      : `Capture ${firstPeerName}'s face holding the ₹${match.agreedAmount} cash notes together. Auto-matches with their profile photo!`}
+                    Starting meetup: Both users take 1 photo of each other&apos;s face to match against Profile Photo. Then Cash/Transfer unlocks!
                   </Text>
                 </View>
               </View>
 
               {!isTerminal && (
                 <Pressable
-                  onPress={() => setFaceCameraOpen(true)}
+                  onPress={() => setVerifyCamMode('face')}
                   disabled={faceChecking}
                   style={[
                     styles.easyCameraBtn,
@@ -865,15 +924,13 @@ export function MatchRoomScreen({
                     <ActivityIndicator color="#FFF" />
                   ) : (
                     <>
-                      <Ionicons name="camera" size={20} color="#FFF" />
+                      <Ionicons name="person-circle" size={20} color="#FFF" />
                       <Text style={styles.easyCameraBtnText}>
                         {faceMismatchAlert
-                          ? `Retake Photo (Face Mismatch!)`
+                          ? `Retake ${firstPeerName}'s Face (Mismatch!)`
                           : myPeerFaceVerified
-                            ? `Face Matched ✓ (Retake Photo)`
-                            : isCashGiver
-                              ? `Take Photo: ${firstPeerName} + Transfer`
-                              : `Take Photo: ${firstPeerName} + Cash`}
+                            ? `Face Matched ✓ (Retake)`
+                            : `Verify ${firstPeerName}'s Face Photo`}
                       </Text>
                     </>
                   )}
@@ -894,11 +951,11 @@ export function MatchRoomScreen({
                 >
                   <Text style={styles.facePillText}>
                     {myPeerFaceVerified
-                      ? `✅ You verified ${firstPeerName}'s face matches Profile Photo!`
+                      ? `✅ You matched ${firstPeerName}'s face with Profile Photo!`
                       : myFaceCheckOfPeer?.status === 'PROFILE_MISMATCH' ||
                           myFaceCheckOfPeer?.status === 'BLACKLIST_MATCH'
-                        ? `🚨 MISMATCH: Person does NOT match ${firstPeerName}'s Profile!`
-                        : `📸 Step A: Tap button above to check ${firstPeerName}'s face`}
+                        ? `🚨 MISMATCH: Does NOT match ${firstPeerName}'s Profile!`
+                        : `📸 Tap above to match ${firstPeerName}'s face`}
                   </Text>
                 </View>
 
@@ -915,27 +972,123 @@ export function MatchRoomScreen({
                 >
                   <Text style={styles.facePillText}>
                     {peerVerifiedMyFace
-                      ? `✅ ${firstPeerName} verified YOUR face matches Profile Photo!`
+                      ? `✅ ${firstPeerName} matched YOUR face with Profile Photo!`
                       : peerFaceCheckOfMe?.status === 'PROFILE_MISMATCH' ||
                           peerFaceCheckOfMe?.status === 'BLACKLIST_MATCH'
                         ? `🚨 ${firstPeerName} flagged a face mismatch on you!`
-                        : `⏳ Waiting for ${firstPeerName} to take your photo`}
+                        : `⏳ Waiting for ${firstPeerName} to verify your face`}
                   </Text>
                 </View>
               </View>
             </View>
 
-            {/* B) 4-Digit Meetup Code */}
+            {/* STAGE 2B: Unlocks ONLY after BOTH faces match! -> Peer + Transfer / Peer + Cash */}
+            {!bothFacesVerified ? (
+              <View style={styles.lockedStageBox}>
+                <Ionicons name="lock-closed" size={20} color="#92400E" />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.lockedStageTitle}>
+                    Step 2B · {isCashGiver ? 'Peer + Transfer Photo' : 'Peer + Cash Photo'} (Locked)
+                  </Text>
+                  <Text style={styles.lockedStageSub}>
+                    Unlocks automatically once BOTH users match each other&apos;s face in Step 2A above.
+                  </Text>
+                </View>
+              </View>
+            ) : (
+              <View
+                style={[
+                  styles.easyPhotoBox,
+                  bothHandoverDone
+                    ? { backgroundColor: '#ECFDF5', borderColor: '#86EFAC' }
+                    : { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' },
+                ]}
+              >
+                <Text style={styles.easyPhotoTitle}>
+                  🔓 Step 2B ·{' '}
+                  {isCashGiver
+                    ? `Take Photo: ${firstPeerName} + Transfer`
+                    : `Take Photo: ${firstPeerName} + ${formatINR(match.agreedAmount)} Cash`}
+                </Text>
+                <Text style={styles.easyPhotoSub}>
+                  {isCashGiver
+                    ? `Faces matched! Now take 1 live photo showing ${firstPeerName}'s face + their UPI transfer screen.`
+                    : `Faces matched! Now take 1 live photo showing ${firstPeerName}'s face + ₹${match.agreedAmount} cash notes together.`}
+                </Text>
+
+                {!isTerminal && (
+                  <Pressable
+                    onPress={() => setVerifyCamMode('handover')}
+                    disabled={handoverUploading}
+                    style={[
+                      styles.easyCameraBtn,
+                      { backgroundColor: myHandoverDone ? '#059669' : '#2563EB' },
+                    ]}
+                  >
+                    {handoverUploading ? (
+                      <ActivityIndicator color="#FFF" />
+                    ) : (
+                      <>
+                        <Ionicons name="camera" size={20} color="#FFF" />
+                        <Text style={styles.easyCameraBtnText}>
+                          {myHandoverDone
+                            ? `Handover Uploaded ✓ (Retake)`
+                            : isCashGiver
+                              ? `Take Photo: ${firstPeerName} + Transfer`
+                              : `Take Photo: ${firstPeerName} + Cash`}
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                )}
+
+                <View style={{ gap: 6 }}>
+                  <View
+                    style={[
+                      styles.faceStatusPill,
+                      myHandoverDone ? styles.facePillGreen : styles.facePillAmber,
+                    ]}
+                  >
+                    <Text style={styles.facePillText}>
+                      {myHandoverDone
+                        ? `✅ Your photo (${firstPeerName} + ${isCashGiver ? 'Transfer' : 'Cash'}) saved!`
+                        : `📸 Tap above to upload ${firstPeerName} + ${isCashGiver ? 'Transfer' : 'Cash'}`}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.faceStatusPill,
+                      peerHandoverDone ? styles.facePillGreen : styles.facePillAmber,
+                    ]}
+                  >
+                    <Text style={styles.facePillText}>
+                      {peerHandoverDone
+                        ? `✅ ${firstPeerName} uploaded your handover photo!`
+                        : `⏳ Waiting for ${firstPeerName} to upload your photo`}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            )}
+
+            {/* STAGE 2C: 4-Digit Meetup Code (Unlocks after Step 2B handover photos) */}
             <View style={{ borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 10, gap: 8 }}>
               <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.navy }}>
-                4-Digit Meetup Code
+                Step 2C · 4-Digit Meetup Code
               </Text>
-              {match.meetupOtpVerified ? (
+              {!bothHandoverDone ? (
+                <View style={styles.lockedStageBox}>
+                  <Ionicons name="lock-closed" size={18} color="#92400E" />
+                  <Text style={[styles.lockedStageSub, { flex: 1 }]}>
+                    Unlocks after both Step 2A (Face Match) &amp; Step 2B (Cash/Transfer Photo) complete.
+                  </Text>
+                </View>
+              ) : match.meetupOtpVerified ? (
                 <Text style={styles.verifiedOtp}>✓ 4-digit Meetup Code verified</Text>
               ) : match.myRole === 'REQUESTER' ? (
                 <View style={styles.otpShowBox}>
                   <Text style={styles.meta}>
-                    Show this 4-digit code to {firstPeerName} when you meet:
+                    Show this 4-digit code to {firstPeerName} to finish exchange:
                   </Text>
                   <View style={styles.otpDigitsRow}>
                     {(match.meetupOtpCode || '••••').split('').slice(0, 4).map((ch, idx) => (
@@ -1017,13 +1170,13 @@ export function MatchRoomScreen({
               <Text style={styles.meta}>
                 {faceMismatchAlert
                   ? '🚨 Face mismatch found! Cancel or freeze this exchange immediately.'
-                  : match.meetupOtpVerified && bothFacesVerified
+                  : match.meetupOtpVerified && bothFacesVerified && bothHandoverDone
                     ? `Everything verified ✅ Rate ${firstPeerName} and tap Complete Exchange below!`
-                    : !bothFacesVerified && !match.meetupOtpVerified
-                      ? 'Complete BOTH Step 2 tasks above (Live Photo + 4-Digit Code) to unlock.'
-                      : !bothFacesVerified
-                        ? 'Take live photos of each other in Step 2 above to unlock completion.'
-                        : 'Verify the 4-digit Meetup Code in Step 2 above to unlock completion.'}
+                    : !bothFacesVerified
+                      ? 'Complete Step 2A (Both match faces) first to unlock.'
+                      : !bothHandoverDone
+                        ? 'Complete Step 2B (Both upload Peer + Cash/Transfer photo) to unlock.'
+                        : 'Verify the 4-digit Meetup Code in Step 2C to unlock completion.'}
               </Text>
 
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1055,7 +1208,11 @@ export function MatchRoomScreen({
                 disabled={biometricBusy}
                 style={[
                   styles.confirmBtn,
-                  (!match.meetupOtpVerified || !bothFacesVerified || faceMismatchAlert || biometricBusy) && {
+                  (!match.meetupOtpVerified ||
+                    !bothFacesVerified ||
+                    !bothHandoverDone ||
+                    faceMismatchAlert ||
+                    biometricBusy) && {
                     opacity: 0.55,
                   },
                 ]}
@@ -1249,23 +1406,29 @@ export function MatchRoomScreen({
       ) : null}
 
       <NativeCameraModal
-        visible={faceCameraOpen}
+        visible={verifyCamMode !== null}
         facing="back"
         title={
-          isCashGiver
-            ? `${firstPeerName}'s Face + UPI Transfer`
-            : `${firstPeerName}'s Face + ${formatINR(match.agreedAmount)} Cash`
+          verifyCamMode === 'face'
+            ? `Step 2A · Verify ${firstPeerName}'s Face`
+            : isCashGiver
+              ? `Step 2B · ${firstPeerName} + UPI Transfer`
+              : `Step 2B · ${firstPeerName} + ${formatINR(match.agreedAmount)} Cash`
         }
         instruction={
-          isCashGiver
-            ? `Hold phone so ${firstPeerName}'s face AND their phone showing UPI payment appear clearly together.`
-            : `Hold phone so ${firstPeerName}'s face AND the ${formatINR(match.agreedAmount)} cash notes in hand appear clearly together.`
+          verifyCamMode === 'face'
+            ? `Take 1 clear photo of ${firstPeerName}'s face to match against their locked Profile Photo.`
+            : isCashGiver
+              ? `Capture ${firstPeerName}'s face AND their phone showing UPI payment together.`
+              : `Capture ${firstPeerName}'s face AND the ${formatINR(match.agreedAmount)} cash notes in hand together.`
         }
-        captureLabel="Capture & Verify Face"
+        captureLabel={
+          verifyCamMode === 'face' ? 'Match Face Now' : 'Upload Handover Photo'
+        }
         onCapture={(photo) => {
-          void handleCapturePeerFaceAndHandover(photo);
+          void handleVerifyCameraCapture(photo);
         }}
-        onClose={() => setFaceCameraOpen(false)}
+        onClose={() => setVerifyCamMode(null)}
       />
 
       <NativeCameraModal
@@ -1399,6 +1562,18 @@ const styles = StyleSheet.create({
   facePillRed: { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' },
   facePillAmber: { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
   facePillText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
+  lockedStageBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+  },
+  lockedStageTitle: { fontSize: 12.5, fontWeight: '900', color: '#92400E' },
+  lockedStageSub: { fontSize: 11, color: '#78350F', lineHeight: 15, marginTop: 1 },
   passedBtn: { backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC' },
   confirmBtn: { backgroundColor: Colors.primary, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
   confirmText: { color: '#FFF', fontWeight: '900', fontSize: 14 },

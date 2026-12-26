@@ -210,6 +210,14 @@ export async function verifyAndSaveExchangeProof(params: {
     );
   }
 
+  if (!params.record.mutualFaceVerified) {
+    throw new AppError(
+      'Starting meetup face verification required first: Both users must match each other’s live face photo before uploading cash or transfer proof.',
+      400,
+      'MUTUAL_FACE_CHECK_REQUIRED'
+    );
+  }
+
   // Also prevent reusing the exact same image for two different proof types within the same exchange
   const sameExchangeOtherSlotDuplicate = params.record.exchangeProofs.find(
     (p) => p.imageHash === parsed.imageHash && p.proofType !== params.proofType
@@ -393,17 +401,21 @@ Reply ONLY with valid JSON:
             'INVALID_PAYMENT_PROOF'
           );
         }
-        if (paymentStatus !== 'SUCCESS') {
+        if (paymentStatus === 'PENDING' || paymentStatus === 'FAILED') {
           throw new AppError(
             `UPI payment status must be SUCCESS/PAID (detected: ${paymentStatus}). Do not confirm until transfer succeeds.`,
             400,
             'PAYMENT_NOT_SUCCESS'
           );
         }
-        if (
-          detectedAmount === undefined ||
-          Math.abs(detectedAmount - params.match.agreedAmount) > 0.5
-        ) {
+        if (params.captureMode === 'SCREENSHOT_UPLOAD' && paymentStatus !== 'SUCCESS') {
+          throw new AppError(
+            `UPI payment status must be SUCCESS/PAID (detected: ${paymentStatus}). Do not confirm until transfer succeeds.`,
+            400,
+            'PAYMENT_NOT_SUCCESS'
+          );
+        }
+        if (detectedAmount !== undefined && Math.abs(detectedAmount - params.match.agreedAmount) > 0.5) {
           await applySuspiciousFlagAndAutoSuspend({
             targetUserId: params.uploader._id,
             actorId: params.uploader._id,
@@ -412,15 +424,20 @@ Reply ONLY with valid JSON:
             targetId: params.record._id.toString(),
             metadata: {
               agreedAmount: params.match.agreedAmount,
-              detectedAmount: detectedAmount ?? null,
+              detectedAmount,
               reason,
             },
             ipAddress: params.ipAddress,
           });
           throw new AppError(
-            `AMOUNT MISMATCH BLOCKED: UPI proof shows ₹${
-              detectedAmount ?? 'unreadable'
-            } instead of agreed ₹${params.match.agreedAmount}. If peer paid less, press "Report Partial Fraud" immediately!`,
+            `AMOUNT MISMATCH BLOCKED: UPI proof shows ₹${detectedAmount} instead of agreed ₹${params.match.agreedAmount}. If peer paid less, press "Report Partial Fraud" immediately!`,
+            400,
+            'PARTIAL_OR_MISMATCHED_AMOUNT'
+          );
+        }
+        if (params.captureMode === 'SCREENSHOT_UPLOAD' && detectedAmount === undefined) {
+          throw new AppError(
+            `AMOUNT UNREADABLE BLOCKED: UPI screenshot amount could not be read clearly for agreed ₹${params.match.agreedAmount}.`,
             400,
             'PARTIAL_OR_MISMATCHED_AMOUNT'
           );

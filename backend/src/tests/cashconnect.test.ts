@@ -2588,4 +2588,105 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(matchBtoA.body.data.faceMatched).toBe(true);
     expect(matchBtoA.body.data.mutualFaceVerified).toBe(true);
   });
+
+  it('25. Sequential Meetup Gate: locks Cash/Transfer Handover Proofs until BOTH peers pass Face Match first', async () => {
+    const giver = await signupUser({
+      name: 'Seq Cash Giver',
+      email: 'seqgiver25@test.local',
+      phone: '+919876592501',
+    });
+    const receiver = await signupUser({
+      name: 'Seq UPI Sender',
+      email: 'seqreceiver25@test.local',
+      phone: '+919876592502',
+    });
+
+    const reqRes = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${giver.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 500,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Dadar Station',
+        searchRadiusKm: 5,
+      });
+    expect(reqRes.status).toBe(201);
+
+    const accRes = await request(app)
+      .post(`/api/requests/${reqRes.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${receiver.token}`)
+      .send({ latitude: 19.0761, longitude: 72.8777, areaLabel: 'Dadar Station' });
+    expect(accRes.status).toBe(200);
+    const matchId = accRes.body.data.match.id as string;
+
+    // 1. Handover proof BEFORE mutual face verification is BLOCKED
+    const lockedProof = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${giver.token}`)
+      .send({
+        proofType: 'UPI_SCREEN_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('seq-premature-upi'),
+      });
+    expect(lockedProof.status).toBe(400);
+    expect(lockedProof.body.error.code).toBe('MUTUAL_FACE_CHECK_REQUIRED');
+
+    // 2. User 1 takes User 2 face -> still not mutual yet, so proofs remain locked
+    const face1 = await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${giver.token}`)
+      .send({
+        imageDataUrl: makeTestImageDataUrl('seq-face-1'),
+        captureContext: 'FACE_IDENTITY',
+      });
+    expect(face1.status).toBe(200);
+    expect(face1.body.data.mutualFaceVerified).toBe(false);
+
+    const stillLocked = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${receiver.token}`)
+      .send({
+        proofType: 'CASH_RECEIVED_LIVE_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('seq-still-locked'),
+      });
+    expect(stillLocked.status).toBe(400);
+    expect(stillLocked.body.error.code).toBe('MUTUAL_FACE_CHECK_REQUIRED');
+
+    // 3. User 2 takes User 1 face -> MUTUAL FACE VERIFIED! Handover photos unlock!
+    const face2 = await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${receiver.token}`)
+      .send({
+        imageDataUrl: makeTestImageDataUrl('seq-face-2'),
+        captureContext: 'FACE_IDENTITY',
+      });
+    expect(face2.status).toBe(200);
+    expect(face2.body.data.mutualFaceVerified).toBe(true);
+
+    // 4. Both users now upload Peer + Transfer & Peer + Cash handover photos
+    const proofGiver = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${giver.token}`)
+      .send({
+        proofType: 'UPI_SCREEN_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('seq-giver-transfer'),
+        aiTestSimulation: { detectedAmount: 500, paymentStatus: 'SUCCESS' },
+      });
+    expect(proofGiver.status).toBe(200);
+
+    const proofReceiver = await request(app)
+      .post(`/api/exchanges/${matchId}/proofs`)
+      .set('Authorization', `Bearer ${receiver.token}`)
+      .send({
+        proofType: 'CASH_RECEIVED_LIVE_PHOTO',
+        captureMode: 'LIVE_CAMERA',
+        imageDataUrl: makeTestImageDataUrl('seq-receiver-cash'),
+        aiTestSimulation: { isLivePhysicalPhoto: true, indianCurrencyNotesVisible: true },
+      });
+    expect(proofReceiver.status).toBe(200);
+  });
 });

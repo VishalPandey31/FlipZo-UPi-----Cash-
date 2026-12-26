@@ -90,7 +90,7 @@ export const freezeFraudSchema = z.object({
 
 export const verifyPeerFaceSchema = z.object({
   imageDataUrl: z.string().trim().min(30, 'Live camera face capture required'),
-  captureContext: z.enum(['FACE_AND_CASH', 'FACE_AND_UPI_TRANSFER']).optional(),
+  captureContext: z.enum(['FACE_IDENTITY', 'FACE_AND_CASH', 'FACE_AND_UPI_TRANSFER']).optional(),
   latitude: z.coerce.number().min(-90).max(90).optional(),
   longitude: z.coerce.number().min(-180).max(180).optional(),
   testSimulation: z
@@ -868,14 +868,6 @@ export async function submitExchangeProofHandler(req: Request, res: Response): P
     await assertUsersNotBlocked(record.participants[0], record.participants[1]);
   }
 
-  if (!matchDoc.meetupOtpVerified) {
-    throw new AppError(
-      'Verify the 4-digit face-to-face Meetup OTP (<200m) before uploading payment/cash proofs.',
-      400,
-      'MEETUP_OTP_REQUIRED'
-    );
-  }
-
   if (payload.latitude !== undefined && payload.longitude !== undefined) {
     await validateAndUpdateUserLocation({
       user: req.user!,
@@ -889,6 +881,7 @@ export async function submitExchangeProofHandler(req: Request, res: Response): P
     requesterId: matchDoc.requesterId,
     receiverId: matchDoc.receiverId,
     requestIds: matchDoc.requestIds,
+    softWarn: process.env.NODE_ENV !== 'test',
   });
 
   const counterpartyId = record.participants.find((p) => p.toString() !== userId.toString());
