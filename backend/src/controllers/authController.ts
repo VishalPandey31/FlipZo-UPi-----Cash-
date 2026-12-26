@@ -139,7 +139,7 @@ async function issueUserSessionTokens(
   session.refreshTokenHash = hashToken(refreshToken);
   await session.save();
 
-  const accessToken = signAccessToken(user);
+  const accessToken = signAccessToken(user, persistent ? '365d' : undefined);
   const csrfToken = generateRandomToken(16);
   setAuthCookies(res, refreshToken, csrfToken);
 
@@ -358,21 +358,16 @@ export async function refresh(req: Request, res: Response): Promise<void> {
     throw new AppError('Account unavailable.', 403, 'ACCOUNT_RESTRICTED');
   }
 
-  // Lifetime persistent TTL (10 years, auto-extended) + 15m grace hash so mid-flight network drops never log out mobile users
+  // Lifetime persistent TTL (10 years, non-rotating on mobile so network races never invalidate token)
   const persistent = isPersistentAppClient(req);
   const ttlMs = (persistent ? 3650 : 7) * 24 * 60 * 60 * 1000;
   let outgoingRefreshToken = rawToken;
-  const shouldRotate =
-    !withinRotationGrace &&
-    (!persistent ||
-      !session.prevRefreshRotatedAt ||
-      Date.now() - session.prevRefreshRotatedAt.getTime() > 5 * 60 * 1000);
+  const shouldRotate = !persistent && !withinRotationGrace;
 
   if (shouldRotate) {
     outgoingRefreshToken = signRefreshToken(
       user._id.toString(),
-      session._id.toString(),
-      persistent ? '3650d' : undefined
+      session._id.toString()
     );
     session.prevRefreshTokenHash = session.refreshTokenHash;
     session.prevRefreshRotatedAt = new Date();
@@ -381,7 +376,7 @@ export async function refresh(req: Request, res: Response): Promise<void> {
   session.expiresAt = new Date(Date.now() + ttlMs);
   await session.save();
 
-  const accessToken = signAccessToken(user);
+  const accessToken = signAccessToken(user, persistent ? '365d' : undefined);
   const csrfToken = generateRandomToken(16);
   setAuthCookies(res, outgoingRefreshToken, csrfToken);
 

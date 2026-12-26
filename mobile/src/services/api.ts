@@ -118,37 +118,52 @@ api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
 export async function refreshMobileAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
+    const retryDelaysMs = [1500, 3500, 6000];
     try {
       const refreshToken = await getRefreshToken();
       if (!refreshToken) return null;
       const fp = await getDeviceFingerprint();
-      const res = await axios.post(
-        `${API_BASE_URL}/auth/refresh`,
-        { refreshToken },
-        {
-          headers: {
-            'x-client-platform': 'mobile',
-            'x-device-fingerprint': fp,
-            'x-refresh-token': refreshToken,
-          },
-          timeout: 45000,
+
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        try {
+          const res = await axios.post(
+            `${API_BASE_URL}/auth/refresh`,
+            { refreshToken },
+            {
+              headers: {
+                'x-client-platform': 'mobile',
+                'x-device-fingerprint': fp,
+                'x-refresh-token': refreshToken,
+              },
+              timeout: 45000,
+            }
+          );
+          const nextAccess = res.data?.data?.accessToken as string | undefined;
+          const nextRefresh = res.data?.data?.refreshToken as string | undefined;
+          const nextUser = res.data?.data?.user as OwnUser | undefined;
+          if (!nextAccess) return null;
+          await saveAuthTokens(nextAccess, nextRefresh || refreshToken);
+          if (nextUser) {
+            await saveCachedUser(nextUser);
+          }
+          return nextAccess;
+        } catch (err) {
+          const axiosErr = err as AxiosError;
+          const status = axiosErr?.response?.status;
+          // Only log out when server explicitly invalidates/revokes the refresh session
+          if (status === 401 || status === 403) {
+            await saveAuthTokens(null, null);
+            await saveCachedUser(null);
+            onUnauthorizedCallback?.();
+            return null;
+          }
+          const isTransient = !axiosErr?.response || status === 502 || status === 503 || status === 504 || status === 429;
+          if (isTransient && attempt < retryDelaysMs.length && !isRenderSuspendedResponse(axiosErr)) {
+            await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+            continue;
+          }
+          return null;
         }
-      );
-      const nextAccess = res.data?.data?.accessToken as string | undefined;
-      const nextRefresh = res.data?.data?.refreshToken as string | undefined;
-      const nextUser = res.data?.data?.user as OwnUser | undefined;
-      if (!nextAccess) return null;
-      await saveAuthTokens(nextAccess, nextRefresh || refreshToken);
-      if (nextUser) {
-        await saveCachedUser(nextUser);
-      }
-      return nextAccess;
-    } catch (err) {
-      const status = (err as AxiosError)?.response?.status;
-      if (status === 401 || status === 403) {
-        await saveAuthTokens(null, null);
-        await saveCachedUser(null);
-        onUnauthorizedCallback?.();
       }
       return null;
     } finally {

@@ -77,11 +77,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextUser);
       return nextUser;
     } catch (err) {
-      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-      if (status === 401 || status === 403) {
-        await saveAuthTokens(null, null);
-        await saveCachedUser(null);
-        setUser(null);
+      if (axios.isAxiosError(err)) {
+        const status = err.response?.status;
+        const code = (err.response?.data as { error?: { code?: string } } | undefined)?.error?.code;
+        // Never wipe persisted session on transient 401 if refresh token is still intact;
+        // refreshMobileAccessToken() already clears tokens if the refresh session itself was revoked.
+        if (status === 403 && code === 'ACCOUNT_RESTRICTED') {
+          await saveAuthTokens(null, null);
+          await saveCachedUser(null);
+          setUser(null);
+        } else if (status === 401) {
+          const stillHasRefresh = await getRefreshToken();
+          if (!stillHasRefresh) {
+            await saveAuthTokens(null, null);
+            await saveCachedUser(null);
+            setUser(null);
+          }
+        }
       }
       return null;
     }

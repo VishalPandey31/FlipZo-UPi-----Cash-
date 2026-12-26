@@ -24,11 +24,11 @@ declare global {
   }
 }
 
-export function signAccessToken(user: IUser): string {
+export function signAccessToken(user: IUser, expiresInOverride?: string): string {
   return jwt.sign(
     { sub: user._id.toString(), role: user.role, type: 'access' } satisfies AccessTokenPayload,
     env.JWT_ACCESS_SECRET,
-    { expiresIn: env.JWT_ACCESS_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
+    { expiresIn: (expiresInOverride || env.JWT_ACCESS_EXPIRES_IN) as jwt.SignOptions['expiresIn'] }
   );
 }
 
