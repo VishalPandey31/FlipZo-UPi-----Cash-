@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import * as SecureStore from 'expo-secure-store';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -13,6 +12,7 @@ import { LaunchSplashOverlay } from './src/components/LaunchSplashOverlay';
 import { LiveMatchPopupModal } from './src/components/LiveMatchPopupModal';
 import { ProgressiveKycModal } from './src/components/ProgressiveKycModal';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { getHasOnboarded, markHasOnboarded } from './src/services/api';
 import { LocationProvider } from './src/context/LocationContext';
 import { SocketProvider } from './src/context/SocketContext';
 import { AdminConsoleScreen } from './src/screens/AdminConsoleScreen';
@@ -34,8 +34,6 @@ import { Colors } from './src/theme/colors';
 import { ExchangeDirection } from './src/types';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
-
-const ONBOARDED_KEY = 'flipzo_native_onboarded_v1';
 
 export type RootStackParamList = {
   MainTabs: undefined;
@@ -100,8 +98,8 @@ function RootNavigator({ onAppReady }: { onAppReady: () => void }) {
   useEffect(() => {
     (async () => {
       try {
-        const val = await SecureStore.getItemAsync(ONBOARDED_KEY).catch(() => null);
-        setOnboarded(val === '1');
+        const done = await getHasOnboarded().catch(() => true);
+        setOnboarded(done);
       } finally {
         setOnboardChecked(true);
       }
@@ -128,7 +126,7 @@ function RootNavigator({ onAppReady }: { onAppReady: () => void }) {
       return (
         <OnboardingScreen
           onDone={() => {
-            void SecureStore.setItemAsync(ONBOARDED_KEY, '1').catch(() => undefined);
+            void markHasOnboarded();
             setOnboarded(true);
           }}
         />

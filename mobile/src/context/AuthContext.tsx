@@ -1,5 +1,6 @@
 import axios from 'axios';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 import {
   api,
   getAccessToken,
@@ -86,14 +87,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           await saveAuthTokens(null, null);
           await saveCachedUser(null);
           setUser(null);
-        } else if (status === 401) {
-          const stillHasRefresh = await getRefreshToken();
-          if (!stillHasRefresh) {
-            await saveAuthTokens(null, null);
-            await saveCachedUser(null);
-            setUser(null);
-          }
         }
+        // Never wipe persisted session on 401 here: the Axios response interceptor
+        // calls refreshMobileAccessToken(), which ONLY logs out if the server explicitly
+        // responds SESSION_REVOKED / INVALID_REFRESH_TOKEN / ACCOUNT_RESTRICTED.
       }
       return null;
     }
@@ -108,6 +105,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           getAccessToken(),
           getRefreshToken(),
         ]);
+
+        // Mirror any legacy SecureStore tokens immediately into redundant disk vault
+        if (existingAccess || existingRefresh) {
+          void saveAuthTokens(existingAccess, existingRefresh);
+        }
+        if (cachedUser) {
+          void saveCachedUser(cachedUser);
+        }
 
         // Hydrate persisted user instantly on launch so restarts never flash/drop to OTP login
         if (cachedUser && (existingAccess || existingRefresh) && active) {
@@ -185,8 +190,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (active) setIsLoading(false);
       }
     })();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && active) {
+        void refreshUser();
+      }
+    });
     return () => {
       active = false;
+      sub.remove();
     };
   }, [fetchIntegrations, refreshUser]);
 

@@ -11,43 +11,77 @@ const ACCESS_TOKEN_KEY = 'flipzo_access_token';
 const REFRESH_TOKEN_KEY = 'flipzo_refresh_token';
 const DEVICE_FP_KEY = 'flipzo_device_fingerprint';
 const USER_CACHE_KEY = 'flipzo_cached_user';
+const ONBOARDED_KEY = 'flipzo_native_onboarded_v1';
 
 interface AuthDiskVault {
   accessToken?: string | null;
   refreshToken?: string | null;
   user?: OwnUser | null;
+  deviceFingerprint?: string | null;
+  onboarded?: boolean;
 }
 
-function getAuthVaultPath(): string | null {
-  const dir = LegacyFileSystem.documentDirectory;
-  return dir ? `${dir}flipzo_auth_vault.json` : null;
+function getAuthVaultPaths(): string[] {
+  const paths: string[] = [];
+  if (LegacyFileSystem.documentDirectory) {
+    paths.push(`${LegacyFileSystem.documentDirectory}flipzo_auth_vault.json`);
+    paths.push(`${LegacyFileSystem.documentDirectory}flipzo_session_backup.json`);
+  }
+  return paths;
 }
+
+let vaultWriteQueue: Promise<void> = Promise.resolve();
 
 async function readAuthDiskVault(): Promise<AuthDiskVault> {
-  const filePath = getAuthVaultPath();
-  if (!filePath) return {};
-  try {
-    const raw = await LegacyFileSystem.readAsStringAsync(filePath);
-    return JSON.parse(raw) as AuthDiskVault;
-  } catch {
-    return {};
+  for (const filePath of getAuthVaultPaths()) {
+    try {
+      const raw = await LegacyFileSystem.readAsStringAsync(filePath);
+      const parsed = JSON.parse(raw) as AuthDiskVault;
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Try secondary mirror path
+    }
   }
+  return {};
 }
 
-async function writeAuthDiskVault(patch: AuthDiskVault): Promise<void> {
-  const filePath = getAuthVaultPath();
-  if (!filePath) return;
-  try {
-    const prev = await readAuthDiskVault();
-    const next: AuthDiskVault = { ...prev, ...patch };
-    if (!next.accessToken && !next.refreshToken && !next.user) {
-      await LegacyFileSystem.deleteAsync(filePath, { idempotent: true });
-      return;
+function writeAuthDiskVault(patch: AuthDiskVault): Promise<void> {
+  const run = async () => {
+    const paths = getAuthVaultPaths();
+    if (paths.length === 0) return;
+    try {
+      const prev = await readAuthDiskVault();
+      const next: AuthDiskVault = { ...prev, ...patch };
+      const serialized = JSON.stringify(next);
+      await Promise.all(
+        paths.map((p) => LegacyFileSystem.writeAsStringAsync(p, serialized).catch(() => undefined))
+      );
+    } catch {
+      // Best-effort persistent disk mirror
     }
-    await LegacyFileSystem.writeAsStringAsync(filePath, JSON.stringify(next));
-  } catch {
-    // Best-effort persistent disk mirror
+  };
+  vaultWriteQueue = vaultWriteQueue.then(run, run);
+  return vaultWriteQueue;
+}
+
+export async function getHasOnboarded(): Promise<boolean> {
+  const vault = await readAuthDiskVault();
+  if (vault.onboarded || vault.accessToken || vault.refreshToken || vault.user?.id) {
+    return true;
   }
+  const stored = await SecureStore.getItemAsync(ONBOARDED_KEY).catch(() => null);
+  if (stored === '1') {
+    void writeAuthDiskVault({ onboarded: true });
+    return true;
+  }
+  return false;
+}
+
+export async function markHasOnboarded(): Promise<void> {
+  await Promise.all([
+    SecureStore.setItemAsync(ONBOARDED_KEY, '1').catch(() => undefined),
+    writeAuthDiskVault({ onboarded: true }),
+  ]);
 }
 
 let memoryAccessToken: string | null = null;
@@ -67,15 +101,20 @@ export function setOnUnauthorized(cb: (() => void) | null) {
 
 export async function getAccessToken(): Promise<string | null> {
   if (memoryAccessToken) return memoryAccessToken;
-  const stored = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY).catch(() => null);
+  const [stored, vault] = await Promise.all([
+    SecureStore.getItemAsync(ACCESS_TOKEN_KEY).catch(() => null),
+    readAuthDiskVault(),
+  ]);
   if (stored) {
     memoryAccessToken = stored;
+    if (vault.accessToken !== stored) {
+      void writeAuthDiskVault({ accessToken: stored, onboarded: true });
+    }
     return stored;
   }
-  const vault = await readAuthDiskVault();
   if (vault.accessToken) {
     memoryAccessToken = vault.accessToken;
-    await SecureStore.setItemAsync(ACCESS_TOKEN_KEY, vault.accessToken).catch(() => undefined);
+    void SecureStore.setItemAsync(ACCESS_TOKEN_KEY, vault.accessToken).catch(() => undefined);
     return vault.accessToken;
   }
   return null;
@@ -83,15 +122,20 @@ export async function getAccessToken(): Promise<string | null> {
 
 export async function getRefreshToken(): Promise<string | null> {
   if (memoryRefreshToken) return memoryRefreshToken;
-  const stored = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY).catch(() => null);
+  const [stored, vault] = await Promise.all([
+    SecureStore.getItemAsync(REFRESH_TOKEN_KEY).catch(() => null),
+    readAuthDiskVault(),
+  ]);
   if (stored) {
     memoryRefreshToken = stored;
+    if (vault.refreshToken !== stored) {
+      void writeAuthDiskVault({ refreshToken: stored, onboarded: true });
+    }
     return stored;
   }
-  const vault = await readAuthDiskVault();
   if (vault.refreshToken) {
     memoryRefreshToken = vault.refreshToken;
-    await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, vault.refreshToken).catch(() => undefined);
+    void SecureStore.setItemAsync(REFRESH_TOKEN_KEY, vault.refreshToken).catch(() => undefined);
     return vault.refreshToken;
   }
   return null;
@@ -147,10 +191,16 @@ export async function getCachedUser(): Promise<OwnUser | null> {
 
 export async function getDeviceFingerprint(): Promise<string> {
   if (memoryDeviceFingerprint) return memoryDeviceFingerprint;
-  const cached = await SecureStore.getItemAsync(DEVICE_FP_KEY).catch(() => null);
-  if (cached) {
-    memoryDeviceFingerprint = cached;
-    return cached;
+  const [cached, vault] = await Promise.all([
+    SecureStore.getItemAsync(DEVICE_FP_KEY).catch(() => null),
+    readAuthDiskVault(),
+  ]);
+  const existing = cached || vault.deviceFingerprint || null;
+  if (existing) {
+    memoryDeviceFingerprint = existing;
+    if (vault.deviceFingerprint !== existing) void writeAuthDiskVault({ deviceFingerprint: existing });
+    if (!cached) void SecureStore.setItemAsync(DEVICE_FP_KEY, existing).catch(() => undefined);
+    return existing;
   }
   const raw = [
     Platform.OS,
@@ -160,7 +210,10 @@ export async function getDeviceFingerprint(): Promise<string> {
     Math.random().toString(36).slice(2, 10),
   ].join(':');
   memoryDeviceFingerprint = raw;
-  await SecureStore.setItemAsync(DEVICE_FP_KEY, raw).catch(() => undefined);
+  await Promise.all([
+    SecureStore.setItemAsync(DEVICE_FP_KEY, raw).catch(() => undefined),
+    writeAuthDiskVault({ deviceFingerprint: raw }),
+  ]);
   return raw;
 }
 
