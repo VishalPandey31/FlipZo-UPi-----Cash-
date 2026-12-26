@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Pressable,
   ScrollView,
@@ -335,7 +336,15 @@ export function VerificationGateScreen({
           )}
           <Text style={styles.topTitle}>FlipZo</Text>
         </View>
-        <Pressable onPress={logout} style={styles.switchBtn}>
+        <Pressable
+          onPress={() =>
+            Alert.alert('Switch Account?', 'This will sign out the current account.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Switch Account', style: 'destructive', onPress: () => void logout() },
+            ])
+          }
+          style={styles.switchBtn}
+        >
           <Ionicons name="person-outline" size={16} color={Colors.primary} />
           <Text style={styles.switchText}>Switch Account</Text>
         </Pressable>

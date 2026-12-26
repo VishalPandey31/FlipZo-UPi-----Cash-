@@ -1,5 +1,6 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import * as Device from 'expo-device';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { API_BASE_URL } from '../config/env';
@@ -10,6 +11,44 @@ const ACCESS_TOKEN_KEY = 'flipzo_access_token';
 const REFRESH_TOKEN_KEY = 'flipzo_refresh_token';
 const DEVICE_FP_KEY = 'flipzo_device_fingerprint';
 const USER_CACHE_KEY = 'flipzo_cached_user';
+
+interface AuthDiskVault {
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  user?: OwnUser | null;
+}
+
+function getAuthVaultPath(): string | null {
+  const dir = LegacyFileSystem.documentDirectory;
+  return dir ? `${dir}flipzo_auth_vault.json` : null;
+}
+
+async function readAuthDiskVault(): Promise<AuthDiskVault> {
+  const filePath = getAuthVaultPath();
+  if (!filePath) return {};
+  try {
+    const raw = await LegacyFileSystem.readAsStringAsync(filePath);
+    return JSON.parse(raw) as AuthDiskVault;
+  } catch {
+    return {};
+  }
+}
+
+async function writeAuthDiskVault(patch: AuthDiskVault): Promise<void> {
+  const filePath = getAuthVaultPath();
+  if (!filePath) return;
+  try {
+    const prev = await readAuthDiskVault();
+    const next: AuthDiskVault = { ...prev, ...patch };
+    if (!next.accessToken && !next.refreshToken && !next.user) {
+      await LegacyFileSystem.deleteAsync(filePath, { idempotent: true });
+      return;
+    }
+    await LegacyFileSystem.writeAsStringAsync(filePath, JSON.stringify(next));
+  } catch {
+    // Best-effort persistent disk mirror
+  }
+}
 
 let memoryAccessToken: string | null = null;
 let memoryRefreshToken: string | null = null;
@@ -29,15 +68,33 @@ export function setOnUnauthorized(cb: (() => void) | null) {
 export async function getAccessToken(): Promise<string | null> {
   if (memoryAccessToken) return memoryAccessToken;
   const stored = await SecureStore.getItemAsync(ACCESS_TOKEN_KEY).catch(() => null);
-  memoryAccessToken = stored;
-  return stored;
+  if (stored) {
+    memoryAccessToken = stored;
+    return stored;
+  }
+  const vault = await readAuthDiskVault();
+  if (vault.accessToken) {
+    memoryAccessToken = vault.accessToken;
+    await SecureStore.setItemAsync(ACCESS_TOKEN_KEY, vault.accessToken).catch(() => undefined);
+    return vault.accessToken;
+  }
+  return null;
 }
 
 export async function getRefreshToken(): Promise<string | null> {
   if (memoryRefreshToken) return memoryRefreshToken;
   const stored = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY).catch(() => null);
-  memoryRefreshToken = stored;
-  return stored;
+  if (stored) {
+    memoryRefreshToken = stored;
+    return stored;
+  }
+  const vault = await readAuthDiskVault();
+  if (vault.refreshToken) {
+    memoryRefreshToken = vault.refreshToken;
+    await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, vault.refreshToken).catch(() => undefined);
+    return vault.refreshToken;
+  }
+  return null;
 }
 
 export async function saveAuthTokens(accessToken: string | null, refreshToken?: string | null) {
@@ -55,11 +112,16 @@ export async function saveAuthTokens(accessToken: string | null, refreshToken?: 
       await SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY).catch(() => undefined);
     }
   }
+  await writeAuthDiskVault({
+    accessToken,
+    ...(refreshToken !== undefined ? { refreshToken } : {}),
+  });
 }
 
 export async function saveCachedUser(user: OwnUser | null) {
   if (!user) {
     await SecureStore.deleteItemAsync(USER_CACHE_KEY).catch(() => undefined);
+    await writeAuthDiskVault({ user: null });
     return;
   }
   const slimUser: OwnUser = {
@@ -67,10 +129,13 @@ export async function saveCachedUser(user: OwnUser | null) {
     profileImage:
       user.profileImage && user.profileImage.length < 300 ? user.profileImage : undefined,
   };
+  await writeAuthDiskVault({ user: slimUser });
   await SecureStore.setItemAsync(USER_CACHE_KEY, JSON.stringify(slimUser)).catch(() => undefined);
 }
 
 export async function getCachedUser(): Promise<OwnUser | null> {
+  const vault = await readAuthDiskVault();
+  if (vault.user?.id) return vault.user;
   const raw = await SecureStore.getItemAsync(USER_CACHE_KEY).catch(() => null);
   if (!raw) return null;
   try {
@@ -148,10 +213,17 @@ export async function refreshMobileAccessToken(): Promise<string | null> {
           }
           return nextAccess;
         } catch (err) {
-          const axiosErr = err as AxiosError;
+          const axiosErr = err as AxiosError<{ error?: { code?: string } }>;
           const status = axiosErr?.response?.status;
+          const errCode = axiosErr?.response?.data?.error?.code;
+          const explicitRevoke =
+            (status === 403 && errCode === 'ACCOUNT_RESTRICTED') ||
+            (status === 401 &&
+              ['SESSION_REVOKED', 'INVALID_REFRESH_TOKEN', 'NO_REFRESH_TOKEN'].includes(
+                errCode || ''
+              ));
           // Only log out when server explicitly invalidates/revokes the refresh session
-          if (status === 401 || status === 403) {
+          if (explicitRevoke) {
             await saveAuthTokens(null, null);
             await saveCachedUser(null);
             onUnauthorizedCallback?.();

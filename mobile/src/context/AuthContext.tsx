@@ -113,16 +113,72 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (cachedUser && (existingAccess || existingRefresh) && active) {
           setUser(cachedUser);
           setIsLoading(false);
+        } else if ((existingAccess || existingRefresh) && active) {
+          // Emergency fallback if OS Keystore missed cache while tokens exist on device
+          try {
+            const rawJwt = existingAccess || existingRefresh || '';
+            const payloadB64 = rawJwt.split('.')[1]?.replace(/-/g, '+').replace(/_/g, '/');
+            if (payloadB64 && typeof globalThis.atob === 'function') {
+              const decoded = JSON.parse(globalThis.atob(payloadB64)) as {
+                sub?: string;
+                role?: 'USER' | 'ADMIN' | 'SUPPORT';
+              };
+              if (decoded.sub) {
+                setUser({
+                  id: decoded.sub,
+                  name: 'FlipZo User',
+                  phone: '',
+                  role: decoded.role || 'USER',
+                  accountStatus: 'ACTIVE',
+                  isAvailable: true,
+                  preferredMeetupArea: '',
+                  verificationStatus: {
+                    emailVerified: true,
+                    phoneVerified: true,
+                    identityVerified: false,
+                    level: 'BASIC',
+                  },
+                  reputation: {
+                    score: 0,
+                    totalRatings: 0,
+                    completedExchanges: 0,
+                    cancelledExchanges: 0,
+                    disputedExchanges: 0,
+                  },
+                  notificationPreferences: {
+                    push: true,
+                    email: true,
+                    nearbyAlerts: true,
+                    chatAlerts: true,
+                  },
+                  blockedUsers: [],
+                  suspiciousFlagsCount: 0,
+                  createdAt: new Date().toISOString(),
+                });
+                setIsLoading(false);
+              }
+            }
+          } catch {
+            // Fall back to /profile hydration below
+          }
         }
 
         void fetchIntegrations();
 
+        let hydrated: OwnUser | null = null;
         if (existingAccess) {
-          await refreshUser();
+          hydrated = await refreshUser();
         } else if (existingRefresh) {
           const nextAccess = await refreshMobileAccessToken();
           if (nextAccess && active) {
-            await refreshUser();
+            hydrated = await refreshUser();
+          }
+        }
+        if (!hydrated && active) {
+          const stillHasTokens = (await getAccessToken()) || (await getRefreshToken());
+          if (stillHasTokens) {
+            await new Promise((r) => setTimeout(r, 3500));
+            if (active) await refreshUser();
           }
         }
       } finally {

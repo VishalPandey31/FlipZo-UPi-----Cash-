@@ -317,7 +317,15 @@ export function ProfileScreen({
           <Ionicons name="refresh" size={16} color={Colors.primary} />
         </Pressable>
 
-        <Pressable onPress={logout} style={styles.logoutBtn}>
+        <Pressable
+          onPress={() =>
+            Alert.alert('Sign Out?', 'Are you sure you want to log out of FlipZo?', [
+              { text: 'Stay Signed In', style: 'cancel' },
+              { text: 'Sign Out', style: 'destructive', onPress: () => void logout() },
+            ])
+          }
+          style={styles.logoutBtn}
+        >
           <Ionicons name="log-out-outline" size={18} color={Colors.danger} />
           <Text style={styles.logoutText}>Sign Out</Text>
         </Pressable>
