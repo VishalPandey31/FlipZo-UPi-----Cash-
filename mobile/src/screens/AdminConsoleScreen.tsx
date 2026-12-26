@@ -23,7 +23,13 @@ import { downloadAndOpenComplaintPdf } from '../utils/complaintPdf';
 interface KycSubmission {
   _id: string;
   status: string;
-  userId?: { _id?: string; name?: string; phone?: string; email?: string };
+  userId?: {
+    _id?: string;
+    name?: string;
+    phone?: string;
+    email?: string;
+    accountStatus?: 'ACTIVE' | 'SUSPENDED' | 'BANNED';
+  };
   kycSummary?: {
     legalName?: string;
     maskedAadhaar?: string;
@@ -98,7 +104,17 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
         errors.push(getApiErrorMessage(ovRes.reason));
       }
       if (kycRes.status === 'fulfilled') {
-        setSubmissions(kycRes.value.data?.data?.submissions || []);
+        const rawList: KycSubmission[] = kycRes.value.data?.data?.submissions || [];
+        const seen = new Set<string>();
+        setSubmissions(
+          rawList.filter((item) => {
+            const uid = item.userId?._id;
+            if (!uid) return true;
+            if (seen.has(uid)) return false;
+            seen.add(uid);
+            return true;
+          })
+        );
       } else {
         errors.push(getApiErrorMessage(kycRes.reason));
       }
@@ -149,6 +165,45 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
     } finally {
       setBusyId(null);
     }
+  };
+
+  const toggleBlockUser = (targetUserId: string, label: string, currentStatus?: string) => {
+    if (busyId) return;
+    const isBlocked = currentStatus === 'BANNED' || currentStatus === 'SUSPENDED';
+    Alert.alert(
+      isBlocked ? `Unblock ${label}?` : `Block ${label}?`,
+      isBlocked
+        ? 'This user will regain access to FlipZo and matchmaking.'
+        : 'This user will immediately be blocked from logging in, KYC, and trading.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: isBlocked ? 'Unblock User' : 'Block User',
+          style: isBlocked ? 'default' : 'destructive',
+          onPress: () => {
+            void (async () => {
+              setErr('');
+              setMsg('');
+              setBusyId(targetUserId);
+              try {
+                await api.patch(`/admin/users/${targetUserId}/status`, {
+                  accountStatus: isBlocked ? 'ACTIVE' : 'BANNED',
+                  reason: isBlocked
+                    ? 'Unblocked by Admin via KYC console.'
+                    : 'Blocked by Admin via KYC console.',
+                });
+                setMsg(isBlocked ? `${label} unblocked.` : `${label} blocked.`);
+                await loadAdmin();
+              } catch (e) {
+                setErr(getApiErrorMessage(e));
+              } finally {
+                setBusyId(null);
+              }
+            })();
+          },
+        },
+      ]
+    );
   };
 
   const openAsset = async (
@@ -337,14 +392,21 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
             </Pressable>
           </View>
         ) : tab === 'kyc' ? (
-          submissions.map((s) => (
-            <View key={s._id} style={styles.card}>
-              <View style={styles.cardHead}>
-                <Text style={styles.cardTitle}>
-                  {s.kycSummary?.legalName || s.userId?.name || 'User'}
-                </Text>
-                <Text style={styles.statusChip}>{s.status}</Text>
-              </View>
+          submissions.map((s) => {
+            const targetUid = s.userId?._id;
+            const userLabel = s.kycSummary?.legalName || s.userId?.name || 'User';
+            const isBlocked =
+              s.userId?.accountStatus === 'BANNED' || s.userId?.accountStatus === 'SUSPENDED';
+
+            return (
+              <View key={s._id} style={styles.card}>
+                <View style={styles.cardHead}>
+                  <Text style={styles.cardTitle}>{userLabel}</Text>
+                  <View style={styles.chipRow}>
+                    {isBlocked ? <Text style={styles.blockedChip}>BLOCKED</Text> : null}
+                    <Text style={styles.statusChip}>{s.status}</Text>
+                  </View>
+                </View>
               <Text style={styles.meta}>
                 {s.userId?.phone || ''} · {s.userId?.email || ''}
               </Text>
@@ -423,8 +485,30 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
                   </View>
                 </>
               )}
+
+              {targetUid ? (
+                <Pressable
+                  onPress={() => void toggleBlockUser(targetUid, userLabel, s.userId?.accountStatus)}
+                  disabled={busyId === targetUid}
+                  style={isBlocked ? styles.unblockBtn : styles.blockBtn}
+                >
+                  <Ionicons
+                    name={isBlocked ? 'lock-open-outline' : 'ban-outline'}
+                    size={15}
+                    color="#FFF"
+                  />
+                  <Text style={styles.btnText}>
+                    {busyId === targetUid
+                      ? 'Updating...'
+                      : isBlocked
+                        ? 'Unblock User'
+                        : 'Block User'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
-          ))
+            );
+          })
         ) : (
           <View style={{ gap: 12 }}>
             <View style={styles.searchBarWrap}>
@@ -582,6 +666,16 @@ const styles = StyleSheet.create({
   cardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   cardTitle: { flex: 1, fontSize: 14, fontWeight: '900', color: Colors.navy },
   statusChip: { fontSize: 10, fontWeight: '900', color: Colors.primaryDark, backgroundColor: Colors.primaryLight, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 99 },
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  blockedChip: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#991B1B',
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 99,
+  },
   meta: { fontSize: 12, color: Colors.textMuted },
   assetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
   assetBtn: { backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
@@ -590,6 +684,26 @@ const styles = StyleSheet.create({
   actionRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
   approveBtn: { flex: 1, backgroundColor: '#10B981', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
   rejectBtn: { flex: 1, backgroundColor: '#E11D48', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  blockBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#334155',
+    borderRadius: 10,
+    paddingVertical: 10,
+    marginTop: 2,
+  },
+  unblockBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#0284C7',
+    borderRadius: 10,
+    paddingVertical: 10,
+    marginTop: 2,
+  },
   btnText: { color: '#FFF', fontWeight: '800', fontSize: 12 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.94)', justifyContent: 'center', alignItems: 'center', padding: 16 },
   modalHeader: {

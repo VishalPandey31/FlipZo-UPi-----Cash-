@@ -511,6 +511,13 @@ export async function submitFullProductionKyc(req: Request, res: Response): Prom
   const canAutoApprove = env.NODE_ENV === 'test' || (panResult.verifiedViaProvider && visionResult.passed);
   const submissionStatus = canAutoApprove ? 'APPROVED' : 'PENDING';
 
+  // Ensure double-taps or retries never leave duplicate PENDING cards for the same user
+  await VerificationSubmission.deleteMany({
+    userId: req.user!._id,
+    type: { $in: ['IDENTITY_KYC', 'FULL_KYC'] },
+    status: 'PENDING',
+  });
+
   const submission = await VerificationSubmission.create({
     userId: req.user!._id,
     type: 'FULL_KYC',

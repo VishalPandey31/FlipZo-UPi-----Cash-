@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { BlacklistEntry } from '../models/BlacklistEntry.js';
 import { ExchangeRecord } from '../models/ExchangeRecord.js';
 import { ExchangeRequest } from '../models/ExchangeRequest.js';
 import { Match } from '../models/Match.js';
@@ -150,6 +151,11 @@ export async function updateUserAccountStatus(req: Request, res: Response): Prom
       userId: target._id,
       reason: reason || `Admin marked account as ${accountStatus}`,
     });
+  } else if (accountStatus === 'ACTIVE') {
+    await BlacklistEntry.updateMany(
+      { sourceUserId: target._id, active: true },
+      { $set: { active: false } }
+    );
   }
 
   await recordAuditLog({
@@ -178,7 +184,17 @@ export async function listVerificationSubmissions(req: Request, res: Response): 
     .limit(50)
     .populate('userId', 'name email phone boundUpiId verifiedLegalName verificationStatus accountStatus');
 
-  const submissions = docs.map((doc) => {
+  const seenUserIds = new Set<string>();
+  const uniqueDocs = docs.filter((doc) => {
+    const pop = doc.userId as { _id?: Types.ObjectId } | Types.ObjectId | undefined;
+    const uid = (pop && typeof pop === 'object' && '_id' in pop ? pop._id : doc.userId)?.toString();
+    if (!uid) return true;
+    if (seenUserIds.has(uid)) return false;
+    seenUserIds.add(uid);
+    return true;
+  });
+
+  const submissions = uniqueDocs.map((doc) => {
     const obj = doc.toObject();
     const snap = obj.encryptedKycSnapshot;
     const populatedUser = obj.userId as { name?: string } | undefined;
