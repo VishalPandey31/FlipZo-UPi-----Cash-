@@ -89,7 +89,20 @@ export function ProfileScreen({
     setRefreshing(false);
   };
 
-  const handleSaveStudioAvatar = async (imageDataUrl: string) => {
+  const isPhotoLocked = Boolean(user?.profilePhotoLocked || user?.profileImage);
+
+  const openOneTimeAvatarStudio = () => {
+    if (isPhotoLocked) {
+      Alert.alert(
+        'Profile Photo Locked 🔒',
+        'For security, a FlipZo profile photo can only be added once so peers can verify your real face during meetups.'
+      );
+      return;
+    }
+    setAvatarStudioOpen(true);
+  };
+
+  const commitAvatarUpload = async (imageDataUrl: string) => {
     setAvatarBusy(true);
     setProfileNotice('');
     try {
@@ -110,12 +123,33 @@ export function ProfileScreen({
       await refreshUser();
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       setAvatarStudioOpen(false);
-      setProfileNotice('Profile photo updated! ✨');
+      setProfileNotice('Profile photo saved & permanently locked! 🔒');
     } catch (e) {
       Alert.alert('Upload Failed', getApiErrorMessage(e));
     } finally {
       setAvatarBusy(false);
     }
+  };
+
+  const handleSaveStudioAvatar = async (imageDataUrl: string) => {
+    if (isPhotoLocked) {
+      Alert.alert('Locked', 'Profile photo is already locked and cannot be changed.');
+      setAvatarStudioOpen(false);
+      return;
+    }
+    Alert.alert(
+      'Lock Profile Photo Permanently?',
+      'You can set your profile photo ONLY ONCE. Peers will match your live face against this photo at every meetup. Make sure your real face is clearly visible!',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Yes, Lock Photo 🔒',
+          onPress: () => {
+            void commitAvatarUpload(imageDataUrl);
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -127,7 +161,7 @@ export function ProfileScreen({
         <Text style={styles.pageHeader}>My Profile</Text>
         <View style={styles.profileCard}>
           <Pressable
-            onPress={() => setAvatarStudioOpen(true)}
+            onPress={openOneTimeAvatarStudio}
             disabled={avatarBusy}
             style={styles.avatarRingOuter}
           >
@@ -143,15 +177,25 @@ export function ProfileScreen({
               ) : (
                 <Text style={styles.avatarText}>{(user?.name?.[0] || 'F').toUpperCase()}</Text>
               )}
-              <View style={styles.camBadge}>
-                <Ionicons name="sparkles" size={11} color="#FFF" />
+              <View style={[styles.camBadge, isPhotoLocked && { backgroundColor: Colors.success }]}>
+                <Ionicons name={isPhotoLocked ? 'lock-closed' : 'camera'} size={11} color="#FFF" />
               </View>
             </View>
           </Pressable>
-          <Pressable onPress={() => setAvatarStudioOpen(true)} style={styles.editAvatarPill}>
-            <Ionicons name="camera-outline" size={13} color={Colors.primaryDark} />
-            <Text style={styles.editAvatarPillText}>
-              {user?.profileImage ? 'Customize Avatar Studio' : 'Add Creative Profile Photo'}
+          <Pressable
+            onPress={openOneTimeAvatarStudio}
+            style={[
+              styles.editAvatarPill,
+              isPhotoLocked && { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0', borderWidth: 1 },
+            ]}
+          >
+            <Ionicons
+              name={isPhotoLocked ? 'lock-closed' : 'camera-outline'}
+              size={13}
+              color={isPhotoLocked ? '#047857' : Colors.primaryDark}
+            />
+            <Text style={[styles.editAvatarPillText, isPhotoLocked && { color: '#047857' }]}>
+              {isPhotoLocked ? 'Profile Photo Locked 🔒 (Permanent)' : 'Add Profile Photo (One-Time Only)'}
             </Text>
           </Pressable>
           <View style={{ alignItems: 'center' }}>

@@ -156,31 +156,108 @@ function parseImageDataUrl(dataUrl: string): ParsedImageData {
 
 interface GeminiFaceResult {
   faceDetected: boolean;
+  matchesProfilePhoto: boolean;
   matchesBlacklist: boolean;
+  handoverContextVisible: boolean;
   reason: string;
+}
+
+export interface PeerFaceTestSimulation {
+  faceDetected?: boolean;
+  matchesProfilePhoto?: boolean;
+  handoverContextVisible?: boolean;
+}
+
+async function resolveProfilePhotoData(
+  profileImage?: string
+): Promise<{ mimeType: string; base64Data: string } | null> {
+  if (!profileImage || !profileImage.trim()) return null;
+  const trimmed = profileImage.trim();
+  if (trimmed.startsWith('data:image/')) {
+    try {
+      const parsed = parseImageDataUrl(trimmed);
+      return { mimeType: parsed.mimeType, base64Data: parsed.base64Data };
+    } catch {
+      return null;
+    }
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const resp = await fetch(trimmed, { signal: AbortSignal.timeout(7000) });
+      if (!resp.ok) return null;
+      const arr = await resp.arrayBuffer();
+      if (arr.byteLength === 0 || arr.byteLength > 3_600_000) return null;
+      const ct = (resp.headers.get('content-type') || 'image/jpeg').split(';')[0].toLowerCase();
+      const mimeType =
+        ct === 'image/png' || ct === 'image/webp' || ct === 'image/jpeg' ? ct : 'image/jpeg';
+      return {
+        mimeType,
+        base64Data: Buffer.from(arr).toString('base64'),
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 async function analyzeFaceWithGemini(params: {
   captured: ParsedImageData;
+  profilePhoto: { mimeType: string; base64Data: string } | null;
   blacklistImages: Array<{ mimeType: string; base64Data: string }>;
+  captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
+  agreedAmount?: number;
+  testSimulation?: PeerFaceTestSimulation;
 }): Promise<GeminiFaceResult | null> {
+  if (env.NODE_ENV === 'test' && params.testSimulation) {
+    return {
+      faceDetected: params.testSimulation.faceDetected ?? true,
+      matchesProfilePhoto: params.testSimulation.matchesProfilePhoto ?? true,
+      matchesBlacklist: false,
+      handoverContextVisible: params.testSimulation.handoverContextVisible ?? true,
+      reason: 'Automated face-matching test simulation',
+    };
+  }
   if (!env.GEMINI_API_KEY || env.NODE_ENV === 'test') return null;
 
   try {
+    const contextDesc =
+      params.captureContext === 'FACE_AND_CASH'
+        ? `physical INR ${params.agreedAmount ?? ''} cash notes held by the peer`
+        : params.captureContext === 'FACE_AND_UPI_TRANSFER'
+          ? `peer's phone screen showing INR ${params.agreedAmount ?? ''} UPI money transfer`
+          : 'in-person Cash/UPI meetup context';
+
+    const promptLines = [
+      'You are FlipZo anti-fraud face & meetup identity AI.',
+      `Image 1 is a live camera photo captured at a meetup showing the peer (${contextDesc}).`,
+    ];
+
+    let nextImgIdx = 2;
+    if (params.profilePhoto) {
+      promptLines.push(
+        `Image ${nextImgIdx} is this user's permanently locked FlipZo Profile Photo (ignore any decorative circular border/glow ring or different background/lighting; compare actual facial features).`
+      );
+      nextImgIdx += 1;
+    }
+    if (params.blacklistImages.length > 0) {
+      promptLines.push(
+        `Images ${nextImgIdx}..${nextImgIdx + params.blacklistImages.length - 1} are reference face photos of previously banned FlipZo fraudsters.`
+      );
+    }
+
+    promptLines.push(
+      'Respond strictly in JSON with keys: {"faceDetected": boolean, "matchesProfilePhoto": boolean, "matchesBlacklist": boolean, "handoverContextVisible": boolean, "reason": "short 1-sentence plain English summary"}.',
+      'Set faceDetected=false if Image 1 has no clear visible human face or is blank/dark/obscured.',
+      params.profilePhoto
+        ? `Set matchesProfilePhoto=true ONLY if the person in Image 1 clearly matches the person in Image 2 (the Profile Photo); set matchesProfilePhoto=false if it is a different person.`
+        : 'Set matchesProfilePhoto=true since no profile photo was provided.',
+      `Set handoverContextVisible=true if ${contextDesc} is visible alongside the person (false otherwise).`,
+      'Set matchesBlacklist=true ONLY if Image 1 clearly shows the same person as one of the banned fraudster images.'
+    );
+
     const parts: Array<Record<string, unknown>> = [
-      {
-        text: [
-          'You are FlipZo anti-fraud face verification AI.',
-          'Image 1 is a live camera photo of a peer at an in-person Cash/UPI meetup.',
-          params.blacklistImages.length > 0
-            ? `Images 2..${params.blacklistImages.length + 1} are reference face photos of previously banned FlipZo fraudsters.`
-            : 'There are no prior banned face snapshots provided.',
-          'Respond strictly in JSON with keys:',
-          '{"faceDetected": boolean, "matchesBlacklist": boolean, "reason": "short summary"}',
-          'Set faceDetected=false if Image 1 has no clear visible human face or is blank/dark/obscured.',
-          'Set matchesBlacklist=true ONLY if Image 1 clearly shows the same person as one of the banned fraudster images.',
-        ].join(' '),
-      },
+      { text: promptLines.join(' ') },
       {
         inlineData: {
           mimeType: params.captured.mimeType,
@@ -188,6 +265,15 @@ async function analyzeFaceWithGemini(params: {
         },
       },
     ];
+
+    if (params.profilePhoto) {
+      parts.push({
+        inlineData: {
+          mimeType: params.profilePhoto.mimeType,
+          base64Data: params.profilePhoto.base64Data,
+        },
+      });
+    }
 
     for (const ref of params.blacklistImages) {
       parts.push({
@@ -199,7 +285,7 @@ async function analyzeFaceWithGemini(params: {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const timeout = setTimeout(() => controller.abort(), 14000);
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${env.GEMINI_API_KEY}`,
       {
@@ -226,13 +312,20 @@ async function analyzeFaceWithGemini(params: {
 
     const parsed = JSON.parse(rawText) as {
       faceDetected?: boolean;
+      matchesProfilePhoto?: boolean;
       matchesBlacklist?: boolean;
+      handoverContextVisible?: boolean;
       reason?: string;
     };
     return {
       faceDetected: Boolean(parsed.faceDetected),
+      matchesProfilePhoto:
+        params.profilePhoto && parsed.matchesProfilePhoto !== undefined
+          ? Boolean(parsed.matchesProfilePhoto)
+          : true,
       matchesBlacklist: Boolean(parsed.matchesBlacklist),
-      reason: String(parsed.reason || 'AI visual check completed').slice(0, 300),
+      handoverContextVisible: Boolean(parsed.handoverContextVisible),
+      reason: String(parsed.reason || 'AI visual face check completed').slice(0, 300),
     };
   } catch {
     return null;
@@ -240,18 +333,21 @@ async function analyzeFaceWithGemini(params: {
 }
 
 /**
- * Verifies a captured peer meetup photo against FlipZo's fraud blacklist & Gemini Vision AI,
- * flags ban-evaders immediately, and records mutual verification status on ExchangeRecord.
+ * Verifies a captured peer meetup photo against the peer's locked profile photo,
+ * FlipZo's fraud blacklist & Gemini Vision AI, and records mutual verification status.
  */
 export async function verifyAndSavePeerFaceCheck(params: {
   record: IExchangeRecord;
   capturedByUserId: Types.ObjectId;
   subjectUser: IUser;
   imageDataUrl: string;
+  captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
   ipAddress?: string;
+  testSimulation?: PeerFaceTestSimulation;
 }) {
   const captured = parseImageDataUrl(params.imageDataUrl);
   const subjectWithSecret = await User.findById(params.subjectUser._id).select('+kycFingerprint');
+  const subjectProfilePhoto = await resolveProfilePhotoData(subjectWithSecret?.profileImage);
 
   const blacklistEntries = await BlacklistEntry.find({ active: true })
     .sort({ updatedAt: -1 })
@@ -277,8 +373,14 @@ export async function verifyAndSavePeerFaceCheck(params: {
     return false;
   });
 
-  // 2. Multimodal Gemini Vision check against up to 4 banned face snapshots (in live mode)
-  let confidenceNote = `Checked against ${checkedCount} FlipZo fraud blacklist record(s) — no past negative record found.`;
+  // 2. Multimodal Gemini Vision check: match against locked Profile Photo + fraud blacklist
+  let confidenceNote = subjectProfilePhoto
+    ? `Checked against ${params.subjectUser.name}'s locked profile photo & ${checkedCount} fraud blacklist record(s).`
+    : `Checked against ${checkedCount} FlipZo fraud blacklist record(s) — peer profile photo not set yet.`;
+  let profileMismatch = false;
+  let profileMatchChecked = Boolean(subjectProfilePhoto);
+  let handoverContextVisible: boolean | undefined = undefined;
+
   if (!blacklistMatchedEntry) {
     const blacklistSnapshots: Array<{ mimeType: string; base64Data: string }> = [];
     for (const entry of blacklistEntries) {
@@ -292,13 +394,18 @@ export async function verifyAndSavePeerFaceCheck(params: {
 
     const aiResult = await analyzeFaceWithGemini({
       captured,
+      profilePhoto: subjectProfilePhoto,
       blacklistImages: blacklistSnapshots,
+      captureContext: params.captureContext,
+      agreedAmount: params.record.agreedAmount,
+      testSimulation: params.testSimulation,
     });
 
     if (aiResult) {
+      handoverContextVisible = aiResult.handoverContextVisible;
       if (!aiResult.faceDetected) {
         throw new AppError(
-          `Clear human face not detected in photo (${aiResult.reason}). Ask your peer to face the camera in clear light.`,
+          `Clear human face not detected in photo (${aiResult.reason}). Ask ${params.subjectUser.name} to look straight into the camera.`,
           400,
           'NO_FACE_DETECTED'
         );
@@ -306,8 +413,14 @@ export async function verifyAndSavePeerFaceCheck(params: {
       if (aiResult.matchesBlacklist) {
         blacklistMatchedEntry = blacklistEntries[0];
         confidenceNote = `AI Vision flagged match with FlipZo banned fraud database: ${aiResult.reason}`;
+      } else if ((subjectProfilePhoto || params.testSimulation?.matchesProfilePhoto === false) && !aiResult.matchesProfilePhoto) {
+        profileMismatch = true;
+        profileMatchChecked = true;
+        confidenceNote = `FACE MISMATCH: Live person does NOT match ${params.subjectUser.name}'s profile photo (${aiResult.reason}).`;
       } else {
-        confidenceNote = `AI Vision liveness & ${checkedCount}-record blacklist check passed (${aiResult.reason}).`;
+        confidenceNote = subjectProfilePhoto
+          ? `Face Matched Profile Photo ✅ (${aiResult.reason})`
+          : `Live face check passed (${aiResult.reason})`;
       }
     }
   } else {
@@ -315,7 +428,11 @@ export async function verifyAndSavePeerFaceCheck(params: {
   }
 
   const now = new Date();
-  const status: 'CLEAR' | 'BLACKLIST_MATCH' = blacklistMatchedEntry ? 'BLACKLIST_MATCH' : 'CLEAR';
+  const status: 'CLEAR' | 'BLACKLIST_MATCH' | 'PROFILE_MISMATCH' = blacklistMatchedEntry
+    ? 'BLACKLIST_MATCH'
+    : profileMismatch
+      ? 'PROFILE_MISMATCH'
+      : 'CLEAR';
 
   // Replace previous capture from the same verifier for this subject if re-captured
   params.record.faceChecks = params.record.faceChecks.filter(
@@ -332,10 +449,53 @@ export async function verifyAndSavePeerFaceCheck(params: {
     imageUrl: params.imageDataUrl,
     imageHash: captured.imageHash,
     status,
+    captureContext: params.captureContext,
+    matchedProfilePhoto: profileMatchChecked ? !profileMismatch : undefined,
     confidenceNote,
     checkedAgainstBlacklistCount: checkedCount,
     verifiedAt: now,
   });
+
+  if (status === 'PROFILE_MISMATCH') {
+    params.record.mutualFaceVerified = false;
+    await params.record.save();
+
+    emitToMatchRoom(params.record.matchId.toString(), 'exchange:completion_updated', {
+      matchId: params.record.matchId.toString(),
+      mutualFaceVerified: false,
+      profileMismatch: true,
+    });
+
+    await createAndDispatchNotification({
+      userId: params.capturedByUserId,
+      type: 'SAFETY_UPDATE',
+      title: 'FACE MISMATCH ALERT!',
+      body: `The person in the camera does NOT match ${params.subjectUser.name}'s locked profile photo. Do NOT hand over cash or send UPI!`,
+      data: { matchId: params.record.matchId.toString(), status: 'PROFILE_MISMATCH' },
+    });
+
+    await recordAuditLog({
+      actorId: params.capturedByUserId,
+      action: 'PEER_FACE_PROFILE_MISMATCH',
+      targetType: 'ExchangeRecord',
+      targetId: params.record._id.toString(),
+      metadata: {
+        subjectUserId: params.subjectUser._id.toString(),
+        confidenceNote,
+      },
+      ipAddress: params.ipAddress,
+    });
+
+    return {
+      status,
+      faceMatched: false,
+      handoverContextVisible,
+      mutualFaceVerified: false,
+      checkedAgainstBlacklistCount: checkedCount,
+      warning: `FACE NOT MATCHED! The person in the photo does NOT match ${params.subjectUser.name}'s Profile Photo. Do NOT hand over cash or send UPI — cancel or report fraud immediately!`,
+      exchangeRecord: params.record,
+    };
+  }
 
   if (status === 'BLACKLIST_MATCH') {
     params.record.mutualFaceVerified = false;
@@ -424,10 +584,14 @@ export async function verifyAndSavePeerFaceCheck(params: {
 
   return {
     status,
+    faceMatched: true,
+    matchedProfilePhoto: profileMatchChecked,
+    handoverContextVisible,
     mutualFaceVerified: mutualClear,
     checkedAgainstBlacklistCount: checkedCount,
-    message:
-      'Verification Clear: No prior fraud or negative record was found for this user in FlipZo’s blacklist database (genuine peer screening passed). Note: Please still verify your bank SMS credit and physical currency notes carefully and transfer at your own risk.',
+    message: subjectProfilePhoto
+      ? `Face Matched! ${params.subjectUser.name}'s live face matches their locked Profile Photo (real verified user).`
+      : `Live face & handover photo verified against FlipZo fraud database (Peer has no Profile Photo locked yet).`,
     exchangeRecord: params.record,
   };
 }

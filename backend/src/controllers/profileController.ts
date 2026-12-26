@@ -70,6 +70,17 @@ export async function updateOwnProfile(req: Request, res: Response): Promise<voi
 }
 
 export async function uploadProfileAvatar(req: Request, res: Response): Promise<void> {
+  if (
+    req.user!.profilePhotoLocked ||
+    (req.user!.profileImage && req.user!.profileImage.trim().length > 0)
+  ) {
+    throw new AppError(
+      'Profile photo can only be uploaded once and is permanently locked so peers can verify your face at meetups.',
+      403,
+      'PROFILE_PHOTO_LOCKED'
+    );
+  }
+
   const allowed = ['image/jpeg', 'image/png', 'image/webp'];
   let buffer: Buffer | null = null;
   let mimetype = '';
@@ -115,12 +126,14 @@ export async function uploadProfileAvatar(req: Request, res: Response): Promise<
   });
 
   req.user!.profileImage = stored.url;
+  req.user!.profilePhotoLocked = true;
   await req.user!.save();
 
   res.json({
     success: true,
     data: {
       profileImage: stored.url,
+      profilePhotoLocked: true,
       storageProvider: stored.provider,
       user: req.user!.toOwnProfile(),
     },

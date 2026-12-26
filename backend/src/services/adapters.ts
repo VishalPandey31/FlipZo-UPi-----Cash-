@@ -734,30 +734,36 @@ export async function storeUploadedFile(params: {
 }): Promise<{ url: string; provider: 'cloudinary' | 'local' }> {
   const status = getIntegrationStatus();
 
-  if (status.fileStorage.configured) {
-    // Signed Cloudinary upload via multipart form
-    const timestamp = Math.floor(Date.now() / 1000);
-    const folder = `cashconnect/${params.folder}`;
-    const signaturePayload = `folder=${folder}&timestamp=${timestamp}${env.CLOUDINARY_API_SECRET}`;
-    const signature = crypto.createHash('sha1').update(signaturePayload).digest('hex');
+  if (status.fileStorage.provider === 'cloudinary' && env.NODE_ENV !== 'test') {
+    try {
+      // Signed Cloudinary upload via multipart form
+      const timestamp = Math.floor(Date.now() / 1000);
+      const folder = `cashconnect/${params.folder}`;
+      const signaturePayload = `folder=${folder}&timestamp=${timestamp}${env.CLOUDINARY_API_SECRET}`;
+      const signature = crypto.createHash('sha1').update(signaturePayload).digest('hex');
 
-    const form = new FormData();
-    const blob = new Blob([new Uint8Array(params.buffer)], { type: params.mimetype });
-    form.append('file', blob);
-    form.append('api_key', env.CLOUDINARY_API_KEY);
-    form.append('timestamp', String(timestamp));
-    form.append('folder', folder);
-    form.append('signature', signature);
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(params.buffer)], { type: params.mimetype });
+      form.append('file', blob);
+      form.append('api_key', env.CLOUDINARY_API_KEY);
+      form.append('timestamp', String(timestamp));
+      form.append('folder', folder);
+      form.append('signature', signature);
 
-    const resp = await fetch(
-      `https://api.cloudinary.com/v1_1/${env.CLOUDINARY_CLOUD_NAME}/image/upload`,
-      { method: 'POST', body: form }
-    );
-    if (resp.ok) {
-      const json = (await resp.json()) as { secure_url: string };
-      return { url: json.secure_url, provider: 'cloudinary' };
+      const resp = await fetch(
+        `https://api.cloudinary.com/v1_1/${env.CLOUDINARY_CLOUD_NAME}/image/upload`,
+        { method: 'POST', body: form, signal: AbortSignal.timeout(10000) }
+      );
+      if (resp.ok) {
+        const json = (await resp.json()) as { secure_url: string };
+        return { url: json.secure_url, provider: 'cloudinary' };
+      }
+      logger.warn('[StorageAdapter] Cloudinary upload failed, falling back to local storage');
+    } catch (err) {
+      logger.warn('[StorageAdapter] Cloudinary request error, falling back to local storage', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-    logger.warn('[StorageAdapter] Cloudinary upload failed, falling back to local disk');
   }
 
   if (params.folder === 'profiles') {

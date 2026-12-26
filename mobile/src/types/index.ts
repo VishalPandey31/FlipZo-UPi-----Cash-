@@ -25,6 +25,7 @@ export interface PublicUser {
   verifiedLegalName?: string;
   boundUpiId?: string;
   profileImage?: string;
+  profilePhotoLocked?: boolean;
   verificationStatus: VerificationStatus;
   isAvailable: boolean;
   preferredMeetupArea: string;
@@ -155,6 +156,9 @@ export interface ExchangeRecordItem {
     subjectUserId: string;
     capturedByUserId: string;
     status: string;
+    captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
+    matchedProfilePhoto?: boolean;
+    confidenceNote?: string;
   }>;
   exchangeProofs?: Array<{
     proofType: ExchangeProofType;

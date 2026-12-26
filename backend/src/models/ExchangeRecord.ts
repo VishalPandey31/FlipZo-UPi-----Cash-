@@ -98,6 +98,8 @@ export interface IFaceCheckRecord {
   imageUrl: string;
   imageHash: string;
   status: 'CLEAR' | 'BLACKLIST_MATCH' | 'PROFILE_MISMATCH' | 'NO_FACE_DETECTED';
+  captureContext?: 'FACE_AND_CASH' | 'FACE_AND_UPI_TRANSFER';
+  matchedProfilePhoto?: boolean;
   confidenceNote: string;
   checkedAgainstBlacklistCount: number;
   verifiedAt: Date;
@@ -241,6 +243,11 @@ const faceCheckSchema = new Schema<IFaceCheckRecord>(
       enum: ['CLEAR', 'BLACKLIST_MATCH', 'PROFILE_MISMATCH', 'NO_FACE_DETECTED'],
       required: true,
     },
+    captureContext: {
+      type: String,
+      enum: ['FACE_AND_CASH', 'FACE_AND_UPI_TRANSFER'],
+    },
+    matchedProfilePhoto: { type: Boolean },
     confidenceNote: { type: String, default: '', maxlength: 400 },
     checkedAgainstBlacklistCount: { type: Number, default: 0 },
     verifiedAt: { type: Date, default: Date.now },

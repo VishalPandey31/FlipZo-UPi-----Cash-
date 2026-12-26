@@ -11,6 +11,7 @@ export interface IUser extends Document {
   phone: string;
   passwordHash: string;
   profileImage?: string;
+  profilePhotoLocked?: boolean;
   role: UserRole;
   verificationStatus: {
     emailVerified: boolean;
@@ -80,6 +81,7 @@ export interface PublicUserProfile {
   verifiedLegalName?: string;
   boundUpiId?: string;
   profileImage?: string;
+  profilePhotoLocked?: boolean;
   verificationStatus: IUser['verificationStatus'];
   isAvailable: boolean;
   preferredMeetupArea: string;
@@ -111,6 +113,7 @@ const userSchema = new Schema<IUser>(
     phone: { type: String, required: true, unique: true, trim: true },
     passwordHash: { type: String, required: true, select: false },
     profileImage: { type: String, default: '' },
+    profilePhotoLocked: { type: Boolean, default: false },
     role: { type: String, enum: ['USER', 'ADMIN', 'SUPPORT'], default: 'USER' },
     verificationStatus: {
       emailVerified: { type: Boolean, default: false },
@@ -187,6 +190,9 @@ userSchema.methods.toPublicProfile = function (this: IUser): PublicUserProfile {
     ...(this.verifiedLegalName ? { verifiedLegalName: this.verifiedLegalName } : {}),
     ...(this.boundUpiId ? { boundUpiId: this.boundUpiId } : {}),
     profileImage: this.profileImage || undefined,
+    profilePhotoLocked: Boolean(
+      this.profilePhotoLocked || (this.profileImage && this.profileImage.trim().length > 0)
+    ),
     verificationStatus: this.verificationStatus,
     isAvailable: this.isAvailable,
     preferredMeetupArea: this.preferredMeetupArea,

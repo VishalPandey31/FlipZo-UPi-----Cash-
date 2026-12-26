@@ -90,8 +90,16 @@ export const freezeFraudSchema = z.object({
 
 export const verifyPeerFaceSchema = z.object({
   imageDataUrl: z.string().trim().min(30, 'Live camera face capture required'),
+  captureContext: z.enum(['FACE_AND_CASH', 'FACE_AND_UPI_TRANSFER']).optional(),
   latitude: z.coerce.number().min(-90).max(90).optional(),
   longitude: z.coerce.number().min(-180).max(180).optional(),
+  testSimulation: z
+    .object({
+      faceDetected: z.boolean().optional(),
+      matchesProfilePhoto: z.boolean().optional(),
+      handoverContextVisible: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 export const disputeExchangeSchema = z.object({
@@ -302,6 +310,18 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
       'Please verify the 4-digit Meetup OTP face-to-face before confirming exchange completion.',
       400,
       'MEETUP_OTP_REQUIRED'
+    );
+  }
+
+  if (
+    record.faceChecks.some(
+      (fc) => fc.status === 'BLACKLIST_MATCH' || fc.status === 'PROFILE_MISMATCH'
+    )
+  ) {
+    throw new AppError(
+      'Face check failed or mismatched the peer’s profile photo. Freeze/Cancel exchange — do not confirm.',
+      403,
+      'FACE_MISMATCH_BLOCKED'
     );
   }
 
@@ -684,7 +704,9 @@ export async function verifyPeerFaceHandler(req: Request, res: Response): Promis
     throw new AppError('Invalid match ID.', 400, 'INVALID_ID');
   }
 
-  const { imageDataUrl, latitude, longitude } = req.body as z.infer<typeof verifyPeerFaceSchema>;
+  const { imageDataUrl, captureContext, latitude, longitude, testSimulation } = req.body as z.infer<
+    typeof verifyPeerFaceSchema
+  >;
   const userId = req.user!._id;
 
   const record = await ExchangeRecord.findOne({
@@ -723,6 +745,7 @@ export async function verifyPeerFaceHandler(req: Request, res: Response): Promis
       requesterId: matchDoc.requesterId,
       receiverId: matchDoc.receiverId,
       requestIds: matchDoc.requestIds,
+      softWarn: process.env.NODE_ENV !== 'test',
     });
   }
 
@@ -737,11 +760,24 @@ export async function verifyPeerFaceHandler(req: Request, res: Response): Promis
     capturedByUserId: userId,
     subjectUser,
     imageDataUrl,
+    captureContext,
     ipAddress: req.ip,
+    ...(process.env.NODE_ENV === 'test' && testSimulation ? { testSimulation } : {}),
   });
 
-  res.status(result.status === 'BLACKLIST_MATCH' ? 403 : 200).json({
-    success: result.status !== 'BLACKLIST_MATCH',
+  const failed = result.status === 'BLACKLIST_MATCH' || result.status === 'PROFILE_MISMATCH';
+  res.status(failed ? 403 : 200).json({
+    success: !failed,
+    ...(failed
+      ? {
+          error: {
+            code: result.status,
+            message:
+              result.warning ||
+              'Face verification alert: do not continue this exchange.',
+          },
+        }
+      : {}),
     data: result,
   });
 }

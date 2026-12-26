@@ -2445,4 +2445,147 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(verified.body.data.user.verificationStatus.phoneVerified).toBe(true);
     expect(verified.body.data.user.verificationStatus.emailVerified).toBe(true);
   });
+
+  it('24. One-Time Profile Photo Lock & Mutual Meetup Face + Cash/Transfer Profile Matching', async () => {
+    const userA = await signupUser({
+      name: 'Cash Giver A',
+      email: 'faceusera24@test.local',
+      phone: '+919876592401',
+    });
+    const userB = await signupUser({
+      name: 'UPI Sender B',
+      email: 'faceuserb24@test.local',
+      phone: '+919876592402',
+    });
+
+    const avatarA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const avatarB = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    // 1. First profile photo upload succeeds and permanently locks
+    const upA = await request(app)
+      .post('/api/profile/avatar')
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({ imageDataUrl: avatarA });
+    expect(upA.status).toBe(200);
+    expect(upA.body.data.profilePhotoLocked).toBe(true);
+
+    // 2. Second attempt to change profile photo is rejected permanently
+    const upA2 = await request(app)
+      .post('/api/profile/avatar')
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({ imageDataUrl: avatarB });
+    expect(upA2.status).toBe(403);
+    expect(upA2.body.error.code).toBe('PROFILE_PHOTO_LOCKED');
+
+    const upB = await request(app)
+      .post('/api/profile/avatar')
+      .set('Authorization', `Bearer ${userB.token}`)
+      .send({ imageDataUrl: avatarB });
+    expect(upB.status).toBe(200);
+    expect(upB.body.data.profilePhotoLocked).toBe(true);
+
+    // 3. Create & accept INR 500 exchange at meetup spot
+    const reqRes = await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 500,
+        latitude: 19.076,
+        longitude: 72.8777,
+        areaLabel: 'Borivali Station',
+        searchRadiusKm: 5,
+      });
+    expect(reqRes.status).toBe(201);
+
+    const accRes = await request(app)
+      .post(`/api/requests/${reqRes.body.data.request.id}/accept-broadcast`)
+      .set('Authorization', `Bearer ${userB.token}`)
+      .send({ latitude: 19.0761, longitude: 72.8777, areaLabel: 'Borivali Station' });
+    expect(accRes.status).toBe(200);
+    const matchId = accRes.body.data.match.id as string;
+
+    // Verify 4-digit Meetup OTP
+    const matchDetail = await request(app)
+      .get(`/api/matches/${matchId}`)
+      .set('Authorization', `Bearer ${userA.token}`);
+    const otp = matchDetail.body.data.match.meetupOtpCode as string;
+    const otpVerify = await request(app)
+      .post(`/api/matches/${matchId}/verify-meetup-otp`)
+      .set('Authorization', `Bearer ${userB.token}`)
+      .send({ otp, latitude: 19.0761, longitude: 72.8777 });
+    expect(otpVerify.status).toBe(200);
+
+    // 4. User A photographs imposter whose face does NOT match User B's locked profile photo -> 403 block
+    const mismatchRes = await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({
+        imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U',
+        captureContext: 'FACE_AND_UPI_TRANSFER',
+        latitude: 19.076,
+        longitude: 72.8777,
+        testSimulation: {
+          faceDetected: true,
+          matchesProfilePhoto: false,
+          handoverContextVisible: true,
+        },
+      });
+    expect(mismatchRes.status).toBe(403);
+    expect(mismatchRes.body.data.status).toBe('PROFILE_MISMATCH');
+    expect(mismatchRes.body.data.faceMatched).toBe(false);
+    expect(mismatchRes.body.data.mutualFaceVerified).toBe(false);
+
+    // Confirmation is strictly blocked while face mismatch exists
+    const confirmBlocked = await request(app)
+      .post(`/api/exchanges/${matchId}/confirm`)
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({
+        statement: 'Trying to confirm despite mismatch',
+        riskDisclaimerAccepted: true,
+        biometricChallenge: 'mismatch-guard-check-1234',
+        biometricMethod: 'LAN_HOLD_ATTESTATION',
+      });
+    expect(confirmBlocked.status).toBe(403);
+    expect(confirmBlocked.body.error.code).toBe('FACE_MISMATCH_BLOCKED');
+
+    // 5. Real User B + UPI transfer photo matches Profile Photo B; Real User A + Cash photo matches Profile Photo A
+    const matchAtoB = await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${userA.token}`)
+      .send({
+        imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U',
+        captureContext: 'FACE_AND_UPI_TRANSFER',
+        latitude: 19.076,
+        longitude: 72.8777,
+        testSimulation: {
+          faceDetected: true,
+          matchesProfilePhoto: true,
+          handoverContextVisible: true,
+        },
+      });
+    expect(matchAtoB.status).toBe(200);
+    expect(matchAtoB.body.data.status).toBe('CLEAR');
+    expect(matchAtoB.body.data.faceMatched).toBe(true);
+    expect(matchAtoB.body.data.mutualFaceVerified).toBe(false);
+
+    const matchBtoA = await request(app)
+      .post(`/api/exchanges/${matchId}/face-check`)
+      .set('Authorization', `Bearer ${userB.token}`)
+      .send({
+        imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAWgBaAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U',
+        captureContext: 'FACE_AND_CASH',
+        latitude: 19.0761,
+        longitude: 72.8777,
+        testSimulation: {
+          faceDetected: true,
+          matchesProfilePhoto: true,
+          handoverContextVisible: true,
+        },
+      });
+    expect(matchBtoA.status).toBe(200);
+    expect(matchBtoA.body.data.status).toBe('CLEAR');
+    expect(matchBtoA.body.data.faceMatched).toBe(true);
+    expect(matchBtoA.body.data.mutualFaceVerified).toBe(true);
+  });
 });

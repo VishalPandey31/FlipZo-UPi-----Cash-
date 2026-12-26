@@ -6,6 +6,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Keyboard,
   Linking,
   Platform,
@@ -20,7 +21,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CapturedPhoto, NativeCameraModal } from '../components/NativeCameraModal';
 import { NativeMapCanvas } from '../components/NativeMapCanvas';
-import { MAPBOX_PUBLIC_TOKEN } from '../config/env';
+import { MAPBOX_PUBLIC_TOKEN, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { useLiveLocation } from '../context/LocationContext';
 import { useSocket } from '../context/SocketContext';
@@ -90,6 +91,8 @@ export function MatchRoomScreen({
   const [fraudEvidenceDataUrl, setFraudEvidenceDataUrl] = useState('');
   const [fraudCameraOpen, setFraudCameraOpen] = useState(false);
   const [fraudBusy, setFraudBusy] = useState(false);
+  const [faceCameraOpen, setFaceCameraOpen] = useState(false);
+  const [faceChecking, setFaceChecking] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
@@ -328,10 +331,25 @@ export function MatchRoomScreen({
 
   const confirmExchange = async () => {
     if (!match) return;
+    if (faceMismatchAlert) {
+      const warnMsg =
+        'Face did NOT match your peer’s locked Profile Photo! Do NOT complete — cancel or freeze the exchange immediately.';
+      setErr(warnMsg);
+      Alert.alert('Face Mismatch 🚨', warnMsg);
+      return;
+    }
+    if (!bothFacesVerified) {
+      const photoMsg = `First take 1 live photo of ${firstPeerName}'s face + ${
+        isCashGiver ? 'UPI transfer' : 'cash notes'
+      }, and let ${firstPeerName} take 1 photo of you so both accounts verify!`;
+      setErr(photoMsg);
+      Alert.alert('Live Photo Needed 📸', photoMsg);
+      return;
+    }
     if (!match.meetupOtpVerified) {
-      const msgText = 'Verify the 4-digit Meetup OTP in Step 2 above first, then tap Complete Exchange.';
+      const msgText = 'Verify the 4-digit Meetup Code in Step 2 first, then tap Complete Exchange.';
       setErr(msgText);
-      Alert.alert('Enter Meetup OTP First', msgText);
+      Alert.alert('Enter Meetup Code First', msgText);
       return;
     }
     setErr('');
@@ -416,6 +434,41 @@ export function MatchRoomScreen({
     }
   };
 
+  const handleCapturePeerFaceAndHandover = async (photo: CapturedPhoto) => {
+    setFaceCameraOpen(false);
+    if (!match) return;
+    setFaceChecking(true);
+    setErr('');
+    setNotice('');
+    try {
+      const imageDataUrl = photo.base64
+        ? `data:image/jpeg;base64,${photo.base64}`
+        : photo.uri;
+      const gps = await getFreshGps();
+      const captureContext = isCashGiver ? 'FACE_AND_UPI_TRANSFER' : 'FACE_AND_CASH';
+      const res = await api.post(`/exchanges/${matchId}/face-check`, {
+        imageDataUrl,
+        captureContext,
+        ...gps,
+      });
+      const msg =
+        res.data?.data?.message ||
+        `Face Matched! ${firstPeerName} is verified as the real user ✅`;
+      setNotice(msg);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert('Face Matched ✅', msg);
+      await loadRoom();
+    } catch (e) {
+      const errMsg = getApiErrorMessage(e);
+      setErr(errMsg);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
+      Alert.alert('Face Verification Alert 🚨', errMsg);
+      await loadRoom();
+    } finally {
+      setFaceChecking(false);
+    }
+  };
+
   const blockPeer = () => {
     if (!match) return;
     Alert.alert(
@@ -453,7 +506,19 @@ export function MatchRoomScreen({
     (!match.myExchangeRole &&
       ((match.myRole === 'REQUESTER' && match.direction === 'CASH_TO_UPI') ||
         (match.myRole === 'RECEIVER' && match.direction === 'UPI_TO_CASH')));
-  const stepIndex = isTerminal ? 3 : match.meetupOtpVerified ? 2 : 1;
+  const myFaceCheckOfPeer = record?.faceChecks?.find((fc) => fc.capturedByUserId === user?.id);
+  const peerFaceCheckOfMe = record?.faceChecks?.find((fc) => fc.subjectUserId === user?.id);
+  const myPeerFaceVerified = myFaceCheckOfPeer?.status === 'CLEAR';
+  const peerVerifiedMyFace = peerFaceCheckOfMe?.status === 'CLEAR';
+  const faceMismatchAlert =
+    myFaceCheckOfPeer?.status === 'PROFILE_MISMATCH' ||
+    myFaceCheckOfPeer?.status === 'BLACKLIST_MATCH' ||
+    peerFaceCheckOfMe?.status === 'PROFILE_MISMATCH' ||
+    peerFaceCheckOfMe?.status === 'BLACKLIST_MATCH';
+  const bothFacesVerified = Boolean(
+    record?.mutualFaceVerified || (myPeerFaceVerified && peerVerifiedMyFace)
+  );
+  const stepIndex = isTerminal ? 3 : match.meetupOtpVerified && bothFacesVerified ? 2 : 1;
   const meetupCoords = match.meetupPoint?.coordinates;
   const resolvedMyCoords =
     myLiveCoords ||
@@ -534,9 +599,9 @@ export function MatchRoomScreen({
           <View style={styles.card}>
             <View style={styles.stepRow}>
               {[
-                { n: 1, label: 'Meet & Map' },
-                { n: 2, label: '4-Digit OTP' },
-                { n: 3, label: 'Completed' },
+                { n: 1, label: 'Meet' },
+                { n: 2, label: 'Photo + Code' },
+                { n: 3, label: 'Done ✅' },
               ].map((s) => (
                 <View key={s.n} style={styles.stepCol}>
                   <View style={[styles.stepBadge, stepIndex >= s.n && styles.stepBadgeDone]}>
@@ -744,39 +809,158 @@ export function MatchRoomScreen({
             </View>
           )}
 
-          {/* Step 2: 4-Digit Meetup OTP (Works anywhere; GPS warning only if >200m) */}
+          {/* Step 2: Super Easy Face + Cash/Transfer Photo Check & 4-Digit Meetup Code */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Step 2 · 4-Digit Meetup OTP</Text>
-            {match.meetupOtpVerified ? (
-              <Text style={styles.verifiedOtp}>✓ 4-digit Meetup OTP verified</Text>
-            ) : match.myRole === 'REQUESTER' ? (
-              <View style={styles.otpShowBox}>
-                <Text style={styles.meta}>
-                  Share this 4-digit OTP with {firstPeerName} when you meet to unlock completion:
-                </Text>
-                <View style={styles.otpDigitsRow}>
-                  {(match.meetupOtpCode || '••••').split('').slice(0, 4).map((ch, idx) => (
-                    <View key={idx} style={styles.otpDigitTile}>
-                      <Text style={styles.otpDigitText}>{ch}</Text>
-                    </View>
-                  ))}
+            <Text style={styles.cardTitle}>Step 2 · Live Photo Check + Meetup Code</Text>
+
+            {/* A) Ultra-Simple One-Tap Live Photo Verification (Matches Locked Profile Photo!) */}
+            <View
+              style={[
+                styles.easyPhotoBox,
+                faceMismatchAlert
+                  ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }
+                  : myPeerFaceVerified
+                    ? { backgroundColor: '#ECFDF5', borderColor: '#86EFAC' }
+                    : null,
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {resolveMediaUrl(match.counterparty.profileImage) ? (
+                  <Image
+                    source={{ uri: resolveMediaUrl(match.counterparty.profileImage)! }}
+                    style={styles.peerRefThumb}
+                  />
+                ) : (
+                  <View style={styles.peerRefFallback}>
+                    <Text style={{ fontWeight: '900', color: Colors.primaryDark, fontSize: 16 }}>
+                      {firstPeerName[0]?.toUpperCase() || 'P'}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.easyPhotoTitle}>
+                    {isCashGiver
+                      ? `Photo of ${firstPeerName}'s Face + UPI Transfer`
+                      : `Photo of ${firstPeerName}'s Face + ${formatINR(match.agreedAmount)} Cash`}
+                  </Text>
+                  <Text style={styles.easyPhotoSub}>
+                    {isCashGiver
+                      ? `Capture ${firstPeerName}'s face & phone showing ₹${match.agreedAmount} UPI payment together. Auto-matches with their profile photo!`
+                      : `Capture ${firstPeerName}'s face holding the ₹${match.agreedAmount} cash notes together. Auto-matches with their profile photo!`}
+                  </Text>
                 </View>
               </View>
-            ) : (
-              <View style={styles.otpFormRow}>
-                <TextInput
-                  value={otpInput}
-                  onChangeText={setOtpInput}
-                  maxLength={4}
-                  keyboardType="number-pad"
-                  placeholder="Enter OTP"
-                  style={[styles.input, { width: 120, textAlign: 'center', fontWeight: '800' }]}
-                />
-                <Pressable onPress={verifyOtp} style={styles.otpBtn}>
-                  <Text style={styles.otpBtnText}>Verify OTP</Text>
+
+              {!isTerminal && (
+                <Pressable
+                  onPress={() => setFaceCameraOpen(true)}
+                  disabled={faceChecking}
+                  style={[
+                    styles.easyCameraBtn,
+                    myPeerFaceVerified && { backgroundColor: '#059669' },
+                    faceMismatchAlert && { backgroundColor: Colors.danger },
+                  ]}
+                >
+                  {faceChecking ? (
+                    <ActivityIndicator color="#FFF" />
+                  ) : (
+                    <>
+                      <Ionicons name="camera" size={20} color="#FFF" />
+                      <Text style={styles.easyCameraBtnText}>
+                        {faceMismatchAlert
+                          ? `Retake Photo (Face Mismatch!)`
+                          : myPeerFaceVerified
+                            ? `Face Matched ✓ (Retake Photo)`
+                            : isCashGiver
+                              ? `Take Photo: ${firstPeerName} + Transfer`
+                              : `Take Photo: ${firstPeerName} + Cash`}
+                      </Text>
+                    </>
+                  )}
                 </Pressable>
+              )}
+
+              <View style={{ gap: 6 }}>
+                <View
+                  style={[
+                    styles.faceStatusPill,
+                    myPeerFaceVerified
+                      ? styles.facePillGreen
+                      : myFaceCheckOfPeer?.status === 'PROFILE_MISMATCH' ||
+                          myFaceCheckOfPeer?.status === 'BLACKLIST_MATCH'
+                        ? styles.facePillRed
+                        : styles.facePillAmber,
+                  ]}
+                >
+                  <Text style={styles.facePillText}>
+                    {myPeerFaceVerified
+                      ? `✅ You verified ${firstPeerName}'s face matches Profile Photo!`
+                      : myFaceCheckOfPeer?.status === 'PROFILE_MISMATCH' ||
+                          myFaceCheckOfPeer?.status === 'BLACKLIST_MATCH'
+                        ? `🚨 MISMATCH: Person does NOT match ${firstPeerName}'s Profile!`
+                        : `📸 Step A: Tap button above to check ${firstPeerName}'s face`}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.faceStatusPill,
+                    peerVerifiedMyFace
+                      ? styles.facePillGreen
+                      : peerFaceCheckOfMe?.status === 'PROFILE_MISMATCH' ||
+                          peerFaceCheckOfMe?.status === 'BLACKLIST_MATCH'
+                        ? styles.facePillRed
+                        : styles.facePillAmber,
+                  ]}
+                >
+                  <Text style={styles.facePillText}>
+                    {peerVerifiedMyFace
+                      ? `✅ ${firstPeerName} verified YOUR face matches Profile Photo!`
+                      : peerFaceCheckOfMe?.status === 'PROFILE_MISMATCH' ||
+                          peerFaceCheckOfMe?.status === 'BLACKLIST_MATCH'
+                        ? `🚨 ${firstPeerName} flagged a face mismatch on you!`
+                        : `⏳ Waiting for ${firstPeerName} to take your photo`}
+                  </Text>
+                </View>
               </View>
-            )}
+            </View>
+
+            {/* B) 4-Digit Meetup Code */}
+            <View style={{ borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 10, gap: 8 }}>
+              <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.navy }}>
+                4-Digit Meetup Code
+              </Text>
+              {match.meetupOtpVerified ? (
+                <Text style={styles.verifiedOtp}>✓ 4-digit Meetup Code verified</Text>
+              ) : match.myRole === 'REQUESTER' ? (
+                <View style={styles.otpShowBox}>
+                  <Text style={styles.meta}>
+                    Show this 4-digit code to {firstPeerName} when you meet:
+                  </Text>
+                  <View style={styles.otpDigitsRow}>
+                    {(match.meetupOtpCode || '••••').split('').slice(0, 4).map((ch, idx) => (
+                      <View key={idx} style={styles.otpDigitTile}>
+                        <Text style={styles.otpDigitText}>{ch}</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.otpFormRow}>
+                  <TextInput
+                    value={otpInput}
+                    onChangeText={setOtpInput}
+                    maxLength={4}
+                    keyboardType="number-pad"
+                    placeholder="4-digit code"
+                    style={[styles.input, { width: 130, textAlign: 'center', fontWeight: '800' }]}
+                  />
+                  <Pressable onPress={verifyOtp} style={styles.otpBtn}>
+                    <Text style={styles.otpBtnText}>Verify Code</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
           </View>
 
           {/* Complete | Chat Switcher */}
@@ -831,9 +1015,15 @@ export function MatchRoomScreen({
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Step 3 · Complete Exchange</Text>
               <Text style={styles.meta}>
-                {match.meetupOtpVerified
-                  ? `Once you have swapped ${formatINR(match.agreedAmount)} cash ↔ UPI, rate ${firstPeerName} and tap Complete Exchange.`
-                  : 'Enter the 4-digit Meetup OTP in Step 2 above, then tap Complete Exchange once done.'}
+                {faceMismatchAlert
+                  ? '🚨 Face mismatch found! Cancel or freeze this exchange immediately.'
+                  : match.meetupOtpVerified && bothFacesVerified
+                    ? `Everything verified ✅ Rate ${firstPeerName} and tap Complete Exchange below!`
+                    : !bothFacesVerified && !match.meetupOtpVerified
+                      ? 'Complete BOTH Step 2 tasks above (Live Photo + 4-Digit Code) to unlock.'
+                      : !bothFacesVerified
+                        ? 'Take live photos of each other in Step 2 above to unlock completion.'
+                        : 'Verify the 4-digit Meetup Code in Step 2 above to unlock completion.'}
               </Text>
 
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -865,7 +1055,9 @@ export function MatchRoomScreen({
                 disabled={biometricBusy}
                 style={[
                   styles.confirmBtn,
-                  (!match.meetupOtpVerified || biometricBusy) && { opacity: 0.65 },
+                  (!match.meetupOtpVerified || !bothFacesVerified || faceMismatchAlert || biometricBusy) && {
+                    opacity: 0.55,
+                  },
                 ]}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -1057,6 +1249,26 @@ export function MatchRoomScreen({
       ) : null}
 
       <NativeCameraModal
+        visible={faceCameraOpen}
+        facing="back"
+        title={
+          isCashGiver
+            ? `${firstPeerName}'s Face + UPI Transfer`
+            : `${firstPeerName}'s Face + ${formatINR(match.agreedAmount)} Cash`
+        }
+        instruction={
+          isCashGiver
+            ? `Hold phone so ${firstPeerName}'s face AND their phone showing UPI payment appear clearly together.`
+            : `Hold phone so ${firstPeerName}'s face AND the ${formatINR(match.agreedAmount)} cash notes in hand appear clearly together.`
+        }
+        captureLabel="Capture & Verify Face"
+        onCapture={(photo) => {
+          void handleCapturePeerFaceAndHandover(photo);
+        }}
+        onClose={() => setFaceCameraOpen(false)}
+      />
+
+      <NativeCameraModal
         visible={fraudCameraOpen}
         facing="back"
         title="Capture Fraud Evidence (Optional)"
@@ -1143,6 +1355,50 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   faceBtnText: { fontSize: 12, fontWeight: '800', color: Colors.primaryDark },
+  easyPhotoBox: {
+    backgroundColor: '#F5F3FF',
+    borderRadius: 16,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    gap: 10,
+  },
+  peerRefThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 2,
+    borderColor: Colors.primary,
+    backgroundColor: '#E2E8F0',
+  },
+  peerRefFallback: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: Colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  easyPhotoTitle: { fontSize: 13, fontWeight: '900', color: Colors.navy },
+  easyPhotoSub: { fontSize: 11, color: '#475569', lineHeight: 15, marginTop: 2 },
+  easyCameraBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.primary,
+    borderRadius: 14,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+  },
+  easyCameraBtnText: { color: '#FFF', fontSize: 13, fontWeight: '900' },
+  faceStatusPill: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1 },
+  facePillGreen: { backgroundColor: '#DCFCE7', borderColor: '#86EFAC' },
+  facePillRed: { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' },
+  facePillAmber: { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
+  facePillText: { fontSize: 11, fontWeight: '800', color: Colors.navy },
   passedBtn: { backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC' },
   confirmBtn: { backgroundColor: Colors.primary, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
   confirmText: { color: '#FFF', fontWeight: '900', fontSize: 14 },

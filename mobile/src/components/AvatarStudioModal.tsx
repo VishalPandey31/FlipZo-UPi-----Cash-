@@ -342,11 +342,11 @@ export function AvatarStudioModal({
                 <Ionicons name="sparkles" size={18} color="#FFF" />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.title}>FlipZo Avatar Studio</Text>
+                <Text style={styles.title}>FlipZo One-Time Profile Photo</Text>
                 <Text style={styles.sub}>
                   {rawDataUrl
-                    ? 'Frame & style your circular profile look'
-                    : 'Choose live selfie or gallery photo — zero ugly system crop'}
+                    ? 'Make sure your face is clear — locks permanently after saving!'
+                    : 'Upload ONCE only! Peers match your live face with this photo at meetups'}
                 </Text>
               </View>
               <Pressable onPress={onClose} disabled={saving || exporting} style={styles.closeBtn}>
@@ -440,7 +440,7 @@ export function AvatarStudioModal({
                     {saving || exporting ? (
                       <ActivityIndicator color="#FFF" />
                     ) : (
-                      <Text style={styles.saveBtnText}>Set Profile Photo ✨</Text>
+                      <Text style={styles.saveBtnText}>Save &amp; Lock Photo 🔒</Text>
                     )}
                   </Pressable>
                 </View>
