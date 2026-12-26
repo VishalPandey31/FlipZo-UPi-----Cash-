@@ -27,7 +27,7 @@ import {
   verifyPanDetails,
 } from '../services/kycProviderService.js';
 import { AppError } from '../utils/AppError.js';
-import { decryptSensitiveText, encryptSensitiveText } from '../utils/encryption.js';
+import { decryptSensitiveText, encryptSensitiveText, safeDecryptSensitiveText } from '../utils/encryption.js';
 import { generateNumericOtp, hashToken } from '../utils/security.js';
 
 export const verifyOtpSchema = z.object({
@@ -603,7 +603,7 @@ export async function bindPrimaryUpiHandler(req: Request, res: Response): Promis
 
   const legalName =
     user.verifiedLegalName ||
-    decryptSensitiveText(user.encryptedKycProfile?.legalNameEnc) ||
+    safeDecryptSensitiveText(user.encryptedKycProfile?.legalNameEnc) ||
     user.name;
 
   const upiResult = await verifyBoundUpiId({ upiId: primaryUpiId, fullName: legalName });
@@ -680,9 +680,18 @@ export async function getPrivateKycAsset(req: Request, res: Response): Promise<v
     throw new AppError('No encrypted KYC media found for this submission.', 404, 'ASSET_NOT_FOUND');
   }
 
-  const assetKey = decryptSensitiveText(encKey);
-  const { buffer, mimetype } = await readPrivateKycAsset(assetKey);
-  res.setHeader('Content-Type', mimetype);
-  res.setHeader('Cache-Control', 'no-store, private');
-  res.send(buffer);
+  try {
+    const assetKey = decryptSensitiveText(encKey);
+    const { buffer, mimetype } = await readPrivateKycAsset(assetKey);
+    res.setHeader('Content-Type', mimetype);
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.send(buffer);
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(
+      'KYC media was encrypted under a previous server key or cleaned up on ephemeral storage. Ask user to re-submit KYC.',
+      404,
+      'ASSET_UNAVAILABLE'
+    );
+  }
 }

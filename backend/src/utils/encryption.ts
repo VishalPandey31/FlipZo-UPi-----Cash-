@@ -54,6 +54,22 @@ export function decryptSensitiveText(cipherPayload?: string | null): string {
 }
 
 /**
+ * Safe variant for listing endpoints so records encrypted under a rotated/previous
+ * key never crash the Admin Dashboard with HTTP 500.
+ */
+export function safeDecryptSensitiveText(
+  cipherPayload?: string | null,
+  fallback = ''
+): string {
+  if (!cipherPayload) return '';
+  try {
+    return decryptSensitiveText(cipherPayload);
+  } catch {
+    return fallback;
+  }
+}
+
+/**
  * Encrypts raw binary KYC documents/selfies at rest using AES-256-GCM.
  */
 export function encryptBuffer(plainBuffer: Buffer): Buffer {

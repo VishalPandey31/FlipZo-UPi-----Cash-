@@ -16,7 +16,7 @@ import { blacklistUserAccount } from '../services/faceVerificationService.js';
 import { adjudicateFraudComplaintByAdmin } from '../services/fraudComplaintService.js';
 import { createAndDispatchNotification } from '../services/notificationService.js';
 import { AppError } from '../utils/AppError.js';
-import { decryptSensitiveText } from '../utils/encryption.js';
+import { safeDecryptSensitiveText } from '../utils/encryption.js';
 
 export const updateUserStatusSchema = z.object({
   accountStatus: z.enum(['ACTIVE', 'SUSPENDED', 'BANNED']),
@@ -181,11 +181,15 @@ export async function listVerificationSubmissions(req: Request, res: Response): 
   const submissions = docs.map((doc) => {
     const obj = doc.toObject();
     const snap = obj.encryptedKycSnapshot;
+    const populatedUser = obj.userId as { name?: string } | undefined;
     const kycSummary = snap
       ? {
-          legalName: decryptSensitiveText(snap.legalNameEnc) || '',
-          maskedAadhaar: decryptSensitiveText(snap.maskedAadhaarEnc) || '',
-          maskedPan: decryptSensitiveText(snap.maskedPanEnc) || '',
+          legalName:
+            safeDecryptSensitiveText(snap.legalNameEnc, populatedUser?.name || '') ||
+            populatedUser?.name ||
+            '',
+          maskedAadhaar: safeDecryptSensitiveText(snap.maskedAadhaarEnc, 'Protected (Legacy Key)'),
+          maskedPan: safeDecryptSensitiveText(snap.maskedPanEnc, 'Protected (Legacy Key)'),
           kycProvider: snap.kycProvider || '',
           hasDocumentAsset: Boolean(snap.documentAssetKeyEnc),
           hasPanAsset: Boolean(snap.panAssetKeyEnc),

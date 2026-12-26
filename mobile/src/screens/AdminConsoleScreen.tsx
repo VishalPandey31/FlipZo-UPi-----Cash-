@@ -80,16 +80,28 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
   const loadAdmin = useCallback(async () => {
     setErr('');
     try {
-      const [ovRes, kycRes, compRes] = await Promise.all([
+      const [ovRes, kycRes, compRes] = await Promise.allSettled([
         api.get('/admin/overview'),
         api.get('/admin/verifications'),
         api.get('/admin/complaints'),
       ]);
-      setOverview(ovRes.data?.data?.metrics || null);
-      setSubmissions(kycRes.data?.data?.submissions || []);
-      setComplaints(compRes.data?.data?.complaints || []);
-    } catch (e) {
-      setErr(getApiErrorMessage(e));
+      const errors: string[] = [];
+      if (ovRes.status === 'fulfilled') {
+        setOverview(ovRes.value.data?.data?.metrics || null);
+      } else {
+        errors.push(getApiErrorMessage(ovRes.reason));
+      }
+      if (kycRes.status === 'fulfilled') {
+        setSubmissions(kycRes.value.data?.data?.submissions || []);
+      } else {
+        errors.push(getApiErrorMessage(kycRes.reason));
+      }
+      if (compRes.status === 'fulfilled') {
+        setComplaints(compRes.value.data?.data?.complaints || []);
+      } else {
+        errors.push(getApiErrorMessage(compRes.reason));
+      }
+      if (errors.length > 0) setErr(errors[0]);
     } finally {
       setLoading(false);
     }
