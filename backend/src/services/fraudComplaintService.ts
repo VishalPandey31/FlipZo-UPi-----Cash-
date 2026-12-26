@@ -22,6 +22,83 @@ function sanitizePdfText(raw: string): string {
     .replace(/\)/g, '\\)');
 }
 
+export function classifyFraudIncident(message: string): {
+  reasonCode: string;
+  guidanceEn: string;
+  guidanceHi: string;
+  guidanceMr: string;
+} {
+  const lower = message.toLowerCase();
+  if (/(fake\s*note|counterfeit|nakli|jhootha\s*note|duplicate\s*note)/i.test(lower)) {
+    return {
+      reasonCode: 'COUNTERFEIT_CASH',
+      guidanceEn:
+        'Options to recover funds: (1) Freeze match & upload note serial/photo evidence in Match Room; (2) File an immediate police FIR under BNS Sec 178/179/318 with this PDF; (3) Report accused phone/KYC to 1930 Cyber Helpline.',
+      guidanceHi:
+        'Paisa recover karne ke options: (1) Match Room me turant Fraud Freeze dabakar note ki live photo upload karein; (2) Is PDF dossier ke saath nazdiki Police Station me BNS Sec 178/318 FIR darj karein; (3) Helpline 1930 / cybercrime.gov.in par report karein.',
+      guidanceMr:
+        'पैसे परत मिळवण्याचे पर्याय: (१) Match Room मध्ये Fraud Freeze दाबून नोटेचा फोटो अपलोड करा; (२) या PDF सह जवळच्या पोलीस ठाण्यात BNS Sec 178/318 अंतर्गत FIR नोंदवा; (३) 1930 Cyber Helpline वर तक्रार करा.',
+    };
+  }
+  if (/(half|kam|less|partial|pura\s*nahi|poora\s*nahi|shortfall|baaki)/i.test(lower)) {
+    return {
+      reasonCode: /(cash|note|rupee)/i.test(lower) && !/upi/i.test(lower) ? 'PARTIAL_CASH' : 'PARTIAL_UPI',
+      guidanceEn:
+        'Options to recover shortfall: (1) Tap "Partial Cash / UPI Scam? Freeze & Block" in your Match Room immediately; (2) Call 1930 within 1 hour for NPCI/Bank lien freeze on the accused UPI/account; (3) Raise a Wrong/Partial Amount Dispute in your bank UPI app and attach this PDF on cybercrime.gov.in.',
+      guidanceHi:
+        'Bacha hua paisa wapas lene ke options: (1) Match Room me "Partial Scam? Freeze & Block" dabakar peer ko lock karein; (2) 1 ghante ke andar 1930 par call karke accused ke bank/UPI par lien hold lagwayein; (3) Apni UPI bank app me dispute raise karein aur cybercrime.gov.in par yeh PDF attach karein.',
+      guidanceMr:
+        'उर्वरित रक्कम परत मिळवण्याचे पर्याय: (१) Match Room मध्ये Freeze & Block करा; (२) १ तासाच्या आत 1930 वर कॉल करून समोरील खात्यावर बँक होल्ड लावा; (३) तुमच्या बँक UPI अ‍ॅपमध्ये तक्रार नोंदवून cybercrime.gov.in वर ही PDF जोडा.',
+    };
+  }
+  if (/(threat|dhamki|force|snatch|cheen|wrong\s*person|impersonat)/i.test(lower)) {
+    return {
+      reasonCode: 'SAFETY_OR_IMPERSONATION',
+      guidanceEn:
+        'Urgent safety options: (1) Move to a crowded public spot and dial 112 Police Emergency immediately; (2) Dial 1930 for financial hold; (3) Share this FlipZo PDF (with accused KYC, GPS meetup spot & live face capture) with local police.',
+      guidanceHi:
+        'Suraksha aur recovery options: (1) Turant safe public jagah jaakar 112 Police Emergency dial karein; (2) Financial lien ke liye 1930 par call karein; (3) Accused ki KYC, GPS location aur face photo wala yeh FlipZo PDF police ko dikhayein.',
+      guidanceMr:
+        'सुरक्षा व पैसे परत मिळवण्याचे पर्याय: (१) सुरक्षित ठिकाणी जाऊन 112 पोलीस मदत क्रमांकावर कॉल करा; (२) बँक होल्डसाठी 1930 डायल करा; (३) आरोपीचा KYC व GPS असलेली ही FlipZo PDF पोलिसांना द्या.',
+    };
+  }
+  if (/(cash\s*de|upi\s*nahi|upi\s*nhi|online\s*nhi|didn'?t\s*pay|not\s*paid|bhag|bhaag|transfer\s*nahi)/i.test(lower)) {
+    return {
+      reasonCode: 'UPI_NOT_RECEIVED',
+      guidanceEn:
+        'Options to recover your money: (1) Freeze the exchange in Match Room so accused is blocked & logged; (2) Call National Cyber Helpline 1930 immediately (Golden Hour lien freezes the receiver bank account); (3) File at cybercrime.gov.in & file a bank NPCI UDIR dispute + Police FIR (BNS Sec 316/318) using this FlipZo PDF.',
+      guidanceHi:
+        'Apna paisa wapas lene ke 4 options: (1) Match Room me turant Fraud Freeze karein; (2) Turant 1930 Cyber Helpline par call karein (Golden Hour me accused ka bank account lien/freeze ho jata hai); (3) cybercrime.gov.in par yeh PDF upload karein; (4) Police Station me BNS Sec 316/318 complaint + bank me NPCI dispute file karein.',
+      guidanceMr:
+        'पैसे परत मिळवण्याचे ४ पर्याय: (१) Match Room मध्ये लगेच Fraud Freeze करा; (२) तात्काळ 1930 Cyber Helpline वर कॉल करून समोरील बँक खाते फ्रिज करा; (३) cybercrime.gov.in वर ही PDF अपलोड करा; (४) BNS Sec 316/318 अंतर्गत पोलीस तक्रार नोंदवा.',
+    };
+  }
+  return {
+    reasonCode: 'GENERAL_SCAM',
+    guidanceEn:
+      'Options to recover your funds: (1) Call 1930 Cyber Helpline immediately for bank lien hold; (2) Submit this Evidence PDF on cybercrime.gov.in; (3) File NPCI dispute in your bank app & submit a Police FIR (BNS Sec 316/318); FlipZo Owner team is also reviewing accused KYC logs.',
+    guidanceHi:
+      'Paisa recover karne ke options: (1) Turant 1930 par call karke bank account lien lagwayein; (2) cybercrime.gov.in par yeh Evidence PDF submit karein; (3) Apne bank/UPI app me transaction dispute aur Police me BNS Sec 316/318 complaint karein.',
+    guidanceMr:
+      'पैसे परत मिळवण्याचे पर्याय: (१) लगेच 1930 वर कॉल करून बँक होल्ड लावा; (२) cybercrime.gov.in वर ही Evidence PDF सबमिट करा; (३) बँक अ‍ॅपमध्ये तक्रार व पोलिसांत BNS Sec 316/318 नोंदवा.',
+  };
+}
+
+export function signComplaintPdfToken(complaintId: string): string {
+  return crypto
+    .createHmac('sha256', env.JWT_ACCESS_SECRET)
+    .update(`fz-pdf:${complaintId}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+export function verifyComplaintPdfToken(complaintId: string, token?: string): boolean {
+  if (!token) return false;
+  const expected = signComplaintPdfToken(complaintId);
+  if (expected.length !== token.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(token));
+}
+
 function wrapTextLines(text: string, maxLen = 84): string[] {
   const words = text.replace(/\s+/g, ' ').trim().split(' ');
   const lines: string[] = [];
@@ -46,10 +123,12 @@ function wrapTextLines(text: string, maxLen = 84): string[] {
  */
 export function buildCyberComplaintPdfBuffer(complaint: IFraudComplaint): Buffer {
   const e = complaint.evidenceSnapshot;
+  const createdAt = new Date(complaint.createdAt || Date.now());
+  const istTime = createdAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
   const rows: Array<{ text: string; bold?: boolean; size?: number }> = [
     { text: 'FLIPZO CYBER-CRIME & POLICE EVIDENCE DOSSIER', bold: true, size: 15 },
     { text: `Case Reference ID: ${complaint.complaintCode}`, bold: true, size: 11 },
-    { text: `Generated At (UTC): ${new Date(complaint.createdAt || Date.now()).toISOString()}`, size: 10 },
+    { text: `Date & Time (IST): ${istTime} | UTC: ${createdAt.toISOString()}`, size: 9.5 },
     {
       text: `Disputed Amount: INR ${(complaint.disputedAmount || 0).toLocaleString('en-IN')}${
         complaint.reasonCode ? ` | Fraud Category: ${complaint.reasonCode}` : ''
@@ -247,9 +326,12 @@ export async function escalateFraudComplaintFromAi(params: {
   }
 
   const disputedAmount = params.amount || matchedExchange?.agreedAmount;
+  const classification = classifyFraudIncident(params.message);
   const adminUsers = await User.find({ role: 'ADMIN' }).select('email phone _id').limit(5);
   const ownerAlertEmail =
-    env.OWNER_ALERT_EMAIL?.trim() || adminUsers.find((a) => a.email)?.email || '';
+    env.OWNER_ALERT_EMAIL?.trim() ||
+    adminUsers.find((a) => a.email)?.email ||
+    'vishalpandey000090@gmail.com';
   const ownerAlertPhone =
     env.OWNER_ALERT_PHONE?.trim() || adminUsers.find((a) => a.phone)?.phone || '';
 
@@ -263,7 +345,10 @@ export async function escalateFraudComplaintFromAi(params: {
     complaintCode,
     reporterId: params.user?._id,
     accusedUserId: accusedUser?._id,
+    exchangeRecordId: matchedExchange?._id,
+    matchId: matchedExchange?.matchId,
     disputedAmount,
+    reasonCode: classification.reasonCode,
     utrCounterProof: accusedUtr,
     resolutionDecision: 'PENDING_REVIEW',
     summary: params.message,
@@ -287,6 +372,15 @@ export async function escalateFraudComplaintFromAi(params: {
   });
 
   const pdfBuffer = buildCyberComplaintPdfBuffer(complaint);
+  const publicBase = (env.API_BASE_URL.startsWith('https://')
+    ? env.API_BASE_URL
+    : process.env.RENDER_EXTERNAL_URL || 'https://flipzo-api.onrender.com'
+  ).replace(/\/$/, '');
+  const signedPdfUrl = `${publicBase}/api/ai/complaints/${complaint._id.toString()}/pdf?dl=${signComplaintPdfToken(complaint._id.toString())}`;
+  const filedIst = new Date(complaint.createdAt || Date.now()).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour12: true,
+  });
 
   let ownerEmailDelivered = false;
   let ownerSmsDelivered = false;
@@ -295,17 +389,17 @@ export async function escalateFraudComplaintFromAi(params: {
     try {
       const emailRes = await sendEmail({
         to: ownerAlertEmail,
-        subject: `[URGENT FLIPZO FRAUD] ${complaintCode} — INR ${disputedAmount ?? 'N/A'}`,
-        text: `Urgent fraud report filed by ${complaint.evidenceSnapshot.reporterName} (${
-          complaint.evidenceSnapshot.reporterPhone || 'N/A'
-        }). Accused: ${accusedUser?.name || 'Unknown'} (${
-          accusedUser?.phone || 'N/A'
-        }). Case ID: ${complaintCode}. Evidence PDF attached.`,
-        html: `<p><strong>Urgent FlipZo Fraud Alert (${complaintCode})</strong></p>
-          <p><strong>Victim:</strong> ${complaint.evidenceSnapshot.reporterName} (${complaint.evidenceSnapshot.reporterPhone || 'N/A'})</p>
-          <p><strong>Accused:</strong> ${accusedUser?.name || 'Pending lookup'} (${accusedUser?.phone || 'N/A'})</p>
-          <p><strong>Disputed Amount:</strong> INR ${disputedAmount ?? 'N/A'}</p>
-          <p><strong>Statement:</strong> ${params.message}</p>`,
+        subject: `[URGENT FLIPZO FRAUD] ${complaintCode} (${classification.reasonCode}) — INR ${disputedAmount ?? 'N/A'}`,
+        text: `Urgent FlipZo Fraud Alert\nCase ID: ${complaintCode}\nDate (IST): ${filedIst}\nCategory: ${classification.reasonCode}\nVictim: ${complaint.evidenceSnapshot.reporterName} (${complaint.evidenceSnapshot.reporterPhone || 'N/A'}, ${complaint.evidenceSnapshot.reporterEmail || 'N/A'})\nAccused: ${accusedUser?.name || 'Pending lookup'} (${accusedUser?.phone || 'N/A'}, ${accusedUser?.email || 'N/A'})\nExchange Code: ${matchedExchange?.exchangeCode || 'N/A'}\nDisputed Amount: INR ${disputedAmount ?? 'N/A'}\nUser Query/Statement: ${params.message}\nDownload Official Dossier PDF: ${signedPdfUrl}`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:20px;border:1px solid #FECACA;border-radius:14px;">
+          <h2 style="color:#DC2626;margin:0 0 8px;">Urgent FlipZo Fraud Alert (${complaintCode})</h2>
+          <p style="color:#475569;font-size:13px;"><strong>Filed At (IST):</strong> ${filedIst} | <strong>Category:</strong> ${classification.reasonCode}</p>
+          <p><strong>Victim Details:</strong> ${complaint.evidenceSnapshot.reporterName} · ${complaint.evidenceSnapshot.reporterPhone || 'N/A'} · ${complaint.evidenceSnapshot.reporterEmail || 'N/A'}</p>
+          <p><strong>Accused Counterparty:</strong> ${accusedUser?.name || 'Pending lookup'} · ${accusedUser?.phone || 'N/A'} · ${accusedUser?.email || 'N/A'}</p>
+          <p><strong>Transaction Details:</strong> INR ${disputedAmount ?? 'N/A'} · Exchange Code: ${matchedExchange?.exchangeCode || 'N/A'} · Area: ${complaint.evidenceSnapshot.meetupArea || 'N/A'}</p>
+          <p><strong>User Complaint / Query:</strong><br/>${params.message}</p>
+          <p style="margin-top:16px;"><a href="${signedPdfUrl}" style="background:#6D28D9;color:#FFF;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold;">Download Full Case Dossier PDF</a></p>
+        </div>`,
         attachments: [
           {
             filename: `${complaintCode}-cybercell-evidence.pdf`,
@@ -365,6 +459,7 @@ export async function escalateFraudComplaintFromAi(params: {
   });
 
     return {
+    guidance: classification,
     complaint: {
       id: complaint._id.toString(),
       complaintCode: complaint.complaintCode,

@@ -7,13 +7,14 @@ import { AccessTokenPayload } from '../middleware/auth.js';
 import { AiCallRequest } from '../models/AiCallRequest.js';
 import { FraudComplaint } from '../models/FraudComplaint.js';
 import { IUser, User } from '../models/User.js';
-import { buildCyberComplaintPdfBuffer } from '../services/fraudComplaintService.js';
+import { buildCyberComplaintPdfBuffer, escalateFraudComplaintFromAi, verifyComplaintPdfToken } from '../services/fraudComplaintService.js';
 import {
   executeVoiceAgentTool,
   getAiIntegrationStatus,
   processAiConciergeTurn,
   requestAiCallback,
   resolvePublicHttpsOrigin,
+  SupportedCallLanguage,
   synthesizeGeminiSpeechWav,
   updateAiCallStatus,
   VoiceToolInput,
@@ -281,20 +282,23 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
   const purpose = (req.query.purpose as string) || 'NO_MATCH_FOUND';
   const digits = ((req.body?.Digits as string | undefined) || '').trim();
   const speechResult = (req.body?.SpeechResult as string | undefined) || '';
+  const langAlreadySelected = req.query.langSelected === '1';
 
-  let language: 'HINGLISH' | 'ENGLISH' | 'MARATHI' =
-    req.query.lang === 'ENGLISH'
+  const callRecord =
+    callId && Types.ObjectId.isValid(callId) ? await AiCallRequest.findById(callId) : null;
+
+  // Persist & strictly lock caller's keypad choice (1=EN, 2=HI, 3=MR) across every subsequent turn of this call
+  let language: SupportedCallLanguage =
+    callRecord?.language ||
+    (req.query.lang === 'ENGLISH'
       ? 'ENGLISH'
       : req.query.lang === 'MARATHI'
         ? 'MARATHI'
-        : 'HINGLISH';
+        : 'HINGLISH');
 
   if (digits === '1') language = 'ENGLISH';
   else if (digits === '2') language = 'HINGLISH';
   else if (digits === '3') language = 'MARATHI';
-
-  const callRecord =
-    callId && Types.ObjectId.isValid(callId) ? await AiCallRequest.findById(callId) : null;
 
   let resolvedUser: IUser | undefined;
   if (callRecord?.userId) {
@@ -304,7 +308,9 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
   }
 
   if (callRecord) {
-    if (digits) callRecord.language = language;
+    if (digits === '1' || digits === '2' || digits === '3') {
+      callRecord.language = language;
+    }
     if (callRecord.status === 'QUEUED' || callRecord.status === 'RINGING') {
       callRecord.status = 'CONNECTED';
     }
@@ -321,6 +327,7 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
       channel: 'VOICE_CALL',
       purpose: purpose as z.infer<typeof purposeEnum>,
       language,
+      callId: callId || undefined,
       message: digits,
     });
     replyText = turn.reply;
@@ -330,6 +337,7 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
       channel: 'VOICE_CALL',
       purpose: purpose as z.infer<typeof purposeEnum>,
       language,
+      callId: callId || undefined,
       message: speechResult.trim(),
     });
     replyText = turn.reply;
@@ -345,9 +353,12 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
   const publicOrigin = resolvePublicHttpsOrigin(getRequestOrigin(req)) || env.API_BASE_URL.replace(/\/$/, '');
   const voiceBaseUrl = env.AI_VOICE_WEBHOOK_URL || `${publicOrigin}/api/ai/call/twiml`;
   const sep = voiceBaseUrl.includes('?') ? '&' : '?';
+  const nextSelected = Boolean(langAlreadySelected || digits === '1' || digits === '2' || digits === '3');
   const actionUrl = escapeXml(
-    `${voiceBaseUrl}${sep}callId=${encodeURIComponent(callId)}&purpose=${encodeURIComponent(purpose)}&lang=${language}&langSelected=1`
+    `${voiceBaseUrl}${sep}callId=${encodeURIComponent(callId)}&purpose=${encodeURIComponent(purpose)}&lang=${language}&langSelected=${nextSelected ? '1' : '0'}`
   );
+  const gatherLang = language === 'ENGLISH' ? 'en-IN' : language === 'MARATHI' ? 'mr-IN' : 'hi-IN';
+  const numDigitsAttr = nextSelected ? '' : ' numDigits="1"';
 
   const twiml = shouldEndCall
     ? `<?xml version="1.0" encoding="UTF-8"?>
@@ -357,7 +368,7 @@ export async function handleTwilioVoiceWebhook(req: Request, res: Response): Pro
 </Response>`
     : `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Gather input="dtmf speech" numDigits="1" language="en-IN" speechTimeout="auto" action="${actionUrl}" method="POST">
+  <Gather input="dtmf speech"${numDigitsAttr} language="${gatherLang}" speechTimeout="auto" action="${actionUrl}" method="POST">
     <Say voice="Polly.Aditi">${safeText}</Say>
   </Gather>
   <Say voice="Polly.Aditi">Thank you for calling FlipZo. Please try sometime later!</Say>
@@ -493,6 +504,8 @@ export async function handleVoiceAgentToolCall(req: Request, res: Response): Pro
   const b = (req.body || {}) as Record<string, unknown>;
   const rawAction = String(b.action || 'find_nearby_peers') as VoiceToolInput['action'];
   const validAction: VoiceToolInput['action'] = [
+    'select_language',
+    'report_fraud',
     'find_nearby_peers',
     'broadcast_and_notify_peers',
     'send_match_invitation',
@@ -505,6 +518,9 @@ export async function handleVoiceAgentToolCall(req: Request, res: Response): Pro
     action: validAction,
     callId: (b.callId as string | undefined) || (b.flipzo_call_id as string | undefined),
     phone: (b.phone as string | undefined) || (b.recipient_phone_number as string | undefined),
+    dtmfDigit: (b.dtmfDigit as string | undefined) || (b.digits as string | undefined) || (b.dtmf as string | undefined),
+    message: (b.message as string | undefined) || (b.summary as string | undefined) || (b.reason as string | undefined),
+    language: b.language as SupportedCallLanguage | undefined,
     direction: b.direction as 'CASH_TO_UPI' | 'UPI_TO_CASH' | undefined,
     amount: b.amount ? Number(b.amount) : undefined,
     radiusKm: b.radiusKm ? Number(b.radiusKm) : undefined,
@@ -520,11 +536,13 @@ export async function handleVoiceAgentToolCall(req: Request, res: Response): Pro
 export async function handleBolnaWebhook(req: Request, res: Response): Promise<void> {
   const executionId = (req.body?.id as string | undefined) || (req.body?.execution_id as string | undefined) || '';
   const status = ((req.body?.status as string | undefined) || '').toLowerCase();
-  const summary =
-    (req.body?.summary as string | undefined) ||
+  const transcriptText =
     (req.body?.transcript as string | undefined) ||
-    undefined;
+    (req.body?.summary as string | undefined) ||
+    '';
+  const summary = transcriptText || undefined;
   const callIdFromData = (req.body?.user_data?.flipzo_call_id as string | undefined) || '';
+  const dtmfRaw = String(req.body?.dtmf || req.body?.digits || '').trim();
 
   const query =
     callIdFromData && Types.ObjectId.isValid(callIdFromData)
@@ -532,6 +550,11 @@ export async function handleBolnaWebhook(req: Request, res: Response): Promise<v
       : executionId
         ? { externalCallSid: executionId }
         : null;
+
+  if (query && (dtmfRaw === '1' || dtmfRaw === '2' || dtmfRaw === '3')) {
+    const locked = dtmfRaw === '1' ? 'ENGLISH' : dtmfRaw === '3' ? 'MARATHI' : 'HINGLISH';
+    await AiCallRequest.findOneAndUpdate(query, { $set: { language: locked } });
+  }
 
   if (query && status) {
     const mapped =
@@ -546,12 +569,43 @@ export async function handleBolnaWebhook(req: Request, res: Response): Promise<v
               : null;
 
     if (mapped) {
-      await AiCallRequest.findOneAndUpdate(query, {
-        $set: {
-          status: mapped,
-          ...(summary ? { aiResolutionSummary: summary.slice(0, 950) } : {}),
+      const updatedCall = await AiCallRequest.findOneAndUpdate(
+        query,
+        {
+          $set: {
+            status: mapped,
+            ...(summary ? { aiResolutionSummary: summary.slice(0, 950) } : {}),
+          },
         },
-      });
+        { new: true }
+      );
+
+      // If caller reported fraud verbally during the call and call completed, auto-escalate + email Owner with PDF
+      if (
+        mapped === 'COMPLETED' &&
+        transcriptText &&
+        /\b(fraud|scam|cheat|dhokha|dhoka|bhag|didn'?t\s*pay|not\s*paid|upi\s*nahi|cash\s*de|complaint)\b/i.test(
+          transcriptText
+        )
+      ) {
+        const callerUser = updatedCall?.userId
+          ? (await User.findById(updatedCall.userId)) || undefined
+          : updatedCall?.phone
+            ? (await User.findOne({ phone: updatedCall.phone })) || undefined
+            : undefined;
+        const recentlyFiled = callerUser
+          ? await FraudComplaint.exists({
+              reporterId: callerUser._id,
+              createdAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) },
+            })
+          : false;
+        if (!recentlyFiled) {
+          await escalateFraudComplaintFromAi({
+            user: callerUser,
+            message: `[Voice Call Report] ${transcriptText.slice(0, 900)}`,
+          }).catch(() => undefined);
+        }
+      }
     }
   }
 
@@ -584,11 +638,44 @@ export async function synthesizeAiSpeech(req: Request, res: Response): Promise<v
   res.send(wavBuffer);
 }
 
+export async function listMyFraudComplaints(req: Request, res: Response): Promise<void> {
+  const complaints = await FraudComplaint.find({ reporterId: req.user!._id })
+    .sort({ createdAt: -1 })
+    .limit(50);
+
+  res.json({
+    success: true,
+    data: {
+      complaints: complaints.map((c) => ({
+        id: c._id.toString(),
+        complaintCode: c.complaintCode,
+        reasonCode: c.reasonCode || 'GENERAL_SCAM',
+        disputedAmount: c.disputedAmount,
+        receivedAmount: c.receivedAmount,
+        shortfallAmount: c.shortfallAmount,
+        description: c.summary,
+        status: c.status,
+        resolutionDecision: c.resolutionDecision,
+        createdAt: c.createdAt,
+        reporterName: c.evidenceSnapshot?.reporterName || req.user!.name,
+        accusedName: c.evidenceSnapshot?.accusedName || 'Under Investigation',
+        accusedPhone: c.evidenceSnapshot?.accusedPhone,
+        exchangeCode: c.evidenceSnapshot?.exchangeCode,
+        meetupArea: c.evidenceSnapshot?.meetupArea,
+        pdfUrl: `/api/ai/complaints/${c._id.toString()}/pdf`,
+      })),
+    },
+  });
+}
+
 export async function downloadFraudComplaintPdf(req: Request, res: Response): Promise<void> {
   const complaintId = String(req.params.complaintId || '');
   if (!Types.ObjectId.isValid(complaintId)) {
     throw new AppError('Invalid complaint ID.', 400, 'INVALID_ID');
   }
+
+  const dlSig = typeof req.query.dl === 'string' ? req.query.dl.trim() : undefined;
+  const hasSignedLink = verifyComplaintPdfToken(complaintId, dlSig);
 
   const user = await resolveOptionalUser(req);
   const complaint = await FraudComplaint.findById(complaintId);
@@ -596,7 +683,7 @@ export async function downloadFraudComplaintPdf(req: Request, res: Response): Pr
     throw new AppError('Fraud complaint dossier not found.', 404, 'COMPLAINT_NOT_FOUND');
   }
 
-  if (complaint.reporterId) {
+  if (complaint.reporterId && !hasSignedLink) {
     if (
       !user ||
       (user._id.toString() !== complaint.reporterId.toString() &&

@@ -172,10 +172,20 @@ export function LiveMapScreen({
       }
       void fetchRadar(myCoords.lat, myCoords.lng);
     };
+    const onRadiusUpdated = (d: { searchRadiusKm?: number }) => {
+      if (typeof d?.searchRadiusKm === 'number' && d.searchRadiusKm >= 1) {
+        const nextKm = Math.min(250, Math.round(d.searchRadiusKm));
+        manualRadiusPickedRef.current = true;
+        setRadiusKm(nextKm);
+        setCustomKmInput(String(nextKm));
+        void fetchRadar(myCoords.lat, myCoords.lng, nextKm);
+      }
+    };
     socket.on('peer:location_updated', onPeerMoved);
     socket.on('rapido:broadcast_request', onPeerMoved);
     socket.on('broadcast:offer_received', onPeerMoved);
     socket.on('broadcast:closed', onBroadcastClosed);
+    socket.on('search:radius-updated', onRadiusUpdated);
     socket.on('nearby:compatible_request', onPeerMoved);
     socket.on('match:accepted', onPeerMoved);
     socket.on('request:expired', onPeerMoved);
@@ -188,6 +198,7 @@ export function LiveMapScreen({
       socket.off('rapido:broadcast_request', onPeerMoved);
       socket.off('broadcast:offer_received', onPeerMoved);
       socket.off('broadcast:closed', onBroadcastClosed);
+      socket.off('search:radius-updated', onRadiusUpdated);
       socket.off('nearby:compatible_request', onPeerMoved);
       socket.off('match:accepted', onPeerMoved);
       socket.off('request:expired', onPeerMoved);

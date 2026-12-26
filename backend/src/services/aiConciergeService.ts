@@ -9,6 +9,7 @@ import { IUser, User } from '../models/User.js';
 import { VerificationSubmission } from '../models/VerificationSubmission.js';
 import { AppError } from '../utils/AppError.js';
 import { approximateCoordinates } from '../utils/security.js';
+import { emitToUser } from '../socket/index.js';
 import { recordAuditLog } from './auditService.js';
 import { escalateFraudComplaintFromAi } from './fraudComplaintService.js';
 import {
@@ -35,6 +36,7 @@ export interface AiTurnInput {
   channel: 'VOICE_CALL' | 'CHAT';
   purpose?: CallPurpose;
   language?: SupportedCallLanguage;
+  callId?: string;
   message: string;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   latitude?: number;
@@ -147,6 +149,43 @@ function parseUserIntent(text: string): {
   return { wantsSearch, wantsGoodbye, direction, amount, areaCoords };
 }
 
+export async function expandUserActiveRequestRadius(
+  user: IUser,
+  minTargetKm?: number
+): Promise<{ expanded: boolean; newRadiusKm: number; request?: IExchangeRequest }> {
+  const activeReq = await ExchangeRequest.findOne({
+    userId: user._id,
+    status: 'SEARCHING',
+    expiresAt: { $gt: new Date() },
+  }).sort({ createdAt: -1 });
+
+  if (!activeReq) {
+    return { expanded: false, newRadiusKm: minTargetKm || 15 };
+  }
+
+  const currentKm = activeReq.searchRadiusKm || 5;
+  const autoStep =
+    currentKm < 10 ? 15 : currentKm < 25 ? 25 : currentKm < 50 ? 50 : currentKm < 100 ? 100 : 250;
+  const desired = Math.min(
+    env.MAX_SEARCH_RADIUS_KM,
+    Math.max(currentKm, minTargetKm || autoStep)
+  );
+
+  if (desired > currentKm) {
+    activeReq.searchRadiusKm = desired;
+    await activeReq.save();
+    void notifyNearbyCompatibleUsers(activeReq, user).catch(() => undefined);
+    emitToUser(user._id.toString(), 'search:radius-updated', {
+      requestId: activeReq._id.toString(),
+      searchRadiusKm: desired,
+      source: 'ai-concierge',
+    });
+    return { expanded: true, newRadiusKm: desired, request: activeReq };
+  }
+
+  return { expanded: false, newRadiusKm: currentKm, request: activeReq };
+}
+
 async function performAiAssistedDatabaseSearch(params: {
   user?: IUser;
   direction?: ExchangeDirection;
@@ -156,6 +195,7 @@ async function performAiAssistedDatabaseSearch(params: {
 }): Promise<{
   candidates: CandidateMatchResult[];
   searchedRadiusKm: number;
+  radiusExpandedToKm?: number;
   activeRequestId?: string;
   usedDirection?: ExchangeDirection;
   usedAmount?: number;
@@ -180,9 +220,21 @@ async function performAiAssistedDatabaseSearch(params: {
           ? Math.max(activeReq.searchRadiusKm, Math.ceil(found[0].distanceKm || activeReq.searchRadiusKm))
           : maxRadius;
 
+      let radiusExpandedToKm: number | undefined;
+      if (effectiveRadius > activeReq.searchRadiusKm || found.length === 0) {
+        const exp = await expandUserActiveRequestRadius(
+          params.user,
+          Math.max(effectiveRadius, activeReq.searchRadiusKm < 15 ? 15 : 25)
+        );
+        if (exp.expanded) {
+          radiusExpandedToKm = exp.newRadiusKm;
+        }
+      }
+
       return {
         candidates: found,
-        searchedRadiusKm: effectiveRadius,
+        searchedRadiusKm: radiusExpandedToKm || effectiveRadius,
+        radiusExpandedToKm,
         activeRequestId: activeReq._id.toString(),
         usedDirection: activeReq.direction,
         usedAmount: activeReq.amount,
@@ -599,6 +651,8 @@ export async function requestAiCallback(params: {
           call_purpose: params.purpose,
           preferred_language: params.language,
           live_flipzo_context: contextSnapshot,
+          ivr_language_rule:
+            'Present 1 for English, 2 for Hindi, 3 for Marathi. The moment caller selects 1/2/3 via keypad or speech, call select_language tool and stay strictly in that locked language until the end of the call.',
         },
       }),
     });
@@ -959,14 +1013,23 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
   const trimmed = input.message.trim();
   const lowerMsg = trimmed.toLowerCase();
 
-  // Support IVR key/speech selection ("1" -> English, "2" -> Hindi/Hinglish, "3" -> Marathi)
-  let language: SupportedCallLanguage = input.language || 'HINGLISH';
+  let callRecordForLang: IAiCallRequest | null = null;
+  if (input.callId && Types.ObjectId.isValid(input.callId)) {
+    callRecordForLang = await AiCallRequest.findById(input.callId);
+  }
+
+  // Respect locked call language in DB first; allow explicit 1/2/3 keypad selection to switch & persist lock
+  let language: SupportedCallLanguage = callRecordForLang?.language || input.language || 'HINGLISH';
   if (/^(1|one|ek|press\s*1|english|in english)$/i.test(lowerMsg)) {
     language = 'ENGLISH';
+    if (callRecordForLang) {
+      callRecordForLang.language = 'ENGLISH';
+      await callRecordForLang.save();
+    }
     return {
       intent: 'GREETING',
       reply:
-        'Thank you for choosing English. Welcome to FlipZo AI Support! Please tell me your requirement — are you looking for nearby Cash or UPI exchange, or help with an active match?',
+        'Thank you for choosing English. Welcome to FlipZo AI Support! Tell me how I can help you today — finding nearby peers, expanding your radar, or reporting an issue?',
       matchFound: false,
       candidates: [],
       suggestEndCall: false,
@@ -975,10 +1038,14 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
   }
   if (/^(2|two|do|press\s*2|hindi|hinglish|hindi mein|hindi me)$/i.test(lowerMsg)) {
     language = 'HINGLISH';
+    if (callRecordForLang) {
+      callRecordForLang.language = 'HINGLISH';
+      await callRecordForLang.save();
+    }
     return {
       intent: 'GREETING',
       reply:
-        'Hindi chunne ke liye dhanyavaad! FlipZo AI Support me aapka swagat hai. Batayein ji, kya aapko nearby Cash ya UPI match chahiye, ya active match/verification help chahiye?',
+        'Hindi chunne ke liye dhanyavaad! FlipZo AI Support me aapka swagat hai. Batayein ji, kya aapko nearby Cash ya UPI match chahiye, ya active match/complaint help chahiye?',
       matchFound: false,
       candidates: [],
       suggestEndCall: false,
@@ -987,10 +1054,14 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
   }
   if (/^(3|three|teen|press\s*3|marathi|marathi madhe)$/i.test(lowerMsg)) {
     language = 'MARATHI';
+    if (callRecordForLang) {
+      callRecordForLang.language = 'MARATHI';
+      await callRecordForLang.save();
+    }
     return {
       intent: 'GREETING',
       reply:
-        'मराठी भाषा निवडल्याबद्दल धन्यवाद! FlipZo AI Support मध्ये तुमचे स्वागत आहे. कृपया सांगा — तुम्हाला जवळचा Cash किंवा UPI match हवा आहे का, की OTP किंवा KYC बद्दल मदत हवी आहे?',
+        'मराठी भाषा निवडल्याबद्दल धन्यवाद! FlipZo AI Support मध्ये तुमचे स्वागत आहे. कृपया सांगा — तुम्हाला जवळचा Cash किंवा UPI match हवा आहे का, की OTP किंवा तक्रार मदत हवी आहे?',
       matchFound: false,
       candidates: [],
       suggestEndCall: false,
@@ -1041,6 +1112,7 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
     });
 
     const c = escalated.complaint;
+    const g = escalated.guidance;
     const utrNote = c.utrCounterProof
       ? `Note: Counterparty submitted UTR "${c.utrCounterProof}" on record — FlipZo Owner will verify bank proof before taking account action.`
       : '';
@@ -1049,16 +1121,18 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
       : 'We registered this urgent complaint and preserved your account & session logs for investigation.';
     const ownerLine = `Our FlipZo Owner & Safety Team has been alerted (Email + SMS) with Case ID ${c.complaintCode}.`;
     const cyberLine =
-      'Your official Cyber-Cell & Police FIR (BNS Sec 316/318) Evidence PDF is attached below. Download it now and file it on National Cyber Helpline 1930 or cybercrime.gov.in for bank/UPI lien verification.';
+      'Your official Cyber-Cell & Police FIR (BNS Sec 316/318) Evidence PDF is attached below. Download it from here or Safety Help -> My Fraud Reports anytime.';
 
     const reply =
       language === 'ENGLISH'
-        ? `Your fraud report is under urgent investigation: ${utrNote ? `${utrNote} ` : ''}${reviewLine} ${ownerLine} ${cyberLine}`
-        : `Aapki complaint urgent review me register ho gayi hai (Case ID ${c.complaintCode}). ${
-            c.utrCounterProof
-              ? `(Record me counterparty ka UTR "${c.utrCounterProof}" mila hai — iski bank verification ke baad hi decision hoga.) `
-              : ''
-          }FlipZo Owner ke Email aur Phone par urgent alert + Evidence PDF bhej diya gaya hai. Neeche PDF download karke Helpline 1930 / cybercrime.gov.in par report submit karein taki Cyber Cell bank account lien laga sake.`;
+        ? `Your fraud report (${g.reasonCode}) is registered: ${utrNote ? `${utrNote} ` : ''}${reviewLine} ${ownerLine} ${g.guidanceEn} ${cyberLine}`
+        : language === 'MARATHI'
+          ? `तुमची तक्रार (${c.complaintCode}) तात्काळ नोंदवली गेली आहे आणि FlipZo Owner ला ईमेल + PDF पाठवला आहे. ${g.guidanceMr}`
+          : `Aapki fraud complaint (${c.complaintCode}) urgent review me register ho gayi hai aur FlipZo Owner ke Email (vishalpandey000090@gmail.com) par full details + Evidence PDF bhej diya gaya hai. ${
+              c.utrCounterProof
+                ? `(Record me counterparty ka UTR "${c.utrCounterProof}" mila hai — iski bank verification ke baad hi decision hoga.) `
+                : ''
+            }${g.guidanceHi} Neeche PDF download karein ya Safety Help -> My Fraud Reports me dekhein.`;
 
     return {
       intent: 'FRAUD_COMPLAINT_RAISED',
@@ -1227,15 +1301,23 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
     }).catch(() => undefined);
   }
 
+  const expandedNote = search.radiusExpandedToKm
+    ? language === 'ENGLISH'
+      ? ` I have automatically expanded your live search radar in the FlipZo app to ${search.radiusExpandedToKm} km.`
+      : language === 'MARATHI'
+        ? ` मी तुमच्या FlipZo अ‍ॅपमधील radar अंतर आपोआप ${search.radiusExpandedToKm} km पर्यंत वाढवले आहे.`
+        : ` Maine aapke FlipZo app ka live search radar khud ${search.radiusExpandedToKm} km tak badha diya hai.`
+    : '';
+
   return {
     intent: 'SEARCH_NO_MATCH',
     reply:
       geminiNoMatch ||
       (language === 'ENGLISH'
-        ? `I checked all active FlipZo peers within ${search.searchedRadiusKm} km, and no compatible match is available right now. Please try sometime later — we will notify you as soon as someone nearby is available. Thank you for calling FlipZo!`
+        ? `I checked all active FlipZo peers within ${search.searchedRadiusKm} km, and no compatible match is available right now.${expandedNote} Please try sometime later — we will notify you as soon as someone nearby is available. Thank you for calling FlipZo!`
         : language === 'MARATHI'
-          ? `मी ${search.searchedRadiusKm} km मधील सर्व सक्रिय FlipZo users तपासले आहेत, सध्या कोणताही जुळणारा match उपलब्ध नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा — जवळ कोणी उपलब्ध होताच आम्ही तुम्हाला कळवू. धन्यवाद!`
-          : `Maine aapke area mein ${search.searchedRadiusKm} km tak saare active FlipZo users check kar liye hain, lekin abhi koi compatible match available nahi hai. Please try sometime later — jab bhi koi nearby peer active hoga hum aapko turant alert bhejenge. Thank you for using FlipZo!`),
+          ? `मी ${search.searchedRadiusKm} km मधील सर्व सक्रिय FlipZo users तपासले आहेत, सध्या कोणताही जुळणारा match उपलब्ध नाही.${expandedNote} Please try sometime later — जवळ कोणी उपलब्ध होताच आम्ही तुम्हाला कळवू. Thank you for calling FlipZo!`
+          : `Maine aapke area mein ${search.searchedRadiusKm} km tak saare active FlipZo users check kar liye hain, lekin abhi koi compatible match available nahi hai.${expandedNote} Please try sometime later — jab bhi koi nearby peer active hoga hum aapko turant alert bhejenge. Thank you for using FlipZo!`),
     searchedRadiusKm: search.searchedRadiusKm,
     matchFound: false,
     candidates: [],
@@ -1246,9 +1328,17 @@ export async function processAiConciergeTurn(input: AiTurnInput): Promise<AiTurn
 }
 
 export interface VoiceToolInput {
-  action: 'find_nearby_peers' | 'broadcast_and_notify_peers' | 'send_match_invitation' | 'check_account_status';
+  action:
+    | 'select_language'
+    | 'report_fraud'
+    | 'find_nearby_peers'
+    | 'broadcast_and_notify_peers'
+    | 'send_match_invitation'
+    | 'check_account_status';
   callId?: string;
   phone?: string;
+  dtmfDigit?: string;
+  message?: string;
   direction?: ExchangeDirection;
   amount?: number;
   radiusKm?: number;
@@ -1256,16 +1346,18 @@ export interface VoiceToolInput {
   latitude?: number;
   longitude?: number;
   targetRequestId?: string;
-  language?: 'HINGLISH' | 'ENGLISH';
+  language?: SupportedCallLanguage;
 }
 
 export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
   ok: boolean;
   spokenSummary: string;
+  lockedLanguage: SupportedCallLanguage;
   matchFound: boolean;
   candidates: CandidateMatchResult[];
   nearbyPeersCount: number;
   matchId?: string;
+  complaintCode?: string;
 }> {
   let user: IUser | undefined;
   let callRecord: IAiCallRequest | null = null;
@@ -1279,6 +1371,64 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
   if (!user && (input.phone || callRecord?.phone)) {
     const normalized = normalizePhoneForCall(input.phone || callRecord!.phone);
     user = (await User.findOne({ phone: normalized })) || undefined;
+  }
+
+  let lockedLanguage: SupportedCallLanguage = callRecord?.language || input.language || 'HINGLISH';
+  const digit = (input.dtmfDigit || '').trim();
+  if (digit === '1' || /^english$/i.test(String(input.language || ''))) {
+    lockedLanguage = 'ENGLISH';
+  } else if (digit === '2' || /^hinglish|hindi$/i.test(String(input.language || ''))) {
+    lockedLanguage = 'HINGLISH';
+  } else if (digit === '3' || /^marathi$/i.test(String(input.language || ''))) {
+    lockedLanguage = 'MARATHI';
+  }
+
+  if (callRecord && (input.action === 'select_language' || digit === '1' || digit === '2' || digit === '3')) {
+    callRecord.language = lockedLanguage;
+    await callRecord.save();
+  }
+
+  if (input.action === 'select_language') {
+    const ack =
+      lockedLanguage === 'ENGLISH'
+        ? 'Language locked to English for the entire call. Speak ONLY in English until this call ends.'
+        : lockedLanguage === 'MARATHI'
+          ? 'संपूर्ण कॉलसाठी मराठी भाषा निश्चित केली आहे. कॉल संपेपर्यंत फक्त मराठीतच बोला.'
+          : 'Is poore call ke liye Hindi/Hinglish language lock ho gayi hai. Call khatam hone tak sirf Hindi/Hinglish me baat karein.';
+    return {
+      ok: true,
+      spokenSummary: ack,
+      lockedLanguage,
+      matchFound: false,
+      candidates: [],
+      nearbyPeersCount: 0,
+    };
+  }
+
+  if (input.action === 'report_fraud') {
+    const statement =
+      input.message?.trim() ||
+      'Customer reported fraud / non-payment during live AI support voice call.';
+    const escalated = await escalateFraudComplaintFromAi({
+      user,
+      message: statement,
+      amount: input.amount,
+    });
+    const guidanceLine =
+      lockedLanguage === 'ENGLISH'
+        ? escalated.guidance.guidanceEn
+        : lockedLanguage === 'MARATHI'
+          ? escalated.guidance.guidanceMr
+          : escalated.guidance.guidanceHi;
+    return {
+      ok: true,
+      lockedLanguage,
+      complaintCode: escalated.complaint.complaintCode,
+      spokenSummary: `Language Lock: ${lockedLanguage}. Fraud Case ${escalated.complaint.complaintCode} is registered and emailed with full PDF evidence to vishalpandey000090@gmail.com! Guide the caller with these steps: ${guidanceLine}`,
+      matchFound: false,
+      candidates: [],
+      nearbyPeersCount: 0,
+    };
   }
 
   let lat = input.latitude;
@@ -1304,6 +1454,7 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     if (!user) {
       return {
         ok: true,
+        lockedLanguage,
         spokenSummary:
           'User is not signed in with this phone number yet. Politely ask them to log in to FlipZo using Mobile OTP so you can check their active match OTP or KYC status.',
         matchFound: false,
@@ -1317,7 +1468,8 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     });
     return {
       ok: true,
-      spokenSummary: summary,
+      lockedLanguage,
+      spokenSummary: `Language Lock: ${lockedLanguage}. ${summary}`,
       matchFound: false,
       candidates: [],
       nearbyPeersCount: 0,
@@ -1328,6 +1480,7 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     if (!user) {
       return {
         ok: false,
+        lockedLanguage,
         spokenSummary: 'Caller account not found. Ask user to verify mobile number in FlipZo app first.',
         matchFound: false,
         candidates: [],
@@ -1343,6 +1496,7 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     if (!activeReq) {
       return {
         ok: false,
+        lockedLanguage,
         spokenSummary: 'Caller does not have an active request yet. First broadcast or create a request.',
         matchFound: false,
         candidates: [],
@@ -1359,6 +1513,7 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     if (!targetReqId) {
       return {
         ok: false,
+        lockedLanguage,
         spokenSummary: 'No compatible target request found to send an invitation right now.',
         matchFound: false,
         candidates: [],
@@ -1373,7 +1528,8 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     });
     return {
       ok: true,
-      spokenSummary: `Match invitation sent successfully! Match ID ${match._id.toString()} for ₹${match.agreedAmount}. Tell the caller respectfully that the request is live on their FlipZo app screen.`,
+      lockedLanguage,
+      spokenSummary: `Language Lock: ${lockedLanguage}. Match invitation sent successfully! Match ID ${match._id.toString()} for ₹${match.agreedAmount}. Tell the caller respectfully that the request is live on their FlipZo app screen.`,
       matchFound: true,
       candidates: [],
       nearbyPeersCount: 1,
@@ -1388,13 +1544,14 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
       expiresAt: { $gt: new Date() },
     }).sort({ createdAt: -1 });
 
-    if (activeReq && input.radiusKm && input.radiusKm > activeReq.searchRadiusKm) {
-      activeReq.searchRadiusKm = Math.min(env.MAX_SEARCH_RADIUS_KM, input.radiusKm);
-      await activeReq.save();
+    if (activeReq) {
+      const exp = await expandUserActiveRequestRadius(user, input.radiusKm);
+      if (exp.expanded) activeReq.searchRadiusKm = exp.newRadiusKm;
     } else if (!activeReq && input.direction && input.amount) {
       const useLat = lat ?? 12.9784;
       const useLng = lng ?? 77.6412;
       const tempId = new Types.ObjectId();
+      const targetKm = Math.min(env.MAX_SEARCH_RADIUS_KM, input.radiusKm || 15);
       activeReq = await ExchangeRequest.create({
         _id: tempId,
         userId: user._id,
@@ -1409,9 +1566,14 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
           coordinates: approximateCoordinates(useLng, useLat, tempId.toString()),
         },
         areaLabel,
-        searchRadiusKm: Math.min(env.MAX_SEARCH_RADIUS_KM, input.radiusKm || 10),
+        searchRadiusKm: targetKm,
         status: 'SEARCHING',
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+      });
+      emitToUser(user._id.toString(), 'search:radius-updated', {
+        requestId: activeReq._id.toString(),
+        searchRadiusKm: targetKm,
+        source: 'ai-concierge',
       });
     }
 
@@ -1421,13 +1583,14 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
       const totalNotified = notifyRes.compatibleCount + notifyRes.nearbyPeersCount;
       const spokenSummary =
         cands.length > 0
-          ? `Found ${cands.length} compatible peer(s) within ${activeReq.searchRadiusKm} km and alerted ${totalNotified} nearby FlipZo users! Closest is ${cands[0].user.name} (~${cands[0].distanceKm} km, ~${cands[0].etaMinutes} min away) for ₹${cands[0].agreedAmount}.`
+          ? `Language Lock: ${lockedLanguage}. Expanded live app radar to ${activeReq.searchRadiusKm} km, found ${cands.length} compatible peer(s) and alerted ${totalNotified} nearby FlipZo users! Closest is ${cands[0].user.name} (~${cands[0].distanceKm} km, ~${cands[0].etaMinutes} min away) for ₹${cands[0].agreedAmount}.`
           : totalNotified > 0
-            ? `Expanded search to ${activeReq.searchRadiusKm} km and sent live push/app alerts to ${totalNotified} nearby online FlipZo users right now! Tell the user we will notify them the moment someone accepts.`
-            : `Searched up to ${activeReq.searchRadiusKm} km around ${activeReq.areaLabel} and found 0 active online peers right now. Politely tell the user to try again shortly.`;
+            ? `Language Lock: ${lockedLanguage}. Expanded search radar in the user's app to ${activeReq.searchRadiusKm} km and sent live alerts to ${totalNotified} nearby online FlipZo users right now! Tell the user their app radar is updated and we will notify them when someone accepts.`
+            : `Language Lock: ${lockedLanguage}. Expanded app radar up to ${activeReq.searchRadiusKm} km around ${activeReq.areaLabel} and found 0 active online peers right now. Politely tell the user to try again shortly.`;
 
       return {
         ok: true,
+        lockedLanguage,
         spokenSummary,
         matchFound: cands.length > 0,
         candidates: cands.slice(0, 5),
@@ -1436,7 +1599,7 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
     }
   }
 
-  // Default: find_nearby_peers (live scan + online radar)
+  // Default: find_nearby_peers (live scan + auto-expand radar if empty)
   const search = await performAiAssistedDatabaseSearch({
     user,
     direction: input.direction || 'CASH_TO_UPI',
@@ -1460,13 +1623,14 @@ export async function executeVoiceAgentTool(input: VoiceToolInput): Promise<{
 
   const spokenSummary =
     search.candidates.length > 0
-      ? `Found ${search.candidates.length} real compatible FlipZo peer(s) within ${search.searchedRadiusKm} km! Top match: ${search.candidates[0].user.name}, ${search.candidates[0].areaLabel} (~${search.candidates[0].distanceKm} km, ~${search.candidates[0].etaMinutes} min away), ₹${search.candidates[0].agreedAmount}, rating ${search.candidates[0].user.reputation.score.toFixed(1)}/5. Ask politely if they want us to send a match request or continue viewing in app.`
+      ? `Language Lock: ${lockedLanguage}. Found ${search.candidates.length} real compatible FlipZo peer(s) within ${search.searchedRadiusKm} km! Top match: ${search.candidates[0].user.name}, ${search.candidates[0].areaLabel} (~${search.candidates[0].distanceKm} km, ~${search.candidates[0].etaMinutes} min away), ₹${search.candidates[0].agreedAmount}, rating ${search.candidates[0].user.reputation.score.toFixed(1)}/5. Ask politely if they want us to send a match request or continue viewing in app.`
       : onlineNearbyCount > 0
-        ? `No exact open request yet, but ${onlineNearbyCount} active online FlipZo user(s) are nearby within ${search.searchedRadiusKm} km. Suggest using broadcast_and_notify_peers tool if user wants to alert them right now!`
-        : `Searched up to ${search.searchedRadiusKm} km in FlipZo live database and 0 active peers are available right now. Politely reassure the customer and ask if they want us to alert nearby online users or try a different area.`;
+        ? `Language Lock: ${lockedLanguage}. Expanded app search radar to ${search.searchedRadiusKm} km; ${onlineNearbyCount} active online FlipZo user(s) are nearby. Suggest using broadcast_and_notify_peers tool if user wants to alert them right now!`
+        : `Language Lock: ${lockedLanguage}. Expanded live app radar to ${search.searchedRadiusKm} km and 0 active peers are available right now. Politely reassure the customer and ask if they want to wait for alerts.`;
 
   return {
     ok: true,
+    lockedLanguage,
     spokenSummary,
     matchFound: search.candidates.length > 0,
     candidates: search.candidates.slice(0, 5),

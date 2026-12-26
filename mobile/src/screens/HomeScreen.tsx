@@ -252,9 +252,20 @@ export function HomeScreen({
       }
       void loadDashboardAndBroadcasts();
     };
+    const onRadiusUpdated = (d: { requestId?: string; searchRadiusKm?: number }) => {
+      if (typeof d?.searchRadiusKm === 'number' && d.searchRadiusKm >= 1) {
+        const nextKm = Math.min(250, Math.round(d.searchRadiusKm));
+        setRadiusKm(nextKm);
+        setCustomKmInput(String(nextKm));
+        void SecureStore.setItemAsync('flipzo_pref_radius_km', String(nextKm)).catch(() => undefined);
+        setMsg(`🤖 FlipZo AI expanded your live radar to ${nextKm} km!`);
+        void loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, nextKm, true);
+      }
+    };
     socket.on('rapido:broadcast_request', onAlert);
     socket.on('broadcast:offer_received', onAlert);
     socket.on('broadcast:closed', onBroadcastClosed);
+    socket.on('search:radius-updated', onRadiusUpdated);
     socket.on('nearby:compatible_request', onAlert);
     socket.on('peer:location_updated', onAlert);
     socket.on('match:invitation', onAlert);
@@ -266,6 +277,7 @@ export function HomeScreen({
       socket.off('rapido:broadcast_request', onAlert);
       socket.off('broadcast:offer_received', onAlert);
       socket.off('broadcast:closed', onBroadcastClosed);
+      socket.off('search:radius-updated', onRadiusUpdated);
       socket.off('nearby:compatible_request', onAlert);
       socket.off('peer:location_updated', onAlert);
       socket.off('match:invitation', onAlert);
@@ -274,7 +286,7 @@ export function HomeScreen({
       socket.off('match:cancelled', onAlert);
       socket.off('request:expired', onAlert);
     };
-  }, [loadDashboardAndBroadcasts, socket]);
+  }, [coords?.lat, coords?.lng, loadDashboardAndBroadcasts, socket]);
 
   useEffect(() => {
     if (!msg) return;

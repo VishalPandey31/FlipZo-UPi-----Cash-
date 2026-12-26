@@ -25,6 +25,7 @@ import { useLiveLocation } from '../context/LocationContext';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR } from '../theme/colors';
 import { CandidateMatch } from '../types';
+import { downloadAndOpenComplaintPdf } from '../utils/complaintPdf';
 
 type CallPurpose =
   | 'GENERAL_SUPPORT'
@@ -731,10 +732,14 @@ export function AiConciergeScreen({
                           <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                             <Pressable
                               onPress={() => {
-                                const url = t.complaint!.pdfUrl.startsWith('http')
+                                const target = t.complaint!.pdfUrl.startsWith('http')
                                   ? t.complaint!.pdfUrl
-                                  : `${SERVER_ORIGIN}${t.complaint!.pdfUrl}`;
-                                void Linking.openURL(url);
+                                  : t.complaint!.pdfUrl.startsWith('/')
+                                    ? `${SERVER_ORIGIN}${t.complaint!.pdfUrl}`
+                                    : t.complaint!.id;
+                                void downloadAndOpenComplaintPdf(target, t.complaint!.complaintCode).catch(
+                                  (e) => setErr(getApiErrorMessage(e))
+                                );
                               }}
                               style={[styles.complaintBtn, { flex: 1 }]}
                             >

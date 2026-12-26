@@ -551,10 +551,48 @@ export const resolveFraudComplaintSchema = z.object({
   adminNotes: z.string().trim().min(3).max(500).optional(),
 });
 
-export async function listFraudComplaints(_req: Request, res: Response): Promise<void> {
-  const complaints = await FraudComplaint.find({})
-    .sort({ createdAt: -1 })
-    .limit(50);
+export async function listFraudComplaints(req: Request, res: Response): Promise<void> {
+  const rawSearch = (req.query.search as string | undefined)?.trim();
+  const query: Record<string, unknown> = {};
+  if (rawSearch) {
+    const regex = { $regex: rawSearch, $options: 'i' };
+    query.$or = [
+      { complaintCode: regex },
+      { reasonCode: regex },
+      { summary: regex },
+      { 'evidenceSnapshot.reporterName': regex },
+      { 'evidenceSnapshot.reporterPhone': regex },
+      { 'evidenceSnapshot.reporterEmail': regex },
+      { 'evidenceSnapshot.accusedName': regex },
+      { 'evidenceSnapshot.accusedPhone': regex },
+      { 'evidenceSnapshot.exchangeCode': regex },
+    ];
+  }
+
+  const docs = await FraudComplaint.find(query).sort({ createdAt: -1 }).limit(100);
+  const complaints = docs.map((c) => ({
+    id: c._id.toString(),
+    complaintCode: c.complaintCode,
+    reasonCode: c.reasonCode || 'GENERAL_SCAM',
+    description: c.summary,
+    disputedAmount: c.disputedAmount,
+    receivedAmount: c.receivedAmount,
+    shortfallAmount: c.shortfallAmount,
+    status: c.status,
+    resolutionDecision: c.resolutionDecision,
+    createdAt: c.createdAt,
+    reporterName: c.evidenceSnapshot?.reporterName || 'FlipZo User',
+    reporterPhone: c.evidenceSnapshot?.reporterPhone,
+    reporterEmail: c.evidenceSnapshot?.reporterEmail,
+    accusedName: c.evidenceSnapshot?.accusedName || 'Under Investigation',
+    accusedPhone: c.evidenceSnapshot?.accusedPhone,
+    accusedEmail: c.evidenceSnapshot?.accusedEmail,
+    exchangeCode: c.evidenceSnapshot?.exchangeCode,
+    meetupArea: c.evidenceSnapshot?.meetupArea,
+    ownerEmailDelivered: c.ownerEmailDelivered,
+    pdfUrl: `/api/ai/complaints/${c._id.toString()}/pdf`,
+  }));
+
   res.json({ success: true, data: { complaints } });
 }
 

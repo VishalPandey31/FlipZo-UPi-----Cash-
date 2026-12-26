@@ -2284,4 +2284,102 @@ describe('CashConnect Backend Integration Tests', () => {
       .set('Authorization', `Bearer ${p4.token}`);
     expect(closedBroadcasts.body.data.broadcasts.length).toBe(0);
   });
+
+  it('22. Call DTMF Language Lock, Auto Radius Expansion, User/Admin Searchable Complaint PDFs & Signed Download', async () => {
+    const victim = await signupUser({
+      name: 'Rohit Sharma',
+      email: 'rohit22@test.local',
+      phone: '+919390000022',
+    });
+    const admin = await signupUser({
+      name: 'Admin Reviewer',
+      email: 'admin22@test.local',
+      phone: '+919390000099',
+    });
+    await User.updateOne({ email: 'admin22@test.local' }, { $set: { role: 'ADMIN' } });
+
+    // Create active 5km request first
+    await request(app)
+      .post('/api/requests')
+      .set('Authorization', `Bearer ${victim.token}`)
+      .send({
+        direction: 'CASH_TO_UPI',
+        amount: 2000,
+        latitude: 19.418,
+        longitude: 72.818,
+        areaLabel: 'Virar East',
+        searchRadiusKm: 5,
+      });
+
+    // Raise AI call starting in Hinglish
+    const callRes = await request(app)
+      .post('/api/ai/call/request')
+      .set('Authorization', `Bearer ${victim.token}`)
+      .send({
+        phone: '+919390000022',
+        purpose: 'NO_MATCH_FOUND',
+        language: 'HINGLISH',
+      });
+    expect(callRes.status).toBe(201);
+    const callId = callRes.body.data.callRequest.id as string;
+
+    // 1. User presses 1 on keypad -> switches & locks call language to ENGLISH
+    const langToolRes = await request(app).post('/api/ai/call/tool').send({
+      action: 'select_language',
+      callId,
+      dtmfDigit: '1',
+    });
+    expect(langToolRes.status).toBe(200);
+    expect(langToolRes.body.data.lockedLanguage).toBe('ENGLISH');
+
+    // Subsequent turn on this call stays ENGLISH and automatically expands active request radar > 5 km!
+    const findToolRes = await request(app).post('/api/ai/call/tool').send({
+      action: 'find_nearby_peers',
+      callId,
+      phone: '+919390000022',
+    });
+    expect(findToolRes.status).toBe(200);
+    expect(findToolRes.body.data.lockedLanguage).toBe('ENGLISH');
+
+    const activeAfter = await request(app)
+      .get('/api/requests/active')
+      .set('Authorization', `Bearer ${victim.token}`);
+    expect(activeAfter.status).toBe(200);
+    expect(activeAfter.body.data.request.searchRadiusKm).toBeGreaterThan(5);
+
+    // 2. Fraud report during call stays ENGLISH, generates dossier PDF & returns tailored guidance
+    const fraudToolRes = await request(app).post('/api/ai/call/tool').send({
+      action: 'report_fraud',
+      callId,
+      phone: '+919390000022',
+      amount: 2000,
+      message: 'I gave 2000 cash but peer did not send UPI payment',
+    });
+    expect(fraudToolRes.status).toBe(200);
+    expect(fraudToolRes.body.data.lockedLanguage).toBe('ENGLISH');
+    expect(fraudToolRes.body.data.complaintCode).toMatch(/^FZ-CYBER-/);
+    expect(fraudToolRes.body.data.spokenSummary).toContain('1930');
+
+    // 3. Victim sees complaint & PDF link in My Fraud Complaints API
+    const myCompRes = await request(app)
+      .get('/api/ai/complaints/my')
+      .set('Authorization', `Bearer ${victim.token}`);
+    expect(myCompRes.status).toBe(200);
+    expect(myCompRes.body.data.complaints.length).toBe(1);
+    const pdfUrl = myCompRes.body.data.complaints[0].pdfUrl as string;
+
+    // 4. Admin can search complaints by victim name and download PDF
+    const adminSearchRes = await request(app)
+      .get('/api/admin/complaints?search=Rohit')
+      .set('Authorization', `Bearer ${admin.token}`);
+    expect(adminSearchRes.status).toBe(200);
+    expect(adminSearchRes.body.data.complaints.length).toBeGreaterThanOrEqual(1);
+    expect(adminSearchRes.body.data.complaints[0].reporterName).toBe('Rohit Sharma');
+
+    const pdfDownload = await request(app)
+      .get(pdfUrl)
+      .set('Authorization', `Bearer ${admin.token}`);
+    expect(pdfDownload.status).toBe(200);
+    expect(pdfDownload.headers['content-type']).toContain('application/pdf');
+  });
 });

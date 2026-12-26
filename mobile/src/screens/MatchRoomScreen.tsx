@@ -29,6 +29,7 @@ import { useSocket } from '../context/SocketContext';
 import { API_BASE_URL } from '../config/env';
 import { api, getApiErrorMessage } from '../services/api';
 import { Colors, formatDistanceCompact, formatINR, haversineKm } from '../theme/colors';
+import { downloadAndOpenComplaintPdf } from '../utils/complaintPdf';
 import {
   ActiveMatchDetail,
   ChatMessage,
@@ -1056,13 +1057,14 @@ export function MatchRoomScreen({
               {record.fraudFreezeReport.complaintId ? (
                 <Pressable
                   onPress={() =>
-                    Linking.openURL(
-                      `${API_BASE_URL}/ai/complaints/${record.fraudFreezeReport!.complaintId}/pdf`
-                    )
+                    void downloadAndOpenComplaintPdf(
+                      record.fraudFreezeReport!.complaintId!,
+                      record.fraudFreezeReport!.complaintCode
+                    ).catch((e) => setErr(getApiErrorMessage(e)))
                   }
                   style={styles.fraudActionBtn}
                 >
-                  <Text style={styles.fraudActionText}>Open Cyber-Cell Portal (1930)</Text>
+                  <Text style={styles.fraudActionText}>Download Evidence PDF (1930)</Text>
                 </Pressable>
               ) : null}
             </View>

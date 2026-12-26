@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Modal,
   Pressable,
@@ -16,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { API_BASE_URL } from '../config/env';
 import { api, getAccessToken, getApiErrorMessage } from '../services/api';
 import { Colors, formatINR } from '../theme/colors';
+import { downloadAndOpenComplaintPdf } from '../utils/complaintPdf';
 
 interface KycSubmission {
   _id: string;
@@ -41,6 +43,15 @@ interface ComplaintItem {
   description: string;
   status: string;
   disputedAmount?: number;
+  createdAt?: string;
+  reporterName?: string;
+  reporterPhone?: string;
+  reporterEmail?: string;
+  accusedName?: string;
+  accusedPhone?: string;
+  exchangeCode?: string;
+  meetupArea?: string;
+  pdfUrl?: string;
 }
 
 export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () => void } }) {
@@ -55,6 +66,8 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
   } | null>(null);
   const [submissions, setSubmissions] = useState<KycSubmission[]>([]);
   const [complaints, setComplaints] = useState<ComplaintItem[]>([]);
+  const [complaintSearch, setComplaintSearch] = useState('');
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [previewUri, setPreviewUri] = useState<{ uri: string; token: string } | null>(null);
@@ -127,6 +140,37 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
       uri: `${API_BASE_URL}/verification/kyc-asset/${submissionId}/${kind}`,
       token,
     });
+  };
+
+  const filteredComplaints = useMemo(() => {
+    const q = complaintSearch.trim().toLowerCase();
+    if (!q) return complaints;
+    return complaints.filter((c) =>
+      [
+        c.complaintCode,
+        c.reasonCode,
+        c.description,
+        c.reporterName,
+        c.reporterPhone,
+        c.reporterEmail,
+        c.accusedName,
+        c.accusedPhone,
+        c.exchangeCode,
+      ]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q))
+    );
+  }, [complaintSearch, complaints]);
+
+  const handleDownloadPdf = async (c: ComplaintItem) => {
+    setDownloadingPdfId(c.id);
+    try {
+      await downloadAndOpenComplaintPdf(c.pdfUrl || c.id, c.complaintCode);
+    } catch (e) {
+      Alert.alert('PDF Download Failed', getApiErrorMessage(e));
+    } finally {
+      setDownloadingPdfId(null);
+    }
   };
 
   const resolveComplaint = async (
@@ -303,41 +347,90 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
               )}
             </View>
           ))
-        ) : complaints.length === 0 ? (
-          <View style={styles.card}>
-            <Text style={styles.meta}>No active fraud complaints right now.</Text>
-          </View>
         ) : (
-          complaints.map((c) => (
-            <View key={c.id} style={styles.card}>
-              <View style={styles.cardHead}>
-                <Text style={styles.cardTitle}>
-                  {c.complaintCode} · {c.reasonCode}
-                </Text>
-                <Text style={styles.statusChip}>{c.status}</Text>
-              </View>
-              {c.disputedAmount ? (
-                <Text style={styles.meta}>Disputed Amount: {formatINR(c.disputedAmount)}</Text>
+          <View style={{ gap: 12 }}>
+            <View style={styles.searchBarWrap}>
+              <Ionicons name="search" size={16} color="#64748B" />
+              <TextInput
+                value={complaintSearch}
+                onChangeText={setComplaintSearch}
+                placeholder="Search by victim name, phone, accused, case ID..."
+                placeholderTextColor="#94A3B8"
+                style={styles.searchInput}
+              />
+              {complaintSearch ? (
+                <Pressable onPress={() => setComplaintSearch('')}>
+                  <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                </Pressable>
               ) : null}
-              <Text style={styles.meta}>{c.description}</Text>
-              {c.status !== 'RESOLVED' && (
-                <View style={styles.actionRow}>
-                  <Pressable
-                    onPress={() => void resolveComplaint(c.id, 'CONFIRM_SCAM_BAN')}
-                    style={styles.rejectBtn}
-                  >
-                    <Text style={styles.btnText}>Ban Accused</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void resolveComplaint(c.id, 'FALSE_CLAIM_REJECTED')}
-                    style={styles.approveBtn}
-                  >
-                    <Text style={styles.btnText}>Reject Fake Claim</Text>
-                  </Pressable>
-                </View>
-              )}
             </View>
-          ))
+
+            {filteredComplaints.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.meta}>
+                  {complaintSearch ? 'No complaints match your search.' : 'No active fraud complaints right now.'}
+                </Text>
+              </View>
+            ) : (
+              filteredComplaints.map((c) => (
+                <View key={c.id} style={styles.card}>
+                  <View style={styles.cardHead}>
+                    <Text style={styles.cardTitle}>
+                      {c.complaintCode} · {c.reasonCode}
+                    </Text>
+                    <Text style={styles.statusChip}>{c.status}</Text>
+                  </View>
+                  {c.createdAt ? (
+                    <Text style={styles.meta}>
+                      Filed: {new Date(c.createdAt).toLocaleString()}
+                      {c.exchangeCode ? ` · ${c.exchangeCode}` : ''}
+                    </Text>
+                  ) : null}
+                  <Text style={styles.meta}>
+                    Victim: {c.reporterName || 'FlipZo User'}
+                    {c.reporterPhone ? ` (${c.reporterPhone})` : ''}
+                    {c.reporterEmail ? ` · ${c.reporterEmail}` : ''}
+                  </Text>
+                  <Text style={styles.meta}>
+                    Accused: {c.accusedName || 'Under Investigation'}
+                    {c.accusedPhone ? ` (${c.accusedPhone})` : ''}
+                    {c.disputedAmount ? ` · Amount: ${formatINR(c.disputedAmount)}` : ''}
+                  </Text>
+                  <Text style={[styles.meta, { color: Colors.navy, fontWeight: '600' }]}>
+                    Query: {c.description}
+                  </Text>
+
+                  <Pressable
+                    onPress={() => void handleDownloadPdf(c)}
+                    disabled={downloadingPdfId === c.id}
+                    style={styles.pdfDownloadBtn}
+                  >
+                    <Ionicons name="document-text-outline" size={15} color="#FFF" />
+                    <Text style={styles.btnText}>
+                      {downloadingPdfId === c.id ? 'Downloading PDF...' : 'Download Case Dossier PDF'}
+                    </Text>
+                  </Pressable>
+
+                  {c.status !== 'RESOLVED' && (
+                    <View style={styles.actionRow}>
+                      <Pressable
+                        onPress={() => void resolveComplaint(c.id, 'CONFIRM_SCAM_BAN')}
+                        style={styles.rejectBtn}
+                      >
+                        <Text style={styles.btnText}>Ban Accused</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void resolveComplaint(c.id, 'FALSE_CLAIM_REJECTED')}
+                        style={styles.approveBtn}
+                      >
+                        <Text style={styles.btnText}>Reject Fake Claim</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              ))
+            )}
+          </View>
         )}
       </ScrollView>
 
@@ -407,4 +500,26 @@ const styles = StyleSheet.create({
   kpiRowVal: { fontSize: 15, fontWeight: '900', color: Colors.navy },
   reviewKycBtn: { backgroundColor: Colors.primary, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   reviewKycText: { color: '#FFF', fontSize: 14, fontWeight: '900' },
+  searchBarWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFF',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  searchInput: { flex: 1, fontSize: 13, color: Colors.navy, paddingVertical: 2 },
+  pdfDownloadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary,
+    borderRadius: 10,
+    paddingVertical: 10,
+    marginTop: 4,
+  },
 });
