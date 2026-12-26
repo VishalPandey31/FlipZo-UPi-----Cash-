@@ -411,6 +411,7 @@ export function VerificationGateScreen({
                 value={phoneOtp}
                 onChangeText={setPhoneOtp}
                 placeholder="6-digit OTP"
+                placeholderTextColor="#94A3B8"
                 keyboardType="number-pad"
                 maxLength={6}
                 style={[styles.input, { flex: 1 }]}
@@ -456,6 +457,7 @@ export function VerificationGateScreen({
                 autoCapitalize="none"
                 keyboardType="email-address"
                 placeholder="yourname@gmail.com"
+                placeholderTextColor="#94A3B8"
                 style={styles.input}
               />
               <View style={styles.otpRow}>
@@ -463,6 +465,7 @@ export function VerificationGateScreen({
                   value={emailOtp}
                   onChangeText={setEmailOtp}
                   placeholder="6-digit Gmail OTP"
+                  placeholderTextColor="#94A3B8"
                   keyboardType="number-pad"
                   maxLength={6}
                   style={[styles.input, { flex: 1 }]}
@@ -559,35 +562,51 @@ export function VerificationGateScreen({
 
           {!statusObj.identityVerified && !pendingKyc && (
             <View style={{ marginTop: 14, gap: 10 }}>
-              <TextInput
-                value={fullName}
-                onChangeText={setFullName}
-                placeholder="Full Name (Exact as on Aadhaar card)"
-                style={styles.input}
-              />
-              <TextInput
-                value={aadhaarNumber}
-                onChangeText={setAadhaarNumber}
-                keyboardType="number-pad"
-                maxLength={12}
-                placeholder="12-digit Aadhaar Number"
-                style={styles.input}
-              />
-              <TextInput
-                value={panNumber}
-                onChangeText={(t) => setPanNumber(t.toUpperCase())}
-                autoCapitalize="characters"
-                maxLength={10}
-                placeholder="PAN (e.g. ABCDE1234F)"
-                style={styles.input}
-              />
-              <TextInput
-                value={primaryUpiId}
-                onChangeText={(t) => setPrimaryUpiId(t.toLowerCase())}
-                autoCapitalize="none"
-                placeholder="Optional: Your Primary UPI ID (e.g. name@oksbi)"
-                style={styles.input}
-              />
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Full Name (as on Aadhaar card)</Text>
+                <TextInput
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="e.g. Pooja Sharma"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>12-Digit Aadhaar Number</Text>
+                <TextInput
+                  value={aadhaarNumber}
+                  onChangeText={setAadhaarNumber}
+                  keyboardType="number-pad"
+                  maxLength={12}
+                  placeholder="Enter 12-digit Aadhaar (e.g. 234567890123)"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>PAN Card Number</Text>
+                <TextInput
+                  value={panNumber}
+                  onChangeText={(t) => setPanNumber(t.toUpperCase())}
+                  autoCapitalize="characters"
+                  maxLength={10}
+                  placeholder="Enter 10-char PAN (e.g. ABCDE1234F)"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Primary UPI ID (Optional)</Text>
+                <TextInput
+                  value={primaryUpiId}
+                  onChangeText={(t) => setPrimaryUpiId(t.toLowerCase())}
+                  autoCapitalize="none"
+                  placeholder="e.g. pooja@oksbi (optional)"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.input}
+                />
+              </View>
 
               <View style={styles.camGrid}>
                 <View style={styles.camBox}>
@@ -644,7 +663,7 @@ export function VerificationGateScreen({
                 {busy ? (
                   <ActivityIndicator color="#FFF" />
                 ) : (
-                  <Text style={styles.submitText}>Submit Encrypted KYC</Text>
+                  <Text style={styles.submitText}>Submit KYC</Text>
                 )}
               </Pressable>
             </View>
@@ -817,6 +836,8 @@ const styles = StyleSheet.create({
   },
   sendBtnText: { fontSize: 11, fontWeight: '800', color: '#FFF' },
   otpRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  fieldGroup: { gap: 4 },
+  fieldLabel: { fontSize: 11.5, fontWeight: '800', color: Colors.navy, marginLeft: 2 },
   input: {
     borderWidth: 1,
     borderColor: Colors.border,
