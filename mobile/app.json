@@ -11,7 +11,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.flipzo.mobile",
-      "buildNumber": "11",
+      "buildNumber": "12",
       "infoPlist": {
         "NSCameraUsageDescription": "FlipZo uses your camera for live Aadhaar/PAN capture, active selfie liveness, and meetup face verification.",
         "NSLocationWhenInUseUsageDescription": "FlipZo uses your GPS location to match you with nearby verified peers and enforce the 200m meetup geofence.",
@@ -21,7 +21,7 @@
     },
     "android": {
       "package": "app.flipzo.mobile",
-      "versionCode": 11,
+      "versionCode": 12,
       "adaptiveIcon": {
         "backgroundColor": "#12062B",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,8 +36,7 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.VIBRATE",
         "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT",
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.USE_FINGERPRINT"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -81,13 +80,16 @@
         {
           "android": {
             "minSdkVersion": 24,
-            "buildArchs": ["arm64-v8a", "armeabi-v7a"],
-            "usesCleartextTraffic": true
+            "buildArchs": ["arm64-v8a", "armeabi-v7a"]
           }
         }
       ]
     ],
     "web": {
+      "name": "FlipZo",
+      "shortName": "FlipZo",
+      "themeColor": "#6D28D9",
+      "backgroundColor": "#12062B",
       "favicon": "./assets/favicon.png"
     },
     "runtimeVersion": {
