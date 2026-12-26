@@ -379,7 +379,7 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
                 )}
               </View>
 
-              {s.status === 'PENDING' && (
+              {(s.status === 'PENDING' || s.status === 'APPROVED') && (
                 <>
                   {rejectTargetId === s._id && (
                     <TextInput
@@ -390,13 +390,15 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
                     />
                   )}
                   <View style={styles.actionRow}>
-                    <Pressable
-                      onPress={() => void reviewKyc(s._id, 'APPROVED')}
-                      disabled={busyId === s._id}
-                      style={styles.approveBtn}
-                    >
-                      <Text style={styles.btnText}>Approve KYC</Text>
-                    </Pressable>
+                    {s.status === 'PENDING' && (
+                      <Pressable
+                        onPress={() => void reviewKyc(s._id, 'APPROVED')}
+                        disabled={busyId === s._id}
+                        style={styles.approveBtn}
+                      >
+                        <Text style={styles.btnText}>Approve KYC</Text>
+                      </Pressable>
+                    )}
                     {rejectTargetId === s._id ? (
                       <Pressable
                         onPress={() => void reviewKyc(s._id, 'REJECTED')}
@@ -413,7 +415,9 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
                         }}
                         style={styles.rejectBtn}
                       >
-                        <Text style={styles.btnText}>Reject</Text>
+                        <Text style={styles.btnText}>
+                          {s.status === 'APPROVED' ? 'Revoke & Reject KYC' : 'Reject'}
+                        </Text>
                       </Pressable>
                     )}
                   </View>

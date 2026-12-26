@@ -214,8 +214,11 @@ export async function reviewVerificationSubmission(req: Request, res: Response):
   }
 
   const { status, reviewerNotes } = req.body as z.infer<typeof reviewVerificationSchema>;
+  const allowedPreviousStatuses =
+    status === 'REJECTED' ? ['PENDING', 'APPROVED'] : ['PENDING', 'REJECTED'];
+
   const submission = await VerificationSubmission.findOneAndUpdate(
-    { _id: submissionId, status: 'PENDING' },
+    { _id: submissionId, status: { $in: allowedPreviousStatuses } },
     {
       $set: {
         status,
