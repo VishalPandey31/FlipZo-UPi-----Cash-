@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 export const ANDROID_APK_URL =
   (import.meta.env.VITE_ANDROID_APK_URL as string | undefined)?.trim() ||
-  'https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk';
+  'https://github.com/VishalPandey31/FlipZo-UPi-----Cash-/releases/download/v1.6.0-build12/FlipZo-v1.6.0-build12.apk';
 
 export function isIosDevice(): boolean {
   return typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);

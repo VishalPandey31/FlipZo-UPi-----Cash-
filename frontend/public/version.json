@@ -1,8 +1,8 @@
 {
   "latestVersion": "1.6.0",
-  "latestBuildCode": 11,
+  "latestBuildCode": 12,
   "minSupportedBuildCode": 4,
   "forceUpdate": false,
-  "apkUrl": "https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk",
-  "releaseNotes": "v1.6.0 Build 11: Connected to live flipzo-api.onrender.com, True In-App APK Downloader & Installer, Custom FlipZo Icon & YouTube-style Launch Intro."
+  "apkUrl": "https://github.com/VishalPandey31/FlipZo-UPi-----Cash-/releases/download/v1.6.0-build12/FlipZo-v1.6.0-build12.apk",
+  "releaseNotes": "v1.6.0 Build 12: Clean signed universal APK (Google Pixel, Android, JioPhone Next) + Primary Inbox Brevo OTP, Locked Profile Photo & Sequential Face Verification."
 }

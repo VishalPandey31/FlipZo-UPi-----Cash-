@@ -101,7 +101,7 @@ const envSchema = z.object({
   OWNER_ALERT_EMAIL: z.string().optional().default(''),
   OWNER_ALERT_PHONE: z.string().optional().default(''),
   APP_LATEST_VERSION: z.string().optional().default('1.6.0'),
-  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(11),
+  APP_LATEST_BUILD_CODE: z.coerce.number().int().positive().default(12),
   APP_MIN_SUPPORTED_BUILD_CODE: z.coerce.number().int().positive().default(4),
   APP_FORCE_UPDATE: z
     .string()
@@ -110,11 +110,11 @@ const envSchema = z.object({
   APP_APK_URL: z
     .string()
     .optional()
-    .default('https://expo.dev/artifacts/eas/vPs_9O8nFlSvzHnntfO5BYQXY_NYyvr-5zZn_tp2zw8.apk'),
+    .default('https://github.com/VishalPandey31/FlipZo-UPi-----Cash-/releases/download/v1.6.0-build12/FlipZo-v1.6.0-build12.apk'),
   APP_RELEASE_NOTES: z
     .string()
     .optional()
-    .default('v1.6.0 Build 11: Live flipzo-api.onrender.com, True In-App APK Downloader & Installer, Custom FlipZo Icon & YouTube-style Launch Intro.'),
+    .default('v1.6.0 Build 12: Clean signed universal APK (Google Pixel, Android, JioPhone Next) + Primary Inbox Brevo OTP, Locked Profile Photo & Sequential Face Verification.'),
 });
 
 const parsed = envSchema.safeParse(process.env);
