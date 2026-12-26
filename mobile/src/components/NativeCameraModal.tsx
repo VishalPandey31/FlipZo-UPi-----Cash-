@@ -38,7 +38,7 @@ export function NativeCameraModal({
     setTaking(true);
     try {
       const result = await cameraRef.current.takePictureAsync({
-        quality: 0.78,
+        quality: 0.45,
         base64: true,
       });
       if (result?.uri) {

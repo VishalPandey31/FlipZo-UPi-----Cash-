@@ -270,7 +270,7 @@ export function MatchRoomScreen({
   const handleMarkArrived = async () => {
     setErr('');
     try {
-      await api.post(`/exchanges/${matchId}/stage`, { stage: 'EXCHANGE_IN_PROGRESS' });
+      await api.patch(`/exchanges/${matchId}/stage`, { stage: 'EXCHANGE_IN_PROGRESS' });
       await api.post(`/chat/${matchId}/messages`, {
         message: 'I have arrived near our agreed public meetup spot!',
       });
@@ -381,6 +381,16 @@ export function MatchRoomScreen({
     }
   };
 
+  const requireMeetupOtpAndRun = (action: () => void) => {
+    if (!match?.meetupOtpVerified) {
+      const msgText = 'Verify the 4-digit Meetup OTP in Step 2 above to unlock AI Proof Guardian uploads.';
+      setErr(msgText);
+      Alert.alert('Meetup OTP Required', msgText);
+      return;
+    }
+    action();
+  };
+
   const handleCaptureProofPhoto = async (photo: CapturedPhoto) => {
     const slot = proofCameraSlot;
     setProofCameraSlot(null);
@@ -399,7 +409,7 @@ export function MatchRoomScreen({
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         base64: true,
-        quality: 0.82,
+        quality: 0.5,
       });
       if (picked.canceled || !picked.assets[0]?.base64) return;
       const asset = picked.assets[0];
@@ -907,7 +917,7 @@ export function MatchRoomScreen({
                   <Text style={styles.legalUpi}>Bound UPI: {match.counterparty.boundUpiId}</Text>
                 ) : null}
                 <Text style={styles.legalWarn}>
-                  Payment sirf {legalName} ke hi UPI/Bank account se lein ya bhejein — kisi 3rd person/dost ke QR par bilkul nahi.
+                  Only send or receive UPI/bank transfers using {legalName}&apos;s own verified account — never use a 3rd-party or friend&apos;s QR code.
                 </Text>
                 {!isTerminal && (
                   <Pressable
@@ -930,15 +940,21 @@ export function MatchRoomScreen({
               <Text style={styles.meta}>
                 {record?.mutualProofsVerified
                   ? '✓ All 4 mutual proofs verified by AI! Biometric Thumb unlocked below.'
-                  : 'Counterparty captures your handover & you verify theirs. Gallery blocked on cash handover.'}
+                  : !match.meetupOtpVerified
+                    ? 'Step 2 Required: Verify the 4-digit Meetup OTP above to unlock live AI proof capture.'
+                    : 'Counterparty captures your handover & you verify theirs. Gallery blocked on cash handover.'}
               </Text>
 
               {isCashGiver ? (
                 <View style={{ gap: 8 }}>
                   <Pressable
-                    disabled={!match.meetupOtpVerified || proofUploading}
-                    onPress={() => setProofCameraSlot('UPI_SCREEN_PHOTO')}
-                    style={[styles.faceBtn, hasProof('UPI_SCREEN_PHOTO') && styles.passedBtn]}
+                    disabled={proofUploading}
+                    onPress={() => requireMeetupOtpAndRun(() => setProofCameraSlot('UPI_SCREEN_PHOTO'))}
+                    style={[
+                      styles.faceBtn,
+                      hasProof('UPI_SCREEN_PHOTO') && styles.passedBtn,
+                      !match.meetupOtpVerified && { opacity: 0.65 },
+                    ]}
                   >
                     <Ionicons name="camera" size={16} color={Colors.primaryDark} />
                     <Text style={styles.faceBtnText}>
@@ -948,11 +964,14 @@ export function MatchRoomScreen({
                     </Text>
                   </Pressable>
                   <Pressable
-                    disabled={!match.meetupOtpVerified || proofUploading}
-                    onPress={() => setProofCameraSlot('CASH_HANDOVER_CROSS_PHOTO')}
+                    disabled={proofUploading}
+                    onPress={() =>
+                      requireMeetupOtpAndRun(() => setProofCameraSlot('CASH_HANDOVER_CROSS_PHOTO'))
+                    }
                     style={[
                       styles.faceBtn,
                       hasProof('CASH_HANDOVER_CROSS_PHOTO') && styles.passedBtn,
+                      !match.meetupOtpVerified && { opacity: 0.65 },
                     ]}
                   >
                     <Ionicons name="cash-outline" size={16} color={Colors.primaryDark} />
@@ -966,11 +985,12 @@ export function MatchRoomScreen({
               ) : (
                 <View style={{ gap: 8 }}>
                   <Pressable
-                    disabled={!match.meetupOtpVerified || proofUploading}
-                    onPress={pickUpiScreenshot}
+                    disabled={proofUploading}
+                    onPress={() => requireMeetupOtpAndRun(() => void pickUpiScreenshot())}
                     style={[
                       styles.faceBtn,
                       hasProof('UPI_RECEIPT_SCREENSHOT') && styles.passedBtn,
+                      !match.meetupOtpVerified && { opacity: 0.65 },
                     ]}
                   >
                     <Ionicons name="receipt-outline" size={16} color={Colors.primaryDark} />
@@ -981,11 +1001,14 @@ export function MatchRoomScreen({
                     </Text>
                   </Pressable>
                   <Pressable
-                    disabled={!match.meetupOtpVerified || proofUploading}
-                    onPress={() => setProofCameraSlot('CASH_RECEIVED_LIVE_PHOTO')}
+                    disabled={proofUploading}
+                    onPress={() =>
+                      requireMeetupOtpAndRun(() => setProofCameraSlot('CASH_RECEIVED_LIVE_PHOTO'))
+                    }
                     style={[
                       styles.faceBtn,
                       hasProof('CASH_RECEIVED_LIVE_PHOTO') && styles.passedBtn,
+                      !match.meetupOtpVerified && { opacity: 0.65 },
                     ]}
                   >
                     <Ionicons name="camera" size={16} color={Colors.primaryDark} />
@@ -1001,13 +1024,17 @@ export function MatchRoomScreen({
             </View>
           )}
 
-          {/* Fraud Shield Checklist + Biometric Thumb Confirm */}
+          {/* Auto Safety Shield + Biometric Thumb Confirm */}
           {!isTerminal && !myConf?.confirmed && (
             <View style={{ gap: 10 }}>
               <FraudShieldChecklist
                 counterpartyName={legalName}
                 agreedAmount={match.agreedAmount}
                 direction={match.direction}
+                meetupSpotLabel={match.meetupPoint?.label}
+                kycVerified={Boolean(match.counterparty.verificationStatus?.identityVerified)}
+                otpAndFaceReady={Boolean(match.meetupOtpVerified && record?.mutualFaceVerified)}
+                aiProofsReady={Boolean(record?.mutualProofsVerified)}
                 onReadyChange={setChecklistReady}
                 onNameMismatchCancel={() =>
                   cancelMatch('UPI/Bank holder name did not match KYC verified legal name')
@@ -1085,8 +1112,8 @@ export function MatchRoomScreen({
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {(
                       [
-                        ['PARTIAL_CASH', 'Kam Cash'],
-                        ['PARTIAL_UPI', 'Kam UPI'],
+                        ['PARTIAL_CASH', 'Short Cash'],
+                        ['PARTIAL_UPI', 'Short UPI'],
                         ['MULE_ACCOUNT', 'Mule Account'],
                         ['COUNTERFEIT_NOTES', 'Fake Notes'],
                         ['NO_SHOW_OR_FLED', 'Fled / Refused'],

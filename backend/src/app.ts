@@ -47,8 +47,8 @@ export function createApp() {
   );
 
   app.use(cookieParser());
-  app.use(express.json({ limit: '4mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+  app.use(express.json({ limit: '15mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '15mb' }));
   app.use(sanitizeRequestMiddleware);
 
   if (env.NODE_ENV !== 'test') {

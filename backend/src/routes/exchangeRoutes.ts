@@ -29,6 +29,7 @@ router.use(authenticate);
 router.get('/history', asyncHandler(getExchangeHistory));
 router.get('/:exchangeId', asyncHandler(getExchangeDetail));
 router.patch('/:matchId/stage', validateBody(updateStageSchema), asyncHandler(updateExchangeStage));
+router.post('/:matchId/stage', validateBody(updateStageSchema), asyncHandler(updateExchangeStage));
 router.patch('/:matchId/utr', validateBody(saveUpiReferenceSchema), asyncHandler(saveUpiReference));
 router.post(
   '/:matchId/proofs',

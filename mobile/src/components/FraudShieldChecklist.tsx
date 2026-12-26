@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Colors, formatINR } from '../theme/colors';
 import { ExchangeDirection } from '../types';
@@ -8,6 +8,10 @@ interface FraudShieldChecklistProps {
   counterpartyName: string;
   agreedAmount: number;
   direction: ExchangeDirection;
+  meetupSpotLabel?: string;
+  kycVerified?: boolean;
+  otpAndFaceReady?: boolean;
+  aiProofsReady?: boolean;
   onReadyChange: (ready: boolean) => void;
   onNameMismatchCancel?: () => void;
 }
@@ -16,95 +20,87 @@ export function FraudShieldChecklist({
   counterpartyName,
   agreedAmount,
   direction,
+  meetupSpotLabel,
+  kycVerified = true,
+  otpAndFaceReady = false,
+  aiProofsReady = false,
   onReadyChange,
   onNameMismatchCancel,
 }: FraudShieldChecklistProps) {
-  const [checks, setChecks] = useState({
-    publicSpot: false,
-    bankNameMatched: false,
-    bankCreditConfirmed: false,
-    notesVerified: false,
-  });
-
-  const allChecked =
-    checks.publicSpot &&
-    checks.bankNameMatched &&
-    checks.bankCreditConfirmed &&
-    checks.notesVerified;
-  const checkedCount = Object.values(checks).filter(Boolean).length;
-
   useEffect(() => {
-    onReadyChange(allChecked);
-  }, [allChecked, onReadyChange]);
+    onReadyChange(true);
+  }, [onReadyChange]);
 
-  const items: Array<{ key: keyof typeof checks; title: string; detail: string }> = [
+  const items = [
     {
       key: 'publicSpot',
-      title: 'Verified Public Meetup Spot (CCTV)',
-      detail: 'Exchanging in a crowded metro gate, mall, or bank ATM lobby.',
+      ok: Boolean(meetupSpotLabel),
+      title: 'Public Meetup Spot Set',
+      detail: meetupSpotLabel
+        ? `Agreed spot: ${meetupSpotLabel}`
+        : 'Meet in a well-lit public metro, bank, or mall lobby.',
     },
     {
-      key: 'bankNameMatched',
-      title: `UPI / Bank Name Matches "${counterpartyName}"`,
-      detail: `Check GPay/PhonePe/Paytm banking name matches ${counterpartyName}. Never pay a 3rd-party or friend QR.`,
+      key: 'kycName',
+      ok: kycVerified,
+      title: `KYC-Verified Account Holder: ${counterpartyName}`,
+      detail: `Only send/accept ${formatINR(agreedAmount)} directly with ${counterpartyName} — never a 3rd-party account.`,
     },
     {
-      key: 'bankCreditConfirmed',
+      key: 'otpFace',
+      ok: otpAndFaceReady,
+      title: 'Meetup OTP & Live Face Check',
+      detail: otpAndFaceReady
+        ? 'Verified in person by FlipZo Security.'
+        : 'Automatically verified after 4-digit Meetup OTP and Face Check.',
+    },
+    {
+      key: 'aiProofs',
+      ok: aiProofsReady,
       title:
         direction === 'CASH_TO_UPI'
-          ? 'Own Bank SMS / UPI Credit Verified'
-          : 'UPI Paid Directly to Counterparty',
-      detail:
-        direction === 'CASH_TO_UPI'
-          ? `Confirm ${formatINR(agreedAmount)} credited inside YOUR banking app before handing over cash.`
-          : `Confirm cash notes first, then pay directly to ${counterpartyName}.`,
-    },
-    {
-      key: 'notesVerified',
-      title: 'Physical Cash Count & RBI Thread Checked',
-      detail: 'Count every currency note carefully before tapping Confirm Exchange.',
+          ? 'AI Proof Guardian (UPI Credit & Cash Handover)'
+          : 'AI Proof Guardian (UPI Receipt & Counted Cash)',
+      detail: aiProofsReady
+        ? 'All mutual handover proofs audited & approved by AI.'
+        : 'Automatically verified once AI Proof Guardian passes above.',
     },
   ];
+
+  const verifiedCount = items.filter((i) => i.ok).length;
 
   return (
     <View style={styles.wrap}>
       <View style={styles.headerRow}>
         <View style={styles.headerLeft}>
           <Ionicons name="shield-checkmark" size={16} color={Colors.success} />
-          <Text style={styles.headerTitle}>FRAUD-SHIELD CHECKLIST</Text>
+          <Text style={styles.headerTitle}>AUTO SAFETY VERIFICATION</Text>
         </View>
-        <View style={[styles.countPill, allChecked ? styles.countOk : styles.countWarn]}>
-          <Text style={[styles.countText, allChecked ? { color: '#FFF' } : { color: Colors.warning }]}>
-            {checkedCount}/4 Checked
+        <View style={[styles.countPill, verifiedCount === 4 ? styles.countOk : styles.countWarn]}>
+          <Text style={[styles.countText, verifiedCount === 4 ? { color: '#FFF' } : { color: Colors.success }]}>
+            {verifiedCount}/4 Auto-Verified
           </Text>
         </View>
       </View>
 
-      {items.map((item) => {
-        const checked = checks[item.key];
-        return (
-          <Pressable
-            key={item.key}
-            onPress={() => setChecks((p) => ({ ...p, [item.key]: !p[item.key] }))}
-            style={[styles.itemCard, checked && styles.itemChecked]}
-          >
-            <Ionicons
-              name={checked ? 'checkbox' : 'square-outline'}
-              size={20}
-              color={checked ? Colors.success : '#94A3B8'}
-            />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.itemTitle}>{item.title}</Text>
-              <Text style={styles.itemDetail}>{item.detail}</Text>
-            </View>
-          </Pressable>
-        );
-      })}
+      {items.map((item) => (
+        <View key={item.key} style={[styles.itemCard, item.ok && styles.itemChecked]}>
+          <Ionicons
+            name={item.ok ? 'checkmark-circle' : 'time-outline'}
+            size={19}
+            color={item.ok ? Colors.success : '#94A3B8'}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.itemTitle}>{item.title}</Text>
+            <Text style={styles.itemDetail}>{item.detail}</Text>
+          </View>
+        </View>
+      ))}
 
       {onNameMismatchCancel && (
         <Pressable onPress={onNameMismatchCancel} style={styles.mismatchBtn}>
           <Ionicons name="close-circle-outline" size={16} color={Colors.danger} />
-          <Text style={styles.mismatchText}>Banking Name Match Nahi Hua? Cancel Exchange</Text>
+          <Text style={styles.mismatchText}>Bank Account Name Mismatch? Cancel Exchange</Text>
         </Pressable>
       )}
     </View>
