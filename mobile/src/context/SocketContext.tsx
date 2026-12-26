@@ -27,8 +27,6 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     }
 
     (async () => {
-      // Pre-warm Render backend immediately so Socket handshake completes cleanly
-      await fetch(`${SERVER_ORIGIN}/api/health`).catch(() => undefined);
       const token = await getAccessToken();
       if (!token || !active) return;
 

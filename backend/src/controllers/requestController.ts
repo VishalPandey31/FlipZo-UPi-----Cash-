@@ -159,7 +159,7 @@ export async function createExchangeRequest(req: Request, res: Response): Promis
   }
   await user.save();
 
-  // Run spatial matching + broadcast to nearby compatible & online FlipZo users
+  // Run spatial matching + broadcast to nearby compatible & online FlipZo users without duplicate queries
   const t0 = Date.now();
   const candidates = await findCompatibleMatchesForRequest(newRequest, user);
   const nearbyPeers = await findNearbyOnlinePeersForRequest(
@@ -167,7 +167,17 @@ export async function createExchangeRequest(req: Request, res: Response): Promis
     user,
     candidates.map((c) => c.user.id)
   );
-  await notifyNearbyCompatibleUsers(newRequest, user);
+  await Promise.all([
+    notifyNearbyCompatibleUsers(newRequest, user, { candidates, nearbyPeers }),
+    recordAuditLog({
+      actorId: user._id,
+      action: 'EXCHANGE_REQUEST_CREATED',
+      targetType: 'ExchangeRequest',
+      targetId: newRequest._id.toString(),
+      metadata: { direction: body.direction, amount: body.amount, radiusKm: body.searchRadiusKm },
+      ipAddress: req.ip,
+    }),
+  ]);
   const dispatchLatencyMs = Math.max(1, Date.now() - t0);
   const allEtas = [...candidates.map((c) => c.etaMinutes), ...nearbyPeers.map((p) => p.etaMinutes)];
   const createDispatchTelemetry = {
@@ -179,15 +189,6 @@ export async function createExchangeRequest(req: Request, res: Response): Promis
     closestEtaMinutes: allEtas.length > 0 ? Math.min(...allEtas) : null,
     dispatchLatencyMs,
   };
-
-  await recordAuditLog({
-    actorId: user._id,
-    action: 'EXCHANGE_REQUEST_CREATED',
-    targetType: 'ExchangeRequest',
-    targetId: newRequest._id.toString(),
-    metadata: { direction: body.direction, amount: body.amount, radiusKm: body.searchRadiusKm },
-    ipAddress: req.ip,
-  });
 
   res.status(201).json({
     success: true,

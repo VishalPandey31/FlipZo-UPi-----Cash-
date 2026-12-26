@@ -69,6 +69,8 @@ export function HomeScreen({
   const manualLabelEditedRef = useRef(false);
   const lastDashboardSyncRef = useRef(0);
   const togglingAvailabilityRef = useRef(false);
+  const coordsRef = useRef(coords);
+  coordsRef.current = coords;
   const toggleAnim = useRef(new Animated.Value(user?.isAvailable ? 1 : 0)).current;
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -176,7 +178,13 @@ export function HomeScreen({
           qsParts.push(`lat=${useLat}`, `lng=${useLng}`);
         }
         const q = `?${qsParts.join('&')}`;
-        const dashRes = await api.get('/users/dashboard');
+        const [dashRes, reqRes, bcRes] = await Promise.all([
+          api.get('/users/dashboard'),
+          effectiveOnline ? api.get('/requests/active').catch(() => null) : Promise.resolve(null),
+          effectiveOnline
+            ? api.get(`/requests/nearby-broadcasts${q}`).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         const dash = dashRes.data?.data || {};
         setActiveMatches(dash.activeMatches || []);
         setRecentExchanges(dash.recentExchanges || []);
@@ -192,15 +200,11 @@ export function HomeScreen({
           return;
         }
 
-        const [reqRes, bcRes] = await Promise.all([
-          api.get('/requests/active'),
-          api.get(`/requests/nearby-broadcasts${q}`),
-        ]);
-        setActiveRequest(reqRes.data?.data?.request || null);
-        const actPeers = (reqRes.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
-        const bcPeers = (bcRes.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
+        setActiveRequest(reqRes?.data?.data?.request || null);
+        const actPeers = (reqRes?.data?.data?.nearbyPeers || []) as NearbyOnlinePeer[];
+        const bcPeers = (bcRes?.data?.data?.onlinePeers || []) as NearbyOnlinePeer[];
         setOnlinePeers(actPeers.length > 0 ? actPeers : bcPeers);
-        setBroadcasts(bcRes.data?.data?.broadcasts || []);
+        setBroadcasts(bcRes?.data?.data?.broadcasts || []);
         setErr('');
       } catch {
         // Ignore transient refresh failure
@@ -259,7 +263,7 @@ export function HomeScreen({
         setCustomKmInput(String(nextKm));
         void SecureStore.setItemAsync('flipzo_pref_radius_km', String(nextKm)).catch(() => undefined);
         setMsg(`🤖 FlipZo AI expanded your live radar to ${nextKm} km!`);
-        void loadDashboardAndBroadcasts(coords?.lat, coords?.lng, true, nextKm, true);
+        void loadDashboardAndBroadcasts(coordsRef.current?.lat, coordsRef.current?.lng, true, nextKm, true);
       }
     };
     socket.on('rapido:broadcast_request', onAlert);
@@ -286,7 +290,7 @@ export function HomeScreen({
       socket.off('match:cancelled', onAlert);
       socket.off('request:expired', onAlert);
     };
-  }, [coords?.lat, coords?.lng, loadDashboardAndBroadcasts, socket]);
+  }, [loadDashboardAndBroadcasts, socket]);
 
   useEffect(() => {
     if (!msg) return;
@@ -448,13 +452,15 @@ export function HomeScreen({
 
   const handleCancelRequest = async () => {
     if (!activeRequest) return;
+    const prevReq = activeRequest;
+    setActiveRequest(null);
+    notifyMatchFoundState(false);
+    setMatchFound(false);
+    setMsg('Active searching request cancelled.');
     try {
-      await api.delete(`/requests/${activeRequest.id}`);
-      setActiveRequest(null);
-      notifyMatchFoundState(false);
-      setMatchFound(false);
-      setMsg('Active searching request cancelled.');
+      await api.delete(`/requests/${prevReq.id}`);
     } catch (e) {
+      setActiveRequest(prevReq);
       setErr(getApiErrorMessage(e));
     }
   };

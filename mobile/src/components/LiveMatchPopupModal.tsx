@@ -466,13 +466,17 @@ export function LiveMatchPopupModal() {
     };
   }, [isAuthenticated, isRouteBlockedForPopup, showPopup, socket, user?.id]);
 
-  // 7s Smart Background Dispatch Fallback (catches offers, invitations & broadcasts on both phones)
+  // Smart Background Dispatch Fallback (uses Socket.IO primarily; polls at 12s when connected, 7s otherwise)
+  const latestCoordsRef = useRef(coords);
+  latestCoordsRef.current = coords;
+
   useEffect(() => {
     if (!isAuthenticated) return;
     const poll = async () => {
       try {
-        const bcQuery = coords
-          ? `?lat=${coords.lat}&lng=${coords.lng}`
+        const curCoords = latestCoordsRef.current;
+        const bcQuery = curCoords
+          ? `?lat=${curCoords.lat}&lng=${curCoords.lng}`
           : '';
         const [invRes, reqRes, bcRes] = await Promise.all([
           api.get('/matches/invitations').catch(() => null),
@@ -596,13 +600,14 @@ export function LiveMatchPopupModal() {
       }
     };
 
+    const intervalMs = connected ? 12000 : 7000;
     const initialDelay = setTimeout(() => void poll(), 1800);
-    const timer = setInterval(() => void poll(), 7000);
+    const timer = setInterval(() => void poll(), intervalMs);
     return () => {
       clearTimeout(initialDelay);
       clearInterval(timer);
     };
-  }, [connected, coords?.lat, coords?.lng, isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
+  }, [connected, isAuthenticated, isRouteBlockedForPopup, popup, showPopup, user?.id, user?.isAvailable]);
 
   const dismissKey = (p: DispatchPopupPayload) => {
     dismissedKeysRef.current.add(keyForPayload(p));

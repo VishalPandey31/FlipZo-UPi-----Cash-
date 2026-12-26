@@ -822,61 +822,60 @@ export function NativeMapCanvas({
         height ? { height } : { flex: 1 },
       ]}
     >
-      {/* 60fps Animated Native Tile + Radar + Pin Stage (used immediately while WebView boots or if fallback active) */}
-      <Animated.View
-        pointerEvents={!showInteractiveWebView || !webMapReady ? 'box-none' : 'none'}
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            transform: [
-              { translateX: dragAnim.x },
-              { translateY: dragAnim.y },
-              { scale: pinchScaleAnim },
-            ],
-          },
-        ]}
-      >
-        {/* Crisp 7x7 @2x Retina Google Maps Layer underneath */}
-        {useMapbox ? (
-          <Image
-            key={staticMapUrl}
-            source={{ uri: staticMapUrl }}
-            style={StyleSheet.absoluteFill}
-            resizeMode="cover"
-            fadeDuration={0}
-            onError={() => setMapboxFailed(true)}
-          />
-        ) : (
-          <View
-            style={{
-              position: 'absolute',
-              left: gridLeft,
-              top: gridTop,
-              width: tilePx * 7,
-              height: tilePx * 7,
-            }}
-            pointerEvents="none"
-          >
-            {tiles.map((t) => (
-              <Image
-                key={t.key}
-                source={{ uri: t.url }}
-                style={{
-                  position: 'absolute',
-                  left: t.col * tilePx,
-                  top: t.row * tilePx,
-                  width: tilePx + 0.5,
-                  height: tilePx + 0.5,
-                }}
-                resizeMode="cover"
-                fadeDuration={0}
-              />
-            ))}
-          </View>
-        )}
+      {/* Native fallback tile + radar layer (unmounted once Leaflet WebView is active to keep Android GPU/RAM light) */}
+      {(!showInteractiveWebView || !webMapReady) && (
+        <Animated.View
+          pointerEvents="box-none"
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              transform: [
+                { translateX: dragAnim.x },
+                { translateY: dragAnim.y },
+                { scale: pinchScaleAnim },
+              ],
+            },
+          ]}
+        >
+          {/* Crisp 7x7 @2x Retina Google Maps Layer underneath */}
+          {useMapbox ? (
+            <Image
+              key={staticMapUrl}
+              source={{ uri: staticMapUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+              fadeDuration={0}
+              onError={() => setMapboxFailed(true)}
+            />
+          ) : (
+            <View
+              style={{
+                position: 'absolute',
+                left: gridLeft,
+                top: gridTop,
+                width: tilePx * 7,
+                height: tilePx * 7,
+              }}
+              pointerEvents="none"
+            >
+              {tiles.map((t) => (
+                <Image
+                  key={t.key}
+                  source={{ uri: t.url }}
+                  style={{
+                    position: 'absolute',
+                    left: t.col * tilePx,
+                    top: t.row * tilePx,
+                    width: tilePx + 0.5,
+                    height: tilePx + 0.5,
+                  }}
+                  resizeMode="cover"
+                  fadeDuration={0}
+                />
+              ))}
+            </View>
+          )}
 
-        {/* Native Fallback Radar Halo + Blue Dot + Peer Pins */}
-        {(!showInteractiveWebView || !webMapReady) && (
           <View
             pointerEvents="box-none"
             style={[
@@ -892,10 +891,8 @@ export function NativeMapCanvas({
               <Text style={styles.youLabel}>You · 0 km</Text>
             </View>
           </View>
-        )}
 
-        {(!showInteractiveWebView || !webMapReady) &&
-          peers.map((p) => {
+          {peers.map((p) => {
             const peerLat = p.approximateLocation?.[1] ?? centerLat;
             const peerLng = p.approximateLocation?.[0] ?? centerLng;
             const pt = latLngToTileFloat(peerLat, peerLng, effectiveZoom);
@@ -926,7 +923,8 @@ export function NativeMapCanvas({
               </Pressable>
             );
           })}
-      </Animated.View>
+        </Animated.View>
+      )}
 
       {/* Interactive Pan/Zoom HD Google Maps WebView (pointerEvents='none' until ready so it NEVER blocks touches) */}
       {showInteractiveWebView && (

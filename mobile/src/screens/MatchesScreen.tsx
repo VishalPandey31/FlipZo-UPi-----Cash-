@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -78,6 +79,12 @@ export function MatchesScreen({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadAll();
+    }, [loadAll])
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);

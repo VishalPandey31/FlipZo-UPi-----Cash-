@@ -76,9 +76,17 @@ export function LiveMapScreen({
   const [err, setErr] = useState('');
 
   const myCoords = liveCoords;
+  const myCoordsRef = useRef(myCoords);
+  myCoordsRef.current = myCoords;
+  const lastRadarFetchRef = useRef(0);
   const areaName = liveAreaLabel;
 
-  const fetchRadar = useCallback(async (lat?: number, lng?: number, radiusOverrideKm?: number) => {
+  const fetchRadar = useCallback(async (lat?: number, lng?: number, radiusOverrideKm?: number, force = false) => {
+    const now = Date.now();
+    if (!force && radiusOverrideKm === undefined && now - lastRadarFetchRef.current < 1800) {
+      return;
+    }
+    lastRadarFetchRef.current = now;
     if (!isOnline) {
       setPeers([]);
       setOnlinePeers([]);
@@ -163,14 +171,17 @@ export function LiveMapScreen({
 
   // Real-time two-way Socket.IO radar + 20s sync (paused when tab unfocused)
   useEffect(() => {
-    if (!socket || !myCoords || !isFocused) return;
-    const onPeerMoved = () => void fetchRadar(myCoords.lat, myCoords.lng);
+    if (!socket || !isFocused) return;
+    const onPeerMoved = () => {
+      const c = myCoordsRef.current;
+      void fetchRadar(c?.lat, c?.lng);
+    };
     const onBroadcastClosed = (d: { requestId?: string }) => {
       if (d?.requestId) {
         setPeers((prev) => prev.filter((p) => p.requestId !== d.requestId));
         setSelected((prev) => (prev?.requestId === d.requestId ? null : prev));
       }
-      void fetchRadar(myCoords.lat, myCoords.lng);
+      onPeerMoved();
     };
     const onRadiusUpdated = (d: { searchRadiusKm?: number }) => {
       if (typeof d?.searchRadiusKm === 'number' && d.searchRadiusKm >= 1) {
@@ -178,7 +189,8 @@ export function LiveMapScreen({
         manualRadiusPickedRef.current = true;
         setRadiusKm(nextKm);
         setCustomKmInput(String(nextKm));
-        void fetchRadar(myCoords.lat, myCoords.lng, nextKm);
+        const c = myCoordsRef.current;
+        void fetchRadar(c?.lat, c?.lng, nextKm, true);
       }
     };
     socket.on('peer:location_updated', onPeerMoved);
@@ -189,9 +201,7 @@ export function LiveMapScreen({
     socket.on('nearby:compatible_request', onPeerMoved);
     socket.on('match:accepted', onPeerMoved);
     socket.on('request:expired', onPeerMoved);
-    const heartbeat = setInterval(() => {
-      void fetchRadar(myCoords.lat, myCoords.lng);
-    }, 20000);
+    const heartbeat = setInterval(onPeerMoved, 20000);
     return () => {
       clearInterval(heartbeat);
       socket.off('peer:location_updated', onPeerMoved);
@@ -203,7 +213,7 @@ export function LiveMapScreen({
       socket.off('match:accepted', onPeerMoved);
       socket.off('request:expired', onPeerMoved);
     };
-  }, [fetchRadar, isFocused, myCoords, socket]);
+  }, [fetchRadar, isFocused, socket]);
 
   // Walking route polyline fetch whenever a peer pin is tapped (Rapido-style path)
   useEffect(() => {

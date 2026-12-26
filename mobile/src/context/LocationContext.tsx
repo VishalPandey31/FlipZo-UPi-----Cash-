@@ -59,7 +59,7 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
       const cleanLat = Number(lat.toFixed(6));
       const cleanLng = Number(lng.toFixed(6));
       setCoords((prev) =>
-        prev && Math.abs(prev.lat - cleanLat) < 0.00001 && Math.abs(prev.lng - cleanLng) < 0.00001
+        prev && Math.abs(prev.lat - cleanLat) < 0.00055 && Math.abs(prev.lng - cleanLng) < 0.00055
           ? prev
           : { lat: cleanLat, lng: cleanLng }
       );

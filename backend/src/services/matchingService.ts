@@ -156,56 +156,80 @@ export function computeMatchScore(params: {
   };
 }
 
+let lastExpirySweepAt = 0;
+let expirySweepInFlight: Promise<{ expiredRequests: number; expiredMatches: number }> | null = null;
+
 export async function expireStaleRequestsAndMatches(): Promise<{
   expiredRequests: number;
   expiredMatches: number;
 }> {
-  const now = new Date();
-
-  const staleRequests = await ExchangeRequest.find({
-    status: 'SEARCHING',
-    expiresAt: { $lte: now },
-  }).select('_id userId');
-
-  if (staleRequests.length > 0) {
-    await ExchangeRequest.updateMany(
-      { _id: { $in: staleRequests.map((r) => r._id) }, status: 'SEARCHING' },
-      { $set: { status: 'EXPIRED' } }
-    );
-    for (const reqDoc of staleRequests) {
-      emitToUser(reqDoc.userId.toString(), 'request:expired', {
-        requestId: reqDoc._id.toString(),
-      });
+  if (env.NODE_ENV !== 'test') {
+    if (expirySweepInFlight) return expirySweepInFlight;
+    if (Date.now() - lastExpirySweepAt < 15_000) {
+      return { expiredRequests: 0, expiredMatches: 0 };
     }
   }
 
-  const staleMatches = await Match.find({
-    status: 'PENDING',
-    expiresAt: { $lte: now },
-  });
+  const run = (async () => {
+    const now = new Date();
 
-  if (staleMatches.length > 0) {
-    await Match.updateMany(
-      { _id: { $in: staleMatches.map((m) => m._id) }, status: 'PENDING' },
-      { $set: { status: 'EXPIRED' } }
-    );
-    for (const m of staleMatches) {
-      emitToUser(m.requesterId.toString(), 'match:expired', { matchId: m._id.toString() });
-      emitToUser(m.receiverId.toString(), 'match:expired', { matchId: m._id.toString() });
-      await createAndDispatchNotification({
-        userId: m.requesterId,
-        type: 'MATCH_EXPIRED',
-        title: 'Match invitation expired',
-        body: `Your match invitation for ₹${m.agreedAmount.toLocaleString('en-IN')} expired without a response.`,
-        data: { matchId: m._id.toString() },
-      });
+    const [staleRequests, staleMatches] = await Promise.all([
+      ExchangeRequest.find({
+        status: 'SEARCHING',
+        expiresAt: { $lte: now },
+      }).select('_id userId'),
+      Match.find({
+        status: 'PENDING',
+        expiresAt: { $lte: now },
+      }),
+    ]);
+
+    if (staleRequests.length > 0) {
+      await ExchangeRequest.updateMany(
+        { _id: { $in: staleRequests.map((r) => r._id) }, status: 'SEARCHING' },
+        { $set: { status: 'EXPIRED' } }
+      );
+      for (const reqDoc of staleRequests) {
+        emitToUser(reqDoc.userId.toString(), 'request:expired', {
+          requestId: reqDoc._id.toString(),
+        });
+      }
     }
-  }
 
-  return {
-    expiredRequests: staleRequests.length,
-    expiredMatches: staleMatches.length,
-  };
+    if (staleMatches.length > 0) {
+      await Match.updateMany(
+        { _id: { $in: staleMatches.map((m) => m._id) }, status: 'PENDING' },
+        { $set: { status: 'EXPIRED' } }
+      );
+      await Promise.all(
+        staleMatches.map((m) => {
+          emitToUser(m.requesterId.toString(), 'match:expired', { matchId: m._id.toString() });
+          emitToUser(m.receiverId.toString(), 'match:expired', { matchId: m._id.toString() });
+          return createAndDispatchNotification({
+            userId: m.requesterId,
+            type: 'MATCH_EXPIRED',
+            title: 'Match invitation expired',
+            body: `Your match invitation for ₹${m.agreedAmount.toLocaleString('en-IN')} expired without a response.`,
+            data: { matchId: m._id.toString() },
+          });
+        })
+      );
+    }
+
+    lastExpirySweepAt = Date.now();
+    return {
+      expiredRequests: staleRequests.length,
+      expiredMatches: staleMatches.length,
+    };
+  })();
+
+  if (env.NODE_ENV !== 'test') {
+    expirySweepInFlight = run.finally(() => {
+      expirySweepInFlight = null;
+    });
+    return expirySweepInFlight;
+  }
+  return run;
 }
 
 export async function findCompatibleMatchesForRequest(
@@ -391,15 +415,18 @@ export async function findNearbyOnlinePeersForRequest(
  */
 export async function notifyNearbyCompatibleUsers(
   newRequest: IExchangeRequest,
-  requester: IUser
+  requester: IUser,
+  precomputed?: {
+    candidates: CandidateMatchResult[];
+    nearbyPeers: NearbyOnlinePeer[];
+  }
 ): Promise<{ compatibleCount: number; nearbyPeersCount: number }> {
-  const candidates = await findCompatibleMatchesForRequest(newRequest, requester);
+  const candidates =
+    precomputed?.candidates ?? (await findCompatibleMatchesForRequest(newRequest, requester));
   const candidateUserIds = candidates.map((c) => c.user.id);
-  const nearbyPeers = await findNearbyOnlinePeersForRequest(
-    newRequest,
-    requester,
-    candidateUserIds
-  );
+  const nearbyPeers =
+    precomputed?.nearbyPeers ??
+    (await findNearbyOnlinePeersForRequest(newRequest, requester, candidateUserIds));
 
   const amountFormatted = `₹${newRequest.amount.toLocaleString('en-IN')}`;
   const promptHeadline =
@@ -410,6 +437,8 @@ export async function notifyNearbyCompatibleUsers(
     newRequest.direction === 'CASH_TO_UPI'
       ? `${requester.name} has ${amountFormatted} Cash nearby and needs UPI!`
       : `${requester.name} has online ${amountFormatted} UPI nearby and needs Cash!`;
+
+  const notificationTasks: Array<Promise<unknown>> = [];
 
   for (const candidate of candidates.slice(0, 15)) {
     const distanceLabel =
@@ -444,17 +473,19 @@ export async function notifyNearbyCompatibleUsers(
       expiresAt: newRequest.expiresAt,
     });
 
-    await createAndDispatchNotification({
-      userId: candidate.user.id,
-      type: 'NEARBY_REQUEST',
-      title: promptHeadline,
-      body: `${promptSub} Distance: ${distanceLabel}.`,
-      data: {
-        targetRequestId: newRequest._id.toString(),
-        myRequestId: candidate.requestId,
-        distanceKm: candidate.distanceKm,
-      },
-    });
+    notificationTasks.push(
+      createAndDispatchNotification({
+        userId: candidate.user.id,
+        type: 'NEARBY_REQUEST',
+        title: promptHeadline,
+        body: `${promptSub} Distance: ${distanceLabel}.`,
+        data: {
+          targetRequestId: newRequest._id.toString(),
+          myRequestId: candidate.requestId,
+          distanceKm: candidate.distanceKm,
+        },
+      }).catch(() => undefined)
+    );
   }
 
   for (const peer of nearbyPeers.slice(0, 100)) {
@@ -476,17 +507,21 @@ export async function notifyNearbyCompatibleUsers(
       expiresAt: newRequest.expiresAt,
     });
 
-    await createAndDispatchNotification({
-      userId: peer.user.id,
-      type: 'NEARBY_REQUEST',
-      title: promptHeadline,
-      body: `${promptSub} Distance: ${distanceLabel}.`,
-      data: {
-        targetRequestId: newRequest._id.toString(),
-        distanceKm: peer.distanceKm,
-      },
-    });
+    notificationTasks.push(
+      createAndDispatchNotification({
+        userId: peer.user.id,
+        type: 'NEARBY_REQUEST',
+        title: promptHeadline,
+        body: `${promptSub} Distance: ${distanceLabel}.`,
+        data: {
+          targetRequestId: newRequest._id.toString(),
+          distanceKm: peer.distanceKm,
+        },
+      }).catch(() => undefined)
+    );
   }
+
+  await Promise.all(notificationTasks);
 
   return {
     compatibleCount: candidates.length,
