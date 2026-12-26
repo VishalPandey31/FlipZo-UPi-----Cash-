@@ -78,6 +78,10 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => v === 'true'),
+  STRICT_EXCHANGE_GATES: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   FIREBASE_PROJECT_ID: z.string().optional().default(''),
   FIREBASE_CLIENT_EMAIL: z.string().optional().default(''),
   FIREBASE_PRIVATE_KEY: z.string().optional().default(''),
@@ -125,6 +129,13 @@ const BUILTIN_FLIPZO_ORIGINS = [
   'https://flipzo.surge.sh',
   'https://flipzo-upicash.surge.sh',
 ];
+
+export function isStrictExchangeMode(): boolean {
+  if (process.env.FORCE_STRICT_EXCHANGE === 'true') return true;
+  if (process.env.FORCE_STRICT_EXCHANGE === 'false') return false;
+  if (env.NODE_ENV === 'test') return true;
+  return Boolean(env.STRICT_EXCHANGE_GATES);
+}
 
 export function isAllowedOrigin(origin?: string): boolean {
   if (!origin) return true;

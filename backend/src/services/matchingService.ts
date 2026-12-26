@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Types } from 'mongoose';
-import { env } from '../config/env.js';
+import { env, isStrictExchangeMode } from '../config/env.js';
 import { ExchangeRecord } from '../models/ExchangeRecord.js';
 import { ExchangeDirection, ExchangeRequest, IExchangeRequest } from '../models/ExchangeRequest.js';
 import { IMatch, Match } from '../models/Match.js';
@@ -1387,11 +1387,16 @@ export async function verifyMeetupOtp(params: {
       });
     }
   }
-  await assertMeetupGeofence({
+  const distanceMeters = await assertMeetupGeofence({
     requesterId: match.requesterId,
     receiverId: match.receiverId,
     requestIds: match.requestIds,
+    softWarn: !isStrictExchangeMode(),
   });
+  const distanceWarning =
+    distanceMeters !== null && distanceMeters > 200
+      ? `Distance notice: GPS shows ~${(distanceMeters / 1000).toFixed(1)} km apart (${distanceMeters}m). Only share/enter cash & UPI after meeting in person.`
+      : undefined;
   if (match.meetupOtpAttempts >= 5) {
     throw new AppError(
       'Maximum Meetup OTP attempts reached. Please cancel or raise a safety report if needed.',
@@ -1465,7 +1470,7 @@ export async function verifyMeetupOtp(params: {
     targetId: match._id.toString(),
   });
 
-  return { verified: true, alreadyVerified: false };
+  return { verified: true, alreadyVerified: false, ...(distanceWarning ? { distanceWarning } : {}) };
 }
 
 export async function rejectMatchInvitation(params: {

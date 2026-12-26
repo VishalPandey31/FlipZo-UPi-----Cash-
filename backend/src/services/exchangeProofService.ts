@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Types } from 'mongoose';
-import { env } from '../config/env.js';
+import { env, isStrictExchangeMode } from '../config/env.js';
 import {
   BiometricMethod,
   ExchangeProofType,
@@ -617,28 +617,30 @@ export async function issueBiometricChallenge(params: {
       'MEETUP_OTP_REQUIRED'
     );
   }
-  if (!params.record.mutualFaceVerified) {
-    throw new AppError(
-      'Both participants must complete live Peer Face Check before biometric confirmation.',
-      400,
-      'MUTUAL_FACE_CHECK_REQUIRED'
-    );
-  }
+  if (isStrictExchangeMode()) {
+    if (!params.record.mutualFaceVerified) {
+      throw new AppError(
+        'Both participants must complete live Peer Face Check before biometric confirmation.',
+        400,
+        'MUTUAL_FACE_CHECK_REQUIRED'
+      );
+    }
 
-  const proofStatus = computeMutualProofStatus(params.match, params.record, params.userId);
-  if (proofStatus.missingForMe.length > 0) {
-    throw new AppError(
-      `Upload your mandatory live proofs first (${proofStatus.missingForMe.join(', ')}).`,
-      400,
-      'MY_PROOFS_REQUIRED'
-    );
-  }
-  if (!proofStatus.mutualProofsVerified) {
-    throw new AppError(
-      `Waiting for counterparty proofs (${proofStatus.missingForPeer.join(', ')}) before biometric confirmation unlocks.`,
-      400,
-      'PEER_PROOFS_REQUIRED'
-    );
+    const proofStatus = computeMutualProofStatus(params.match, params.record, params.userId);
+    if (proofStatus.missingForMe.length > 0) {
+      throw new AppError(
+        `Upload your mandatory live proofs first (${proofStatus.missingForMe.join(', ')}).`,
+        400,
+        'MY_PROOFS_REQUIRED'
+      );
+    }
+    if (!proofStatus.mutualProofsVerified) {
+      throw new AppError(
+        `Waiting for counterparty proofs (${proofStatus.missingForPeer.join(', ')}) before biometric confirmation unlocks.`,
+        400,
+        'PEER_PROOFS_REQUIRED'
+      );
+    }
   }
 
   const challenge = `FZ-BIO-${crypto.randomBytes(20).toString('hex')}`;

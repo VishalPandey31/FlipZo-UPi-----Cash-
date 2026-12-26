@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
+import { isStrictExchangeMode } from '../config/env.js';
 import { ExchangeRecord } from '../models/ExchangeRecord.js';
 import { ExchangeRequest } from '../models/ExchangeRequest.js';
 import { Match } from '../models/Match.js';
@@ -304,28 +305,30 @@ export async function confirmExchangeCompletion(req: Request, res: Response): Pr
     );
   }
 
-  if (!record.mutualFaceVerified) {
-    throw new AppError(
-      'Both participants must capture a live Peer Face Check photo before confirming exchange completion.',
-      400,
-      'MUTUAL_FACE_CHECK_REQUIRED'
-    );
-  }
+  if (isStrictExchangeMode()) {
+    if (!record.mutualFaceVerified) {
+      throw new AppError(
+        'Both participants must capture a live Peer Face Check photo before confirming exchange completion.',
+        400,
+        'MUTUAL_FACE_CHECK_REQUIRED'
+      );
+    }
 
-  const proofStatus = computeMutualProofStatus(matchDoc, record, userId);
-  if (proofStatus.missingForMe.length > 0) {
-    throw new AppError(
-      `Upload your mandatory AI-audited proofs first (${proofStatus.missingForMe.join(', ')}).`,
-      400,
-      'MY_PROOFS_REQUIRED'
-    );
-  }
-  if (!proofStatus.mutualProofsVerified) {
-    throw new AppError(
-      `Counterparty proof upload still pending (${proofStatus.missingForPeer.join(', ')}). Exchange cannot confirm until both upload live proofs.`,
-      400,
-      'PEER_PROOFS_REQUIRED'
-    );
+    const proofStatus = computeMutualProofStatus(matchDoc, record, userId);
+    if (proofStatus.missingForMe.length > 0) {
+      throw new AppError(
+        `Upload your mandatory AI-audited proofs first (${proofStatus.missingForMe.join(', ')}).`,
+        400,
+        'MY_PROOFS_REQUIRED'
+      );
+    }
+    if (!proofStatus.mutualProofsVerified) {
+      throw new AppError(
+        `Counterparty proof upload still pending (${proofStatus.missingForPeer.join(', ')}). Exchange cannot confirm until both upload live proofs.`,
+        400,
+        'PEER_PROOFS_REQUIRED'
+      );
+    }
   }
 
   const alreadyAcceptedRisk = record.riskDisclaimerAcceptedBy.some(

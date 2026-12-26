@@ -225,6 +225,7 @@ export async function assertMeetupGeofence(params: {
   receiverId: Types.ObjectId;
   requestIds?: Types.ObjectId[];
   maxMeters?: number;
+  softWarn?: boolean;
 }): Promise<number | null> {
   const maxMeters = params.maxMeters ?? MEETUP_GEOFENCE_METERS;
   const [requester, receiver] = await Promise.all([
@@ -254,7 +255,7 @@ export async function assertMeetupGeofence(params: {
   }
 
   const distanceMeters = Math.round(haversineDistanceKm(coordsA, coordsB) * 1000);
-  if (distanceMeters > maxMeters) {
+  if (distanceMeters > maxMeters && !params.softWarn) {
     throw new AppError(
       `Meetup Geofence: Both peers must be within ${maxMeters}m to unlock face check & meetup OTP (currently ~${distanceMeters}m apart). Move closer to the meetup spot and enable GPS.`,
       403,

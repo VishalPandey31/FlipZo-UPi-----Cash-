@@ -544,7 +544,10 @@ export async function verifyMeetupOtpHandler(req: Request, res: Response): Promi
     success: true,
     data: {
       meetupOtpVerified: result.verified,
-      message: 'Peer verified! Proceed safely with your offline Cash ↔ UPI exchange.',
+      ...(result.distanceWarning ? { distanceWarning: result.distanceWarning } : {}),
+      message: result.distanceWarning
+        ? `OTP verified! ${result.distanceWarning}`
+        : 'Peer verified! Proceed safely with your offline Cash ↔ UPI exchange.',
     },
   });
 }
