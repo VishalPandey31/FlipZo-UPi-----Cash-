@@ -1,0 +1,148 @@
+name: Build Android APK (FlipZo)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build Signed Universal Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    env:
+      EXPO_PUBLIC_API_URL: https://flipzo-api.onrender.com/api
+      NODE_ENV: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'mobile/package-lock.json'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Generate native Android project via Expo Prebuild
+        working-directory: mobile
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Configure Android Release Keystore Signing
+        working-directory: mobile
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          node -e '
+          const fs = require("fs");
+          const { execSync } = require("child_process");
+          const ksPath = "android/app/flipzo-release.keystore";
+          let storePass = process.env.KEYSTORE_PASS || "FlipZoRelease2026!";
+          let alias = process.env.KEY_ALIAS || "flipzo-release";
+          let keyPass = process.env.KEY_PASS || storePass;
+
+          if (process.env.KEYSTORE_B64 && process.env.KEYSTORE_B64.trim().length > 20) {
+            fs.writeFileSync(ksPath, Buffer.from(process.env.KEYSTORE_B64.trim(), "base64"));
+            console.log("Loaded release keystore from GitHub Secrets.");
+          } else {
+            execSync(
+              `keytool -genkeypair -v -keystore ${ksPath} -alias ${alias} -keyalg RSA -keysize 2048 -validity 10000 -storepass "${storePass}" -keypass "${keyPass}" -dname "CN=FlipZo, OU=Mobile, O=FlipZo, L=Mumbai, ST=Maharashtra, C=IN"`,
+              { stdio: "inherit" }
+            );
+            console.log("Generated fresh 2048-bit RSA release keystore.");
+          }
+
+          const gradlePath = "android/app/build.gradle";
+          let gradle = fs.readFileSync(gradlePath, "utf8");
+          if (!gradle.includes("signingConfigs")) {
+            throw new Error("signingConfigs block not found in android/app/build.gradle");
+          }
+
+          gradle = gradle.replace(
+            /signingConfigs\s*\{/,
+            `signingConfigs {\n        release {\n            storeFile file("flipzo-release.keystore")\n            storePassword "${storePass}"\n            keyAlias "${alias}"\n            keyPassword "${keyPass}"\n        }`
+          );
+
+          gradle = gradle.replace(
+            /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?signingConfig\s+)signingConfigs\.debug/,
+            "$1signingConfigs.release"
+          );
+
+          if (!gradle.includes("signingConfig signingConfigs.release")) {
+            throw new Error("Failed to bind signingConfigs.release in release buildType");
+          }
+          fs.writeFileSync(gradlePath, gradle, "utf8");
+          console.log("Configured signingConfigs.release cleanly in android/app/build.gradle");
+          '
+
+      - name: Build Signed Release APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature & stage release artifact
+        working-directory: mobile
+        id: pkg
+        run: |
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "Release APK not found!"
+            exit 1
+          fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --verbose "$RAW_APK"
+
+          VER=$(node -e 'console.log(require("./app.json").expo.version)')
+          CODE=$(node -e 'console.log(require("./app.json").expo.android.versionCode)')
+          OUT_NAME="FlipZo-v${VER}-build${CODE}.apk"
+          cp "$RAW_APK" "../$OUT_NAME"
+          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${VER}-build${CODE}" >> "$GITHUB_OUTPUT"
+          ls -lh "../$OUT_NAME"
+
+      - name: Upload APK to Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.apk_name }}
+          path: ${{ steps.pkg.outputs.apk_name }}
+          retention-days: 90
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag_name }}
+          name: FlipZo Android ${{ steps.pkg.outputs.tag_name }}
+          body: |
+            Clean signed universal Android APK (`arm64-v8a` + `armeabi-v7a`) for Google Pixel, Samsung, OnePlus, Xiaomi, Vivo, Oppo & JioPhone Next.
+            - Built with `REQUEST_INSTALL_PACKAGES` removed & `usesCleartextTraffic: false`
+            - Targets live backend `https://flipzo-api.onrender.com/api`
+          files: ${{ steps.pkg.outputs.apk_name }}
+          prerelease: false
+          make_latest: true
