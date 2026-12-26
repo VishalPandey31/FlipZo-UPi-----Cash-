@@ -74,6 +74,14 @@ export const sendLoginOtpSchema = z.object({
     .trim()
     .transform((v) => v.replace(/[\s()-]/g, ''))
     .pipe(z.string().regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid 10-digit mobile number')),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Enter a valid Gmail / email address')
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+  deliverBothToEmail: z.boolean().optional(),
 });
 
 export const verifyLoginOtpSchema = z.object({
@@ -82,7 +90,20 @@ export const verifyLoginOtpSchema = z.object({
     .trim()
     .transform((v) => v.replace(/[\s()-]/g, ''))
     .pipe(z.string().regex(/^[+]?[0-9]{10,15}$/, 'Enter a valid mobile number')),
-  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit OTP'),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit Phone OTP'),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Enter a valid Gmail / email address')
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+  emailOtp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit Gmail OTP')
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
   name: z.string().trim().min(2).max(80).optional(),
 });
 
@@ -552,8 +573,9 @@ export async function getIntegrationsInfo(_req: Request, res: Response): Promise
 }
 
 export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
-  const { phone } = req.body as z.infer<typeof sendLoginOtpSchema>;
+  const { phone, email, deliverBothToEmail } = req.body as z.infer<typeof sendLoginOtpSchema>;
   const normalizedPhone = normalizeIndianPhone(phone);
+  const normalizedEmail = email ? email.trim().toLowerCase() : undefined;
 
   const existingUser = await User.findOne({ phone: normalizedPhone });
   if (existingUser && existingUser.accountStatus !== 'ACTIVE') {
@@ -564,32 +586,93 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
     );
   }
 
-  const otp = generateNumericOtp(6);
-  await cache.set(`auth-otp:${normalizedPhone}`, hashToken(otp), 600);
-
-  let delivery: { delivered: boolean; mode: string };
-  let deliveredViaGmail = false;
-  try {
-    delivery = await sendSmsOtp(normalizedPhone, otp);
-  } catch (smsErr) {
-    if (existingUser?.email && getIntegrationStatus().email.configured) {
-      await sendEmail({
-        to: existingUser.email,
-        subject: `FlipZo Login OTP: ${otp}`,
-        text: `Your 6-digit FlipZo login OTP is ${otp}. Valid for 10 minutes. Never share this code.`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Login OTP</h2><p style="color:#334155;font-size:14px;">SMS could not reach ${normalizedPhone}, so we sent your 6-digit login code to your Gmail:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Never share this code.</p></div>`,
-      });
-      await cache.set(`otp:via-email:${normalizedPhone}`, '1', 600);
-      delivery = { delivered: true, mode: 'email-fallback' };
-      deliveredViaGmail = true;
-    } else if (!existingUser) {
+  if (normalizedEmail) {
+    const emailOwner = await User.findOne({ email: normalizedEmail });
+    if (emailOwner && (!existingUser || emailOwner._id.toString() !== existingUser._id.toString())) {
       throw new AppError(
-        'SMS could not be sent to this phone number. Use "Continue with Gmail (OTP)" to receive your 6-digit OTP directly in your Gmail inbox.',
-        400,
-        'USE_GMAIL_OTP'
+        'This Gmail is already registered with another FlipZo mobile number. Sign in with that Gmail or use a different Gmail.',
+        409,
+        'EMAIL_ALREADY_EXISTS'
       );
-    } else {
-      throw smsErr;
+    }
+  }
+
+  const targetEmail = normalizedEmail || existingUser?.email;
+  const phoneOtp = generateNumericOtp(6);
+  await cache.set(`auth-otp:${normalizedPhone}`, hashToken(phoneOtp), 600);
+
+  let gmailOtp = '';
+  let delivery: { delivered: boolean; mode: string } = { delivered: false, mode: 'dev-log' };
+  let deliveredViaGmail = false;
+  let requiresGmailOtp = false;
+
+  const sendDualOtpToGmail = async (emailAddr: string, reasonText: string) => {
+    gmailOtp = generateNumericOtp(6);
+    while (gmailOtp === phoneOtp) {
+      gmailOtp = generateNumericOtp(6);
+    }
+    await Promise.all([
+      cache.set(`auth-email-otp:${emailAddr}`, hashToken(gmailOtp), 600),
+      cache.set(`otp:via-email:${normalizedPhone}`, emailAddr, 600),
+    ]);
+
+    const emailResult = await sendEmail({
+      to: emailAddr,
+      subject: `FlipZo OTPs — Phone (${phoneOtp}) & Gmail (${gmailOtp})`,
+      text: `${reasonText}\n\nYour Phone OTP: ${phoneOtp}\nYour Gmail OTP: ${gmailOtp}\n\nValid for 10 minutes. Enter both 6-digit OTPs in the FlipZo app to log in. Never share these codes.`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:18px;background:#FFFFFF;">
+        <h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification OTPs</h2>
+        <p style="color:#334155;font-size:14px;line-height:1.5;margin:0 0 16px;">${reasonText}</p>
+        <div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:14px;padding:14px 16px;margin-bottom:12px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#6D28D9;text-transform:uppercase;margin-bottom:6px;">Your Phone OTP (${normalizedPhone})</div>
+          <div style="font-size:28px;font-weight:800;letter-spacing:8px;color:#1E1B4B;">${phoneOtp}</div>
+        </div>
+        <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:14px;padding:14px 16px;margin-bottom:16px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#047857;text-transform:uppercase;margin-bottom:6px;">Your Gmail OTP (${emailAddr})</div>
+          <div style="font-size:28px;font-weight:800;letter-spacing:8px;color:#064E3B;">${gmailOtp}</div>
+        </div>
+        <p style="color:#64748B;font-size:12px;margin:0;">Enter both 6-digit OTPs in your FlipZo app to complete login. Valid for 10 minutes. Never share these codes.</p>
+      </div>`,
+    });
+
+    delivery = {
+      delivered: emailResult.delivered,
+      mode: emailResult.mode === 'dev-log' ? 'dev-log' : 'email-fallback',
+    };
+    deliveredViaGmail = true;
+    requiresGmailOtp = true;
+  };
+
+  if (deliverBothToEmail) {
+    if (!targetEmail) {
+      throw new AppError(
+        'Enter your Gmail address so FlipZo can send both Your Phone OTP & Your Gmail OTP for free.',
+        400,
+        'EMAIL_REQUIRED_FOR_PHONE_OTP'
+      );
+    }
+    await sendDualOtpToGmail(
+      targetEmail,
+      `Free backup delivery requested for ${normalizedPhone}. Here are both verification codes:`
+    );
+  } else {
+    try {
+      delivery = await sendSmsOtp(normalizedPhone, phoneOtp);
+    } catch (smsErr) {
+      if (targetEmail && (getIntegrationStatus().email.configured || env.NODE_ENV === 'test')) {
+        await sendDualOtpToGmail(
+          targetEmail,
+          `SMS could not be delivered to ${normalizedPhone} (unverified number on carrier gateway), so FlipZo delivered both your Phone OTP and Gmail OTP to your inbox for free:`
+        );
+      } else if (!targetEmail) {
+        throw new AppError(
+          'This phone number is not verified for direct SMS yet. Enter your Gmail address above so we can send BOTH Your Phone OTP & Your Gmail OTP to your Gmail for free!',
+          400,
+          'EMAIL_REQUIRED_FOR_PHONE_OTP'
+        );
+      } else {
+        throw smsErr;
+      }
     }
   }
 
@@ -597,20 +680,28 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
     success: true,
     data: {
       phone: normalizedPhone,
+      ...(targetEmail ? { email: targetEmail } : {}),
       isNewUser: !existingUser,
       mode: delivery.mode,
+      deliveredViaGmail,
+      requiresGmailOtp,
       message: deliveredViaGmail
-        ? `6-digit OTP sent to your registered Gmail (${existingUser!.email}). Check Inbox or Spam.`
+        ? `Both Your Phone OTP & Your Gmail OTP have been sent to ${targetEmail}. Check Inbox or Spam.`
         : delivery.mode !== 'dev-log'
           ? `6-digit OTP sent to ${normalizedPhone}.`
           : `Local dev mode: OTP generated for ${normalizedPhone}.`,
-      ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
+      ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log'
+        ? {
+            devOtp: phoneOtp,
+            ...(requiresGmailOtp ? { devEmailOtp: gmailOtp } : {}),
+          }
+        : {}),
     },
   });
 }
 
 export async function verifyLoginOtp(req: Request, res: Response): Promise<void> {
-  const { phone, otp, name } = req.body as z.infer<typeof verifyLoginOtpSchema>;
+  const { phone, otp, email, emailOtp, name } = req.body as z.infer<typeof verifyLoginOtpSchema>;
   const normalizedPhone = normalizeIndianPhone(phone);
   const failKey = `auth-otp-fails:${normalizedPhone}`;
   const failCount = Number((await cache.get(failKey)) || '0');
@@ -627,16 +718,46 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
 
   if (providerCheck === 'rejected') {
     await cache.set(failKey, String(failCount + 1), 600);
-    throw new AppError('Invalid or expired OTP. Please request a new code.', 400, 'INVALID_OTP');
+    throw new AppError('Invalid or expired Phone OTP. Please request a new code.', 400, 'INVALID_OTP');
   }
 
   if (providerCheck === 'not-applicable') {
     const storedHash = await cache.get(cacheKey);
     if (!storedHash || storedHash !== hashToken(otp)) {
       await cache.set(failKey, String(failCount + 1), 600);
-      throw new AppError('Invalid or expired OTP. Please request a new code.', 400, 'INVALID_OTP');
+      throw new AppError('Invalid or expired Phone OTP. Please request a new code.', 400, 'INVALID_OTP');
     }
   }
+
+  const viaEmailRaw = await cache.get(`otp:via-email:${normalizedPhone}`);
+  const viaEmailAddress = viaEmailRaw && viaEmailRaw.includes('@') ? viaEmailRaw : undefined;
+  const normalizedEmail = email ? email.trim().toLowerCase() : viaEmailAddress;
+  const emailCacheKey = normalizedEmail ? `auth-email-otp:${normalizedEmail}` : undefined;
+  let gmailVerifiedNow = false;
+
+  if (viaEmailAddress || emailOtp) {
+    if (!normalizedEmail) {
+      throw new AppError('Gmail address is required to verify your Gmail OTP.', 400, 'EMAIL_REQUIRED');
+    }
+    if (!emailOtp) {
+      throw new AppError(
+        'Enter the 6-digit Gmail OTP sent alongside Your Phone OTP.',
+        400,
+        'GMAIL_OTP_REQUIRED'
+      );
+    }
+    const storedEmailHash = await cache.get(emailCacheKey!);
+    if (!storedEmailHash || storedEmailHash !== hashToken(emailOtp)) {
+      await cache.set(failKey, String(failCount + 1), 600);
+      throw new AppError(
+        'Invalid or expired Gmail OTP. Check "Your Gmail OTP" in your inbox.',
+        400,
+        'INVALID_GMAIL_OTP'
+      );
+    }
+    gmailVerifiedNow = true;
+  }
+
   await cache.del(failKey);
 
   const deviceHash = normalizeDeviceHash(req.headers['x-device-fingerprint']);
@@ -655,16 +776,27 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
         'NAME_REQUIRED_FOR_SIGNUP'
       );
     }
+    if (normalizedEmail) {
+      const emailConflict = await User.findOne({ email: normalizedEmail });
+      if (emailConflict) {
+        throw new AppError(
+          'This Gmail is already linked to another FlipZo account.',
+          409,
+          'EMAIL_ALREADY_EXISTS'
+        );
+      }
+    }
     // Create new mobile-verified USER account (never trust role from client)
     const randomPwdHash = await hashPassword(generateRandomToken(24));
     user = await User.create({
       name: name.trim(),
       phone: normalizedPhone,
+      ...(normalizedEmail ? { email: normalizedEmail } : {}),
       passwordHash: randomPwdHash,
       role: 'USER',
       ...(deviceHash ? { knownDeviceHashes: [deviceHash] } : {}),
       verificationStatus: {
-        emailVerified: false,
+        emailVerified: gmailVerifiedNow,
         phoneVerified: true,
         identityVerified: false,
         level: 'BASIC',
@@ -679,6 +811,22 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
         'ACCOUNT_RESTRICTED'
       );
     }
+    if (normalizedEmail && gmailVerifiedNow) {
+      if (!user.email) {
+        const emailConflict = await User.findOne({ email: normalizedEmail });
+        if (emailConflict && emailConflict._id.toString() !== user._id.toString()) {
+          throw new AppError(
+            'This Gmail is already linked to another FlipZo account.',
+            409,
+            'EMAIL_ALREADY_EXISTS'
+          );
+        }
+        user.email = normalizedEmail;
+      }
+      if (user.email === normalizedEmail) {
+        user.verificationStatus.emailVerified = true;
+      }
+    }
     user.verificationStatus.phoneVerified = true;
     if (user.verificationStatus.level === 'UNVERIFIED') {
       user.verificationStatus.level = 'BASIC';
@@ -691,12 +839,18 @@ export async function verifyLoginOtp(req: Request, res: Response): Promise<void>
   }
 
   await cache.del(cacheKey);
+  if (gmailVerifiedNow && emailCacheKey) {
+    await Promise.all([
+      cache.del(emailCacheKey),
+      cache.del(`otp:via-email:${normalizedPhone}`),
+    ]);
+  }
 
   const tokens = await issueUserSessionTokens(req, res, user);
 
   await recordAuditLog({
     actorId: user._id,
-    action: 'USER_OTP_LOGIN',
+    action: gmailVerifiedNow ? 'USER_DUAL_PHONE_GMAIL_OTP_LOGIN' : 'USER_OTP_LOGIN',
     targetType: 'User',
     targetId: user._id.toString(),
     ipAddress: req.ip,

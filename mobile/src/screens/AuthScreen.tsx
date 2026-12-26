@@ -31,14 +31,18 @@ export function AuthScreen() {
   const [emailCooldown, setEmailCooldown] = useState(0);
   const [emailDevOtpHint, setEmailDevOtpHint] = useState('');
 
-  // Phone OTP
+  // Phone OTP (+ Free Dual Phone & Gmail OTP Fallback)
   const [phone, setPhone] = useState('');
+  const [phoneEmail, setPhoneEmail] = useState('');
   const [otp, setOtp] = useState('');
+  const [phoneGmailOtp, setPhoneGmailOtp] = useState('');
   const [otpName, setOtpName] = useState('');
   const [isNewOtpUser, setIsNewOtpUser] = useState(false);
+  const [requiresDualEmailOtp, setRequiresDualEmailOtp] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [devOtpHint, setDevOtpHint] = useState('');
+  const [phoneDevEmailOtpHint, setPhoneDevEmailOtpHint] = useState('');
 
   // Admin / Password Login
   const [identifier, setIdentifier] = useState('');
@@ -125,18 +129,29 @@ export function AuthScreen() {
     }
   };
 
-  const handleSendOtp = async () => {
-    if (!phone.trim() || busy || cooldown > 0) return;
+  const handleSendOtp = async (forceEmailFallback = false) => {
+    if (!phone.trim() || busy || (cooldown > 0 && !forceEmailFallback)) return;
+    if (forceEmailFallback && !phoneEmail.trim()) {
+      setErr('Enter your Gmail address above so we can send BOTH Your Phone OTP & Your Gmail OTP.');
+      return;
+    }
     setErr('');
     setNotice('');
     setBusy(true);
     try {
-      const res = await sendPhoneOtp(phone.trim());
+      const res = await sendPhoneOtp(
+        phone.trim(),
+        phoneEmail.trim() ? phoneEmail.trim() : undefined,
+        forceEmailFallback
+      );
       setOtpSent(true);
       setIsNewOtpUser(res.isNewUser);
+      setRequiresDualEmailOtp(Boolean(res.requiresGmailOtp));
+      if (res.email && !phoneEmail.trim()) setPhoneEmail(res.email);
       setCooldown(60);
       setNotice(res.message);
       if (res.devOtp) setDevOtpHint(res.devOtp);
+      if (res.devEmailOtp) setPhoneDevEmailOtpHint(res.devEmailOtp);
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (e) {
       setErr(getApiErrorMessage(e));
@@ -147,12 +162,20 @@ export function AuthScreen() {
 
   const handleVerifyOtp = async () => {
     if (busy) return;
+    if (requiresDualEmailOtp && phoneGmailOtp.trim().length !== 6) {
+      setErr('Enter both the 6-digit Phone OTP and 6-digit Gmail OTP sent to your Gmail.');
+      return;
+    }
     setErr('');
     setBusy(true);
     try {
       await verifyPhoneOtpLogin({
         phone: phone.trim(),
         otp: otp.trim(),
+        ...(phoneEmail.trim() ? { email: phoneEmail.trim() } : {}),
+        ...(requiresDualEmailOtp && phoneGmailOtp.trim()
+          ? { emailOtp: phoneGmailOtp.trim() }
+          : {}),
         ...(isNewOtpUser && otpName.trim() ? { name: otpName.trim() } : {}),
       });
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -413,8 +436,11 @@ export function AuthScreen() {
                     setPhone(txt);
                     if (otpSent) {
                       setOtpSent(false);
+                      setRequiresDualEmailOtp(false);
                       setOtp('');
+                      setPhoneGmailOtp('');
                       setDevOtpHint('');
+                      setPhoneDevEmailOtpHint('');
                     }
                     setErr('');
                     setNotice('');
@@ -423,6 +449,22 @@ export function AuthScreen() {
                   placeholder="Enter 10-digit mobile number"
                   style={styles.input}
                 />
+
+                <Text style={styles.label}>Gmail Address (Free Backup OTP)</Text>
+                <TextInput
+                  value={phoneEmail}
+                  onChangeText={(txt) => {
+                    setPhoneEmail(txt);
+                    setErr('');
+                  }}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  placeholder="yourname@gmail.com"
+                  style={styles.input}
+                />
+                <Text style={{ fontSize: 11, color: Colors.textMuted, marginTop: -4 }}>
+                  Unverified numbers automatically receive BOTH Your Phone OTP &amp; Your Gmail OTP in Gmail for ₹0.
+                </Text>
 
                 {otpSent && (
                   <>
@@ -437,29 +479,60 @@ export function AuthScreen() {
                         />
                       </>
                     )}
-                    <Text style={styles.label}>6-Digit SMS OTP</Text>
+                    <Text style={styles.label}>
+                      {requiresDualEmailOtp ? 'Your Phone OTP (from Gmail)' : 'Your Phone OTP (SMS)'}
+                    </Text>
                     <TextInput
                       value={otp}
                       onChangeText={setOtp}
                       keyboardType="number-pad"
                       maxLength={6}
-                      placeholder="123456"
+                      placeholder="Enter 6-digit Phone OTP"
                       style={styles.input}
                     />
+                    {requiresDualEmailOtp && (
+                      <>
+                        <Text style={styles.label}>Your Gmail OTP (from Gmail)</Text>
+                        <TextInput
+                          value={phoneGmailOtp}
+                          onChangeText={setPhoneGmailOtp}
+                          keyboardType="number-pad"
+                          maxLength={6}
+                          placeholder="Enter 6-digit Gmail OTP"
+                          style={styles.input}
+                        />
+                      </>
+                    )}
                     {devOtpHint ? (
-                      <Text style={styles.hint}>Local Dev OTP: {devOtpHint}</Text>
+                      <Text style={styles.hint}>
+                        Local Dev Phone OTP: {devOtpHint}
+                        {phoneDevEmailOtpHint ? ` · Gmail OTP: ${phoneDevEmailOtpHint}` : ''}
+                      </Text>
                     ) : null}
                   </>
                 )}
 
                 {!otpSent ? (
-                  <Pressable onPress={handleSendOtp} disabled={busy} style={styles.primaryBtn}>
-                    {busy ? (
-                      <ActivityIndicator color="#FFF" />
-                    ) : (
-                      <Text style={styles.primaryBtnText}>Get Verification OTP</Text>
+                  <View style={{ gap: 10 }}>
+                    <Pressable onPress={() => handleSendOtp(false)} disabled={busy} style={styles.primaryBtn}>
+                      {busy ? (
+                        <ActivityIndicator color="#FFF" />
+                      ) : (
+                        <Text style={styles.primaryBtnText}>Get Verification OTP</Text>
+                      )}
+                    </Pressable>
+                    {phoneEmail.trim().length > 0 && (
+                      <Pressable
+                        onPress={() => handleSendOtp(true)}
+                        disabled={busy}
+                        style={styles.secondaryBtn}
+                      >
+                        <Text style={styles.secondaryBtnText}>
+                          Send Both Phone &amp; Gmail OTP to Gmail (Free)
+                        </Text>
+                      </Pressable>
                     )}
-                  </Pressable>
+                  </View>
                 ) : (
                   <View style={{ gap: 10 }}>
                     <Pressable onPress={handleVerifyOtp} disabled={busy} style={styles.primaryBtn}>
@@ -469,8 +542,19 @@ export function AuthScreen() {
                         <Text style={styles.primaryBtnText}>Verify &amp; Continue</Text>
                       )}
                     </Pressable>
+                    {!requiresDualEmailOtp && (
+                      <Pressable
+                        onPress={() => handleSendOtp(true)}
+                        disabled={busy}
+                        style={styles.secondaryBtn}
+                      >
+                        <Text style={styles.secondaryBtnText}>
+                          Didn&apos;t get SMS? Send Phone + Gmail OTPs to Gmail
+                        </Text>
+                      </Pressable>
+                    )}
                     <Pressable
-                      onPress={handleSendOtp}
+                      onPress={() => handleSendOtp(requiresDualEmailOtp)}
                       disabled={cooldown > 0 || busy}
                       style={[styles.secondaryBtn, cooldown > 0 && { opacity: 0.55 }]}
                     >

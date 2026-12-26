@@ -124,9 +124,9 @@ export async function sendPhoneOtp(req: Request, res: Response): Promise<void> {
     if (user.email && getIntegrationStatus().email.configured) {
       await sendEmail({
         to: user.email,
-        subject: `FlipZo KYC Verification OTP: ${otp}`,
-        text: `Your 6-digit FlipZo KYC verification OTP is ${otp}. Valid for 10 minutes. Never share this code.`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo KYC Verification OTP</h2><p style="color:#334155;font-size:14px;">SMS could not be delivered to ${user.phone}, so we sent your 6-digit verification code to your Gmail:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Enter this code in Step 1 on your FlipZo Verification screen.</p></div>`,
+        subject: `FlipZo Phone Verification OTP: ${otp}`,
+        text: `Your Phone OTP (KYC Step 1) for ${user.phone} is: ${otp}. Valid for 10 minutes. Never share this code.`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Phone Verification</h2><p style="color:#334155;font-size:14px;">SMS could not be delivered directly to ${user.phone}, so we sent your Phone Verification OTP to your Gmail:</p><div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:12px;padding:14px 18px;text-align:center;margin:16px 0;"><div style="font-size:11px;font-weight:700;letter-spacing:1px;color:#6D28D9;text-transform:uppercase;margin-bottom:4px;">Your Phone OTP</div><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;">${otp}</div></div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Enter this code in Step 1 on your FlipZo Verification screen.</p></div>`,
       });
       await cache.set(`otp:via-email:${user.phone}`, '1', 600);
       delivery = { delivered: true, mode: 'email-fallback' };
@@ -139,8 +139,9 @@ export async function sendPhoneOtp(req: Request, res: Response): Promise<void> {
   res.json({
     success: true,
     data: {
+      deliveredViaGmail,
       message: deliveredViaGmail
-        ? `6-digit KYC OTP sent to your Gmail (${user.email}). Check Inbox or Spam.`
+        ? `Your Phone OTP was sent to your Gmail (${user.email}). Check Inbox or Spam.`
         : delivery.mode !== 'dev-log'
           ? '6-digit OTP sent via SMS to your registered mobile number.'
           : 'SMS provider is in local-dev mode. Use the generated test OTP below.',

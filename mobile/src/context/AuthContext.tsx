@@ -23,8 +23,26 @@ interface AuthContextValue {
   kycPromptVisible: boolean;
   openKycPrompt: () => void;
   closeKycPrompt: () => void;
-  sendPhoneOtp: (phone: string) => Promise<{ isNewUser: boolean; message: string; devOtp?: string }>;
-  verifyPhoneOtpLogin: (payload: { phone: string; otp: string; name?: string }) => Promise<OwnUser>;
+  sendPhoneOtp: (
+    phone: string,
+    email?: string,
+    deliverBothToEmail?: boolean
+  ) => Promise<{
+    isNewUser: boolean;
+    message: string;
+    deliveredViaGmail?: boolean;
+    requiresGmailOtp?: boolean;
+    email?: string;
+    devOtp?: string;
+    devEmailOtp?: string;
+  }>;
+  verifyPhoneOtpLogin: (payload: {
+    phone: string;
+    otp: string;
+    email?: string;
+    emailOtp?: string;
+    name?: string;
+  }) => Promise<OwnUser>;
   sendEmailOtp: (email: string) => Promise<{ isNewUser: boolean; message: string; devOtp?: string }>;
   verifyEmailOtpLogin: (payload: {
     email: string;
@@ -201,9 +219,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [fetchIntegrations, refreshUser]);
 
-  const sendPhoneOtp = async (phone: string) => {
-    const res = await api.post('/auth/otp/send', { phone });
-    return res.data.data as { isNewUser: boolean; message: string; devOtp?: string };
+  const sendPhoneOtp = async (phone: string, email?: string, deliverBothToEmail?: boolean) => {
+    const res = await api.post('/auth/otp/send', {
+      phone,
+      ...(email ? { email } : {}),
+      ...(deliverBothToEmail ? { deliverBothToEmail: true } : {}),
+    });
+    return res.data.data as {
+      isNewUser: boolean;
+      message: string;
+      deliveredViaGmail?: boolean;
+      requiresGmailOtp?: boolean;
+      email?: string;
+      devOtp?: string;
+      devEmailOtp?: string;
+    };
   };
 
   const applySignedInSession = async (payload: {
@@ -217,7 +247,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return payload.user;
   };
 
-  const verifyPhoneOtpLogin = async (payload: { phone: string; otp: string; name?: string }) => {
+  const verifyPhoneOtpLogin = async (payload: {
+    phone: string;
+    otp: string;
+    email?: string;
+    emailOtp?: string;
+    name?: string;
+  }) => {
     const res = await api.post('/auth/otp/verify', payload);
     return applySignedInSession(res.data.data);
   };

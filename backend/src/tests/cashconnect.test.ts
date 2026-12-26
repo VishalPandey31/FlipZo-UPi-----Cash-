@@ -2382,4 +2382,67 @@ describe('CashConnect Backend Integration Tests', () => {
     expect(pdfDownload.status).toBe(200);
     expect(pdfDownload.headers['content-type']).toContain('application/pdf');
   });
+
+  it('23. Dual Phone + Gmail Free OTP Fallback: delivers both Phone OTP & Gmail OTP to Gmail and verifies both flags', async () => {
+    // Missing email on free Gmail fallback prompts user clearly inside Phone OTP flow
+    const noEmail = await request(app)
+      .post('/api/auth/otp/send')
+      .send({ phone: '9876500023', deliverBothToEmail: true });
+    expect(noEmail.status).toBe(400);
+    expect(noEmail.body.error.code).toBe('EMAIL_REQUIRED_FOR_PHONE_OTP');
+
+    // Sending with Gmail delivers distinct Phone OTP and Gmail OTP
+    const sendDual = await request(app)
+      .post('/api/auth/otp/send')
+      .send({
+        phone: '9876500023',
+        email: 'dualotp@test.local',
+        deliverBothToEmail: true,
+      });
+    expect(sendDual.status).toBe(200);
+    expect(sendDual.body.data.deliveredViaGmail).toBe(true);
+    expect(sendDual.body.data.requiresGmailOtp).toBe(true);
+    expect(sendDual.body.data.email).toBe('dualotp@test.local');
+    const phoneOtp = sendDual.body.data.devOtp as string;
+    const gmailOtp = sendDual.body.data.devEmailOtp as string;
+    expect(phoneOtp).toMatch(/^\d{6}$/);
+    expect(gmailOtp).toMatch(/^\d{6}$/);
+    expect(gmailOtp).not.toBe(phoneOtp);
+
+    // Reject if Gmail OTP is omitted when Dual OTP delivery was used
+    const missingGmailOtp = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ phone: '9876500023', otp: phoneOtp, name: 'Dual OTP User' });
+    expect(missingGmailOtp.status).toBe(400);
+    expect(missingGmailOtp.body.error.code).toBe('GMAIL_OTP_REQUIRED');
+
+    // Reject wrong Gmail OTP
+    const wrongGmailOtp = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({
+        phone: '9876500023',
+        otp: phoneOtp,
+        email: 'dualotp@test.local',
+        emailOtp: gmailOtp === '999999' ? '111111' : '999999',
+        name: 'Dual OTP User',
+      });
+    expect(wrongGmailOtp.status).toBe(400);
+    expect(wrongGmailOtp.body.error.code).toBe('INVALID_GMAIL_OTP');
+
+    // Succeed when BOTH Phone OTP & Gmail OTP match -> marks both phoneVerified and emailVerified
+    const verified = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({
+        phone: '9876500023',
+        otp: phoneOtp,
+        email: 'dualotp@test.local',
+        emailOtp: gmailOtp,
+        name: 'Dual OTP User',
+      });
+    expect(verified.status).toBe(200);
+    expect(verified.body.data.accessToken).toBeTruthy();
+    expect(verified.body.data.user.email).toBe('dualotp@test.local');
+    expect(verified.body.data.user.verificationStatus.phoneVerified).toBe(true);
+    expect(verified.body.data.user.verificationStatus.emailVerified).toBe(true);
+  });
 });
