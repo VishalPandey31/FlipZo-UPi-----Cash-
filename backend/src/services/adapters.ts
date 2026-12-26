@@ -2,8 +2,10 @@ import nodemailer from 'nodemailer';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { cache } from '../config/redis.js';
 import { env } from '../config/env.js';
+import { KycVaultAsset } from '../models/KycVaultAsset.js';
 import { AppError } from '../utils/AppError.js';
 import { decryptBuffer, encryptBuffer } from '../utils/encryption.js';
 import { logger } from '../utils/logger.js';
@@ -96,8 +98,8 @@ export function getIntegrationStatus(): IntegrationStatus {
       provider: pushConfigured ? 'fcm' : 'disabled',
     },
     fileStorage: {
-      configured: cloudinaryConfigured,
-      provider: cloudinaryConfigured ? 'cloudinary' : 'encrypted-local-vault',
+      configured: true,
+      provider: cloudinaryConfigured ? 'cloudinary' : 'encrypted-mongo-vault',
     },
     kycProvider: {
       configured: cashfreeConfigured || surepassConfigured,
@@ -784,7 +786,10 @@ export async function storePrivateKycAsset(params: {
   buffer: Buffer;
   mimetype: string;
   category: 'id-doc' | 'live-selfie';
-}): Promise<{ assetKey: string; provider: 'cloudinary-private' | 'encrypted-local-vault' }> {
+}): Promise<{
+  assetKey: string;
+  provider: 'cloudinary-private' | 'encrypted-local-vault' | 'encrypted-mongo-vault';
+}> {
   const status = getIntegrationStatus();
   const ext = params.mimetype === 'image/png' ? 'png' : params.mimetype === 'image/webp' ? 'webp' : 'jpg';
 
@@ -816,11 +821,25 @@ export async function storePrivateKycAsset(params: {
     logger.warn('[PrivateKycVault] Cloudinary authenticated upload failed, using encrypted vault.');
   }
 
+  const safeId = `${crypto.randomUUID()}.${ext}.enc`;
+  const encrypted = encryptBuffer(params.buffer);
+
+  if (mongoose.connection.readyState === 1) {
+    await KycVaultAsset.create({
+      assetId: safeId,
+      category: params.category,
+      mimetype: params.mimetype,
+      cipherData: encrypted,
+    });
+    return {
+      assetKey: `mongo-vault://${safeId}`,
+      provider: 'encrypted-mongo-vault',
+    };
+  }
+
   const vaultDir = path.resolve(process.cwd(), 'private_kyc_vault', params.category);
   fs.mkdirSync(vaultDir, { recursive: true });
-  const safeId = `${crypto.randomUUID()}.${ext}.enc`;
   const fullPath = path.join(vaultDir, safeId);
-  const encrypted = encryptBuffer(params.buffer);
   fs.writeFileSync(fullPath, encrypted);
 
   return {
@@ -830,6 +849,16 @@ export async function storePrivateKycAsset(params: {
 }
 
 export async function readPrivateKycAsset(assetKey: string): Promise<{ buffer: Buffer; mimetype: string }> {
+  if (assetKey.startsWith('mongo-vault://')) {
+    const assetId = assetKey.slice('mongo-vault://'.length);
+    const record = await KycVaultAsset.findOne({ assetId });
+    if (!record) {
+      throw new Error('Encrypted KYC asset not found in MongoDB vault.');
+    }
+    const buffer = decryptBuffer(Buffer.from(record.cipherData));
+    return { buffer, mimetype: record.mimetype || 'image/jpeg' };
+  }
+
   if (assetKey.startsWith('vault://')) {
     const rel = assetKey.slice('vault://'.length);
     const vaultRoot = path.resolve(process.cwd(), 'private_kyc_vault');

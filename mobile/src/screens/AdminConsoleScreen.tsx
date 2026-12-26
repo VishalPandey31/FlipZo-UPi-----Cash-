@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as LegacyFileSystem from 'expo-file-system/legacy';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -70,7 +71,12 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [rejectTargetId, setRejectTargetId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  const [previewUri, setPreviewUri] = useState<{ uri: string; token: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    title: string;
+    loading: boolean;
+    imageUri?: string;
+    error?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -145,13 +151,60 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
     }
   };
 
-  const openAsset = async (submissionId: string, kind: 'document' | 'pan' | 'selfie') => {
+  const openAsset = async (
+    submissionId: string,
+    kind: 'document' | 'pan' | 'selfie',
+    label: string
+  ) => {
+    setPreview({ title: label, loading: true });
     const token = await getAccessToken();
-    if (!token) return;
-    setPreviewUri({
-      uri: `${API_BASE_URL}/verification/kyc-asset/${submissionId}/${kind}`,
-      token,
-    });
+    if (!token) {
+      setPreview({
+        title: label,
+        loading: false,
+        error: 'Admin session expired. Sign in again to view encrypted KYC photos.',
+      });
+      return;
+    }
+
+    const url = `${API_BASE_URL}/verification/kyc-asset/${submissionId}/${kind}`;
+    const baseDir = LegacyFileSystem.cacheDirectory || LegacyFileSystem.documentDirectory;
+    if (!baseDir) {
+      setPreview({
+        title: label,
+        loading: false,
+        error: 'Device storage unavailable for previewing encrypted KYC media.',
+      });
+      return;
+    }
+
+    try {
+      const destUri = `${baseDir}kyc-${submissionId}-${kind}-${Date.now()}.img`;
+      const dl = await LegacyFileSystem.downloadAsync(url, destUri, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (dl.status >= 200 && dl.status < 300) {
+        setPreview({ title: label, loading: false, imageUri: dl.uri });
+        return;
+      }
+
+      let errMsg = `Could not load ${label} (HTTP ${dl.status}).`;
+      try {
+        const raw = await LegacyFileSystem.readAsStringAsync(dl.uri);
+        const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
+        errMsg = parsed?.error?.message || parsed?.message || errMsg;
+      } catch {
+        // Fallback to HTTP status message
+      }
+      setPreview({ title: label, loading: false, error: errMsg });
+    } catch {
+      setPreview({
+        title: label,
+        loading: false,
+        error: 'Network error while fetching encrypted KYC photo. Please try again.',
+      });
+    }
   };
 
   const filteredComplaints = useMemo(() => {
@@ -301,17 +354,26 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
 
               <View style={styles.assetRow}>
                 {s.kycSummary?.hasDocumentAsset && (
-                  <Pressable onPress={() => void openAsset(s._id, 'document')} style={styles.assetBtn}>
+                  <Pressable
+                    onPress={() => void openAsset(s._id, 'document', 'Aadhaar Photo')}
+                    style={styles.assetBtn}
+                  >
                     <Text style={styles.assetBtnText}>Aadhaar Photo</Text>
                   </Pressable>
                 )}
                 {s.kycSummary?.hasPanAsset && (
-                  <Pressable onPress={() => void openAsset(s._id, 'pan')} style={styles.assetBtn}>
+                  <Pressable
+                    onPress={() => void openAsset(s._id, 'pan', 'PAN Photo')}
+                    style={styles.assetBtn}
+                  >
                     <Text style={styles.assetBtnText}>PAN Photo</Text>
                   </Pressable>
                 )}
                 {s.kycSummary?.hasSelfieAsset && (
-                  <Pressable onPress={() => void openAsset(s._id, 'selfie')} style={styles.assetBtn}>
+                  <Pressable
+                    onPress={() => void openAsset(s._id, 'selfie', 'Live Selfie')}
+                    style={styles.assetBtn}
+                  >
                     <Text style={styles.assetBtnText}>Live Selfie</Text>
                   </Pressable>
                 )}
@@ -446,21 +508,45 @@ export function AdminConsoleScreen({ navigation }: { navigation: { goBack: () =>
         )}
       </ScrollView>
 
-      <Modal visible={Boolean(previewUri)} transparent animationType="fade" onRequestClose={() => setPreviewUri(null)}>
+      <Modal visible={Boolean(preview)} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
         <View style={styles.modalBackdrop}>
-          <Pressable onPress={() => setPreviewUri(null)} style={styles.modalClose}>
-            <Ionicons name="close-circle" size={34} color="#FFF" />
-          </Pressable>
-          {previewUri && (
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>{preview?.title || 'KYC Document'}</Text>
+            <Pressable onPress={() => setPreview(null)} hitSlop={10}>
+              <Ionicons name="close-circle" size={34} color="#FFF" />
+            </Pressable>
+          </View>
+
+          {preview?.loading ? (
+            <View style={styles.modalStateCard}>
+              <ActivityIndicator size="large" color="#FFF" />
+              <Text style={styles.modalStateText}>Decrypting & loading {preview.title}...</Text>
+            </View>
+          ) : preview?.error ? (
+            <View style={styles.modalStateCard}>
+              <Ionicons name="alert-circle-outline" size={40} color="#FCA5A5" />
+              <Text style={styles.modalStateTitle}>Photo Unavailable</Text>
+              <Text style={styles.modalStateText}>{preview.error}</Text>
+            </View>
+          ) : preview?.imageUri ? (
             <Image
-              source={{
-                uri: previewUri.uri,
-                headers: { Authorization: `Bearer ${previewUri.token}` },
-              }}
+              source={{ uri: preview.imageUri }}
               style={styles.previewImg}
               resizeMode="contain"
+              onError={() =>
+                setPreview((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        loading: false,
+                        imageUri: undefined,
+                        error: 'Downloaded KYC file could not be decoded as an image. Ask user to re-submit KYC.',
+                      }
+                    : null
+                )
+              }
             />
-          )}
+          ) : null}
         </View>
       </Modal>
     </SafeAreaView>
@@ -501,9 +587,31 @@ const styles = StyleSheet.create({
   approveBtn: { flex: 1, backgroundColor: '#10B981', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
   rejectBtn: { flex: 1, backgroundColor: '#E11D48', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
   btnText: { color: '#FFF', fontWeight: '800', fontSize: 12 },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.92)', justifyContent: 'center', alignItems: 'center', padding: 16 },
-  modalClose: { position: 'absolute', top: 48, right: 20, zIndex: 10 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.94)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  modalHeader: {
+    position: 'absolute',
+    top: 48,
+    left: 20,
+    right: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    zIndex: 10,
+  },
+  modalTitle: { fontSize: 16, fontWeight: '800', color: '#FFF' },
   previewImg: { width: '100%', height: '75%' },
+  modalStateCard: {
+    maxWidth: 340,
+    backgroundColor: 'rgba(30,41,59,0.95)',
+    borderRadius: 18,
+    padding: 20,
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  modalStateTitle: { fontSize: 15, fontWeight: '900', color: '#FFF' },
+  modalStateText: { fontSize: 13, color: '#E2E8F0', textAlign: 'center', lineHeight: 19 },
   kpiTile: { flex: 1, borderRadius: 18, padding: 16, borderWidth: 1, gap: 4 },
   kpiLabel: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },
   kpiValue: { fontSize: 24, fontWeight: '900', color: Colors.navy },
