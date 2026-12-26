@@ -618,20 +618,14 @@ export async function sendLoginOtp(req: Request, res: Response): Promise<void> {
 
     const emailResult = await sendEmail({
       to: emailAddr,
-      subject: `FlipZo OTPs — Phone (${phoneOtp}) & Gmail (${gmailOtp})`,
-      text: `${reasonText}\n\nYour Phone OTP: ${phoneOtp}\nYour Gmail OTP: ${gmailOtp}\n\nValid for 10 minutes. Enter both 6-digit OTPs in the FlipZo app to log in. Never share these codes.`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:18px;background:#FFFFFF;">
-        <h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification OTPs</h2>
-        <p style="color:#334155;font-size:14px;line-height:1.5;margin:0 0 16px;">${reasonText}</p>
-        <div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:14px;padding:14px 16px;margin-bottom:12px;">
-          <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#6D28D9;text-transform:uppercase;margin-bottom:6px;">Your Phone OTP (${normalizedPhone})</div>
-          <div style="font-size:28px;font-weight:800;letter-spacing:8px;color:#1E1B4B;">${phoneOtp}</div>
-        </div>
-        <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:14px;padding:14px 16px;margin-bottom:16px;">
-          <div style="font-size:11px;font-weight:700;letter-spacing:1.2px;color:#047857;text-transform:uppercase;margin-bottom:6px;">Your Gmail OTP (${emailAddr})</div>
-          <div style="font-size:28px;font-weight:800;letter-spacing:8px;color:#064E3B;">${gmailOtp}</div>
-        </div>
-        <p style="color:#64748B;font-size:12px;margin:0;">Enter both 6-digit OTPs in your FlipZo app to complete login. Valid for 10 minutes. Never share these codes.</p>
+      subject: 'Your FlipZo Login Verification Codes',
+      text: `Hi,\n\n${reasonText}\n\nYour Phone OTP: ${phoneOtp}\nYour Gmail OTP: ${gmailOtp}\n\nValid for 10 minutes. Enter both 6-digit codes in your FlipZo app.`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:20px;color:#1E293B;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;">
+        <p style="font-size:15px;font-weight:700;color:#4C1D95;margin:0 0 10px;">FlipZo Account Verification</p>
+        <p style="font-size:14px;line-height:1.5;margin:0 0 16px;">${reasonText}</p>
+        <p style="font-size:14px;margin:0 0 8px;"><strong>Your Phone OTP (${normalizedPhone}):</strong> <span style="font-size:20px;font-weight:700;color:#1E1B4B;">${phoneOtp}</span></p>
+        <p style="font-size:14px;margin:0 0 16px;"><strong>Your Gmail OTP (${emailAddr}):</strong> <span style="font-size:20px;font-weight:700;color:#065F46;">${gmailOtp}</span></p>
+        <p style="font-size:12px;color:#64748B;margin:0;">Valid for 10 minutes. Enter both codes inside the FlipZo app.</p>
       </div>`,
     });
 
@@ -885,9 +879,9 @@ export async function sendEmailLoginOtp(req: Request, res: Response): Promise<vo
 
   const delivery = await sendEmail({
     to: normalizedEmail,
-    subject: `FlipZo Login OTP: ${otp}`,
-    text: `Your FlipZo login & signup verification code is ${otp}. Valid for 10 minutes. Never share this code with anyone.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Verification Code</h2><p style="color:#334155;font-size:14px;">Use this 6-digit OTP to continue to your FlipZo account:</p><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;background:#F5F3FF;padding:14px 18px;border-radius:12px;text-align:center;margin:16px 0;">${otp}</div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Never share this code with anyone — FlipZo staff will never ask for it.</p></div>`,
+    subject: 'Your FlipZo Sign-In Code',
+    text: `Hi,\n\nYour FlipZo verification code is: ${otp}\n\nEnter this 6-digit code in the FlipZo app to continue. Valid for 10 minutes.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:440px;margin:auto;padding:20px;color:#1E293B;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;"><p style="font-size:15px;font-weight:700;color:#4C1D95;margin:0 0 10px;">FlipZo Sign-In Verification</p><p style="font-size:14px;line-height:1.5;margin:0 0 14px;">Hi, use this 6-digit code to sign in to your FlipZo account:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;color:#1E1B4B;margin:0 0 14px;">${otp}</p><p style="font-size:12px;color:#64748B;margin:0;">This code expires in 10 minutes.</p></div>`,
   });
 
   res.json({
@@ -898,7 +892,7 @@ export async function sendEmailLoginOtp(req: Request, res: Response): Promise<vo
       mode: delivery.mode,
       message:
         delivery.mode !== 'dev-log'
-          ? `6-digit OTP sent to ${normalizedEmail}. Check Inbox or Spam folder.`
+          ? `6-digit OTP sent to ${normalizedEmail}. Check your Gmail Inbox.`
           : `Local dev mode: OTP generated for ${normalizedEmail}.`,
       ...(env.NODE_ENV !== 'production' && delivery.mode === 'dev-log' ? { devOtp: otp } : {}),
     },

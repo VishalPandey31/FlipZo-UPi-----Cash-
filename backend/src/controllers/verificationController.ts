@@ -124,9 +124,9 @@ export async function sendPhoneOtp(req: Request, res: Response): Promise<void> {
     if (user.email && getIntegrationStatus().email.configured) {
       await sendEmail({
         to: user.email,
-        subject: `FlipZo Phone Verification OTP: ${otp}`,
-        text: `Your Phone OTP (KYC Step 1) for ${user.phone} is: ${otp}. Valid for 10 minutes. Never share this code.`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #EDE9FE;border-radius:16px;"><h2 style="color:#6D28D9;margin:0 0 8px;">FlipZo Phone Verification</h2><p style="color:#334155;font-size:14px;">SMS could not be delivered directly to ${user.phone}, so we sent your Phone Verification OTP to your Gmail:</p><div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:12px;padding:14px 18px;text-align:center;margin:16px 0;"><div style="font-size:11px;font-weight:700;letter-spacing:1px;color:#6D28D9;text-transform:uppercase;margin-bottom:4px;">Your Phone OTP</div><div style="font-size:30px;font-weight:800;letter-spacing:8px;color:#1E1B4B;">${otp}</div></div><p style="color:#64748B;font-size:12px;">Valid for 10 minutes. Enter this code in Step 1 on your FlipZo Verification screen.</p></div>`,
+        subject: 'Your FlipZo Phone Verification Code',
+        text: `Hi ${user.name || ''},\n\nYour Phone OTP (KYC Step 1) for ${user.phone} is: ${otp}\n\nValid for 10 minutes.`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:440px;margin:auto;padding:20px;color:#1E293B;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;"><p style="font-size:15px;font-weight:700;color:#4C1D95;margin:0 0 10px;">FlipZo KYC Verification</p><p style="font-size:14px;line-height:1.5;margin:0 0 12px;">Your Phone OTP for ${user.phone} is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;color:#1E1B4B;margin:0 0 12px;">${otp}</p><p style="font-size:12px;color:#64748B;margin:0;">Enter this code in Step 1 on your FlipZo Verification screen.</p></div>`,
       });
       await cache.set(`otp:via-email:${user.phone}`, '1', 600);
       delivery = { delivered: true, mode: 'email-fallback' };
@@ -227,9 +227,9 @@ export async function sendEmailVerification(req: Request, res: Response): Promis
 
   const delivery = await sendEmail({
     to: user.email,
-    subject: 'FlipZo Security OTP — Verify Your Gmail',
-    text: `Your 6-digit FlipZo Gmail verification OTP is: ${emailOtp}. Valid for 15 minutes. Never share this OTP.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:16px;"><h2 style="color:#4F1EB8;margin-top:0;">FlipZo Gmail Verification</h2><p style="color:#334155;">Use this 6-digit OTP to verify your email before entering FlipZo:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;background:#f5f3ff;color:#4F1EB8;padding:14px 20px;border-radius:12px;text-align:center;">${emailOtp}</div><p style="font-size:12px;color:#64748b;margin-top:16px;">Expires in 15 minutes. If you did not request this, ignore this email.</p></div>`,
+    subject: 'Your FlipZo Gmail Verification Code',
+    text: `Hi ${user.name || ''},\n\nYour FlipZo Gmail verification code is: ${emailOtp}\n\nValid for 15 minutes.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:440px;margin:auto;padding:20px;color:#1E293B;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;"><p style="font-size:15px;font-weight:700;color:#4C1D95;margin:0 0 10px;">FlipZo Email Verification</p><p style="font-size:14px;line-height:1.5;margin:0 0 12px;">Hi ${user.name || ''}, use this 6-digit code to verify your Gmail address:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;color:#1E1B4B;margin:0 0 12px;">${emailOtp}</p><p style="font-size:12px;color:#64748B;margin:0;">This code expires in 15 minutes.</p></div>`,
   });
 
   res.json({
