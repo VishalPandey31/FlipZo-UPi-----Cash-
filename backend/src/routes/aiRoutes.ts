@@ -6,6 +6,7 @@ import {
   downloadFraudComplaintPdf,
   getAiCapabilities,
   getCallById,
+  getFraudComplaintSignedLink,
   getMyCallHistory,
   handleAiConciergeTurn,
   handleBolnaWebhook,
@@ -29,6 +30,7 @@ router.get('/capabilities', asyncHandler(getAiCapabilities));
 router.post('/tts', validateBody(ttsBodySchema), asyncHandler(synthesizeAiSpeech));
 router.post('/concierge', validateBody(aiTurnSchema), asyncHandler(handleAiConciergeTurn));
 router.get('/complaints/my', authenticate, asyncHandler(listMyFraudComplaints));
+router.get('/complaints/:complaintId/signed-link', authenticate, asyncHandler(getFraudComplaintSignedLink));
 router.get('/complaints/:complaintId/pdf', asyncHandler(downloadFraudComplaintPdf));
 router.post(
   '/call/request',

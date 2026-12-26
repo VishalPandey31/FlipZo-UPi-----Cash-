@@ -80,6 +80,7 @@ export function MatchRoomScreen({
   const [upiRefInput, setUpiRefInput] = useState('');
   const [peerRating, setPeerRating] = useState<number>(5);
   const [biometricBusy, setBiometricBusy] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [fraudOpen, setFraudOpen] = useState(false);
   const [fraudReasonCode, setFraudReasonCode] = useState<
     'PARTIAL_CASH' | 'PARTIAL_UPI' | 'MULE_ACCOUNT' | 'COUNTERFEIT_NOTES' | 'NO_SHOW_OR_FLED' | 'HARASSMENT_SPAM'
@@ -886,15 +887,21 @@ export function MatchRoomScreen({
               <Text style={styles.meta}>{record.fraudFreezeReport.description}</Text>
               {record.fraudFreezeReport.complaintId ? (
                 <Pressable
-                  onPress={() =>
+                  disabled={downloadingPdf}
+                  onPress={() => {
+                    setDownloadingPdf(true);
                     void downloadAndOpenComplaintPdf(
                       record.fraudFreezeReport!.complaintId!,
                       record.fraudFreezeReport!.complaintCode
-                    ).catch((e) => setErr(getApiErrorMessage(e)))
-                  }
-                  style={styles.fraudActionBtn}
+                    )
+                      .catch((e) => setErr(getApiErrorMessage(e)))
+                      .finally(() => setDownloadingPdf(false));
+                  }}
+                  style={[styles.fraudActionBtn, downloadingPdf && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.fraudActionText}>Download Evidence PDF (1930)</Text>
+                  <Text style={styles.fraudActionText}>
+                    {downloadingPdf ? 'Downloading PDF...' : 'Download Evidence PDF (1930)'}
+                  </Text>
                 </Pressable>
               ) : null}
             </View>

@@ -7,7 +7,12 @@ import { AccessTokenPayload } from '../middleware/auth.js';
 import { AiCallRequest } from '../models/AiCallRequest.js';
 import { FraudComplaint } from '../models/FraudComplaint.js';
 import { IUser, User } from '../models/User.js';
-import { buildCyberComplaintPdfBuffer, escalateFraudComplaintFromAi, verifyComplaintPdfToken } from '../services/fraudComplaintService.js';
+import {
+  buildCyberComplaintPdfBuffer,
+  escalateFraudComplaintFromAi,
+  signComplaintPdfToken,
+  verifyComplaintPdfToken,
+} from '../services/fraudComplaintService.js';
 import {
   executeVoiceAgentTool,
   getAiIntegrationStatus,
@@ -664,6 +669,34 @@ export async function listMyFraudComplaints(req: Request, res: Response): Promis
         meetupArea: c.evidenceSnapshot?.meetupArea,
         pdfUrl: `/api/ai/complaints/${c._id.toString()}/pdf`,
       })),
+    },
+  });
+}
+
+export async function getFraudComplaintSignedLink(req: Request, res: Response): Promise<void> {
+  const complaintId = String(req.params.complaintId || '');
+  if (!Types.ObjectId.isValid(complaintId)) {
+    throw new AppError('Invalid complaint ID.', 400, 'INVALID_ID');
+  }
+  const complaint = await FraudComplaint.findById(complaintId);
+  if (!complaint) {
+    throw new AppError('Fraud complaint dossier not found.', 404, 'COMPLAINT_NOT_FOUND');
+  }
+  if (
+    complaint.reporterId &&
+    req.user!._id.toString() !== complaint.reporterId.toString() &&
+    !['ADMIN', 'SUPPORT'].includes(req.user!.role)
+  ) {
+    throw new AppError('Not authorized to access this fraud complaint PDF.', 403, 'FORBIDDEN');
+  }
+  const baseOrigin = (
+    resolvePublicHttpsOrigin(getRequestOrigin(req)) || env.API_BASE_URL
+  ).replace(/\/$/, '');
+  const token = signComplaintPdfToken(complaint._id.toString());
+  res.json({
+    success: true,
+    data: {
+      signedUrl: `${baseOrigin}/api/ai/complaints/${complaint._id.toString()}/pdf?dl=${token}`,
     },
   });
 }
