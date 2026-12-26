@@ -3,7 +3,6 @@ import * as Haptics from 'expo-haptics';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Pressable,
   RefreshControl,
@@ -16,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { triggerManualUpdateCheck } from '../components/AppUpdateModal';
 import { AvatarStudioModal } from '../components/AvatarStudioModal';
+import { DialogTone, FlipZoDialogModal } from '../components/FlipZoDialogModal';
 import { CURRENT_APP_VERSION, resolveMediaUrl } from '../config/env';
 import { useAuth } from '../context/AuthContext';
 import { api, getApiErrorMessage } from '../services/api';
@@ -49,6 +49,22 @@ export function ProfileScreen({
   const [editUpi, setEditUpi] = useState(user?.boundUpiId || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState('');
+  const [dialog, setDialog] = useState<{
+    visible: boolean;
+    tone: DialogTone;
+    icon?: keyof typeof Ionicons.glyphMap;
+    title: string;
+    message: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    onConfirm?: () => void;
+  }>({
+    visible: false,
+    tone: 'violet',
+    title: '',
+    message: '',
+    confirmLabel: 'OK',
+  });
 
   const saveProfileAndUpi = async () => {
     setSavingProfile(true);
@@ -64,7 +80,14 @@ export function ProfileScreen({
       await refreshUser();
       setProfileNotice('Profile & bound UPI saved!');
     } catch (e) {
-      Alert.alert('Update Failed', getApiErrorMessage(e));
+      setDialog({
+        visible: true,
+        tone: 'danger',
+        icon: 'alert-circle-outline',
+        title: 'Update Failed',
+        message: getApiErrorMessage(e),
+        confirmLabel: 'OK',
+      });
     } finally {
       setSavingProfile(false);
     }
@@ -93,10 +116,15 @@ export function ProfileScreen({
 
   const openOneTimeAvatarStudio = () => {
     if (isPhotoLocked) {
-      Alert.alert(
-        'Profile Photo Locked 🔒',
-        'For security, a FlipZo profile photo can only be added once so peers can verify your real face during meetups.'
-      );
+      setDialog({
+        visible: true,
+        tone: 'success',
+        icon: 'lock-closed',
+        title: 'Profile Photo Locked',
+        message:
+          'For safety, your FlipZo profile photo can only be added once so peers can match your real face during every meetup.',
+        confirmLabel: 'Got It',
+      });
       return;
     }
     setAvatarStudioOpen(true);
@@ -125,7 +153,14 @@ export function ProfileScreen({
       setAvatarStudioOpen(false);
       setProfileNotice('Profile photo saved & permanently locked! 🔒');
     } catch (e) {
-      Alert.alert('Upload Failed', getApiErrorMessage(e));
+      setDialog({
+        visible: true,
+        tone: 'danger',
+        icon: 'alert-circle-outline',
+        title: 'Upload Failed',
+        message: getApiErrorMessage(e),
+        confirmLabel: 'OK',
+      });
     } finally {
       setAvatarBusy(false);
     }
@@ -133,23 +168,30 @@ export function ProfileScreen({
 
   const handleSaveStudioAvatar = async (imageDataUrl: string) => {
     if (isPhotoLocked) {
-      Alert.alert('Locked', 'Profile photo is already locked and cannot be changed.');
+      setDialog({
+        visible: true,
+        tone: 'success',
+        icon: 'lock-closed',
+        title: 'Profile Photo Locked',
+        message: 'Your profile photo is already locked and cannot be changed.',
+        confirmLabel: 'OK',
+      });
       setAvatarStudioOpen(false);
       return;
     }
-    Alert.alert(
-      'Lock Profile Photo Permanently?',
-      'You can set your profile photo ONLY ONCE. Peers will match your live face against this photo at every meetup. Make sure your real face is clearly visible!',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Yes, Lock Photo 🔒',
-          onPress: () => {
-            void commitAvatarUpload(imageDataUrl);
-          },
-        },
-      ]
-    );
+    setDialog({
+      visible: true,
+      tone: 'violet',
+      icon: 'shield-checkmark',
+      title: 'Lock Profile Photo Permanently?',
+      message:
+        'You can set your profile photo ONLY ONCE. Make sure your real face is clearly visible — peers match against this photo at meetups.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Yes, Lock Photo',
+      onConfirm: () => {
+        void commitAvatarUpload(imageDataUrl);
+      },
+    });
   };
 
   return (
@@ -195,7 +237,7 @@ export function ProfileScreen({
               color={isPhotoLocked ? '#047857' : Colors.primaryDark}
             />
             <Text style={[styles.editAvatarPillText, isPhotoLocked && { color: '#047857' }]}>
-              {isPhotoLocked ? 'Profile Photo Locked 🔒 (Permanent)' : 'Add Profile Photo (One-Time Only)'}
+              {isPhotoLocked ? 'Profile Photo Locked (Permanent)' : 'Add Profile Photo (One-Time Only)'}
             </Text>
           </Pressable>
           <View style={{ alignItems: 'center' }}>
@@ -363,10 +405,19 @@ export function ProfileScreen({
 
         <Pressable
           onPress={() =>
-            Alert.alert('Sign Out?', 'Are you sure you want to log out of FlipZo?', [
-              { text: 'Stay Signed In', style: 'cancel' },
-              { text: 'Sign Out', style: 'destructive', onPress: () => void logout() },
-            ])
+            setDialog({
+              visible: true,
+              tone: 'danger',
+              icon: 'log-out-outline',
+              title: 'Sign Out of FlipZo?',
+              message:
+                'Are you sure you want to log out? You can sign back in anytime using your mobile or Gmail OTP.',
+              cancelLabel: 'Stay Signed In',
+              confirmLabel: 'Sign Out',
+              onConfirm: () => {
+                void logout();
+              },
+            })
           }
           style={styles.logoutBtn}
         >
@@ -380,6 +431,18 @@ export function ProfileScreen({
         saving={avatarBusy}
         onClose={() => setAvatarStudioOpen(false)}
         onSaveAvatar={handleSaveStudioAvatar}
+      />
+
+      <FlipZoDialogModal
+        visible={dialog.visible}
+        tone={dialog.tone}
+        icon={dialog.icon}
+        title={dialog.title}
+        message={dialog.message}
+        cancelLabel={dialog.cancelLabel}
+        confirmLabel={dialog.confirmLabel}
+        onConfirm={dialog.onConfirm}
+        onClose={() => setDialog((d) => ({ ...d, visible: false }))}
       />
     </SafeAreaView>
   );

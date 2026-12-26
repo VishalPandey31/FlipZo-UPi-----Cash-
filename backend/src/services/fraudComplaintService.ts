@@ -123,11 +123,26 @@ export interface EnrichedPdfEvidence {
   reporterLegalName?: string;
   reporterBoundUpi?: string;
   reporterKycTier?: string;
+  reporterPhoneVerified?: boolean;
+  reporterEmailVerified?: boolean;
+  reporterIdentityVerified?: boolean;
+  reporterAccountStatus?: string;
+  reporterArea?: string;
+  reporterJoinedAt?: string;
+  reporterCompletedCount?: number;
+  reporterDisputedCount?: number;
   reporterMaskedAadhaar?: string;
   reporterMaskedPan?: string;
   accusedLegalName?: string;
   accusedBoundUpi?: string;
+  accusedPhoneVerified?: boolean;
+  accusedEmailVerified?: boolean;
+  accusedIdentityVerified?: boolean;
   accusedAccountStatus?: string;
+  accusedArea?: string;
+  accusedJoinedAt?: string;
+  accusedCompletedCount?: number;
+  accusedDisputedCount?: number;
   accusedFlagsCount?: number;
   accusedMaskedAadhaar?: string;
   accusedMaskedPan?: string;
@@ -137,8 +152,8 @@ export interface EnrichedPdfEvidence {
 }
 
 /**
- * Generates a standards-compliant PDF 1.4 Cyber-Crime & Police Evidence Dossier buffer
- * with branded FlipZo letterhead, bordered tables, KYC audit records & SHA-256 seal.
+ * Generates a standards-compliant PDF 1.4 Official Transaction Dispute & Cyber-Crime Evidence Dossier
+ * with symmetric tabular records of BOTH parties, KYC audit trails, financial breakdown & SHA-256 seal.
  */
 export function buildCyberComplaintPdfBuffer(
   complaint: IFraudComplaint,
@@ -161,14 +176,19 @@ export function buildCyberComplaintPdfBuffer(
       : complaint.disputedAmount || 0);
   const shortfallText = `INR ${shortfallVal.toLocaleString('en-IN')}`;
 
-  const reporterDisplay = extra?.reporterLegalName && extra.reporterLegalName !== e.reporterName
-    ? `${extra.reporterLegalName} (Acct: ${e.reporterName || 'FlipZo User'})`
-    : e.reporterName || extra?.reporterLegalName || 'FlipZo User';
-  const accusedBase = e.accusedName || complaint.accusedNameHint || 'Under Investigation';
-  const accusedDisplay =
-    extra?.accusedLegalName && extra.accusedLegalName !== accusedBase
-      ? `${accusedBase} (KYC Legal: ${extra.accusedLegalName})`
-      : accusedBase;
+  const reporterKycSummary = [
+    extra?.reporterKycTier || 'BASIC',
+    extra?.reporterPhoneVerified ? 'Phone OK' : 'Phone Pending',
+    extra?.reporterEmailVerified ? 'Email OK' : 'Email Pending',
+    extra?.reporterIdentityVerified ? 'Aadhaar/PAN OK' : 'KYC Pending',
+  ].join(' | ');
+
+  const accusedKycSummary = [
+    e.accusedVerificationLevel || 'BASIC',
+    extra?.accusedPhoneVerified ? 'Phone OK' : 'Phone Pending',
+    extra?.accusedEmailVerified ? 'Email OK' : 'Email Pending',
+    extra?.accusedIdentityVerified ? 'Aadhaar/PAN OK' : 'KYC Pending',
+  ].join(' | ');
 
   const coordsText =
     e.meetupCoordinates && e.meetupCoordinates.length === 2
@@ -194,7 +214,7 @@ export function buildCyberComplaintPdfBuffer(
     h: number,
     fillRgb?: [number, number, number],
     strokeRgb?: [number, number, number],
-    lineW = 0.8
+    lineW = 0.75
   ) => {
     ops.push('q');
     if (fillRgb) ops.push(`${fillRgb[0]} ${fillRgb[1]} ${fillRgb[2]} rg`);
@@ -207,11 +227,26 @@ export function buildCyberComplaintPdfBuffer(
     ops.push('Q');
   };
 
+  const drawLine = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    strokeRgb: [number, number, number] = [0.85, 0.88, 0.92],
+    lineW = 0.6
+  ) => {
+    ops.push('q');
+    ops.push(`${strokeRgb[0]} ${strokeRgb[1]} ${strokeRgb[2]} RG`);
+    ops.push(`${lineW} w`);
+    ops.push(`${x1} ${y1} m ${x2} ${y2} l S`);
+    ops.push('Q');
+  };
+
   const drawText = (
     text: string,
     x: number,
     y: number,
-    size = 9.5,
+    size = 8.6,
     bold = false,
     rgb: [number, number, number] = [0.06, 0.09, 0.16]
   ) => {
@@ -222,198 +257,167 @@ export function buildCyberComplaintPdfBuffer(
     ops.push('ET');
   };
 
-  // Top Branded Indigo Letterhead + Crimson Bar
-  drawBox(0, 706, 612, 86, [0.24, 0.11, 0.52]);
-  drawBox(0, 702, 612, 4, [0.75, 0.07, 0.24]);
-  drawText('FLIPZO CYBER-CRIME & POLICE EVIDENCE DOSSIER', 36, 758, 14.5, true, [1, 1, 1]);
+  const clip = (val: string, maxLen: number) =>
+    val.length > maxLen ? `${val.slice(0, maxLen - 2)}..` : val;
+
+  const drawTwoColRow = (
+    yTop: number,
+    rowH: number,
+    lLabel: string,
+    lVal: string,
+    rLabel: string,
+    rVal: string,
+    alt = false
+  ) => {
+    const yBot = yTop - rowH;
+    if (alt) drawBox(30, yBot, 552, rowH, [0.985, 0.988, 0.996]);
+    drawLine(30, yBot, 582, yBot, [0.86, 0.89, 0.93], 0.55);
+    drawLine(306, yBot, 306, yTop, [0.86, 0.89, 0.93], 0.55);
+    const textY = yBot + 4.5;
+    drawText(lLabel, 37, textY, 7.8, true, [0.32, 0.38, 0.48]);
+    drawText(clip(lVal, 33), 124, textY, 8.2, false, [0.06, 0.09, 0.16]);
+    drawText(rLabel, 313, textY, 7.8, true, [0.32, 0.38, 0.48]);
+    drawText(clip(rVal, 33), 400, textY, 8.2, false, [0.06, 0.09, 0.16]);
+  };
+
+  // Top Official Letterhead Banner (726..792)
+  drawBox(0, 728, 612, 64, [0.11, 0.1, 0.32]);
+  drawBox(0, 725, 612, 3, [0.82, 0.65, 0.16]);
+  drawText('FLIPZO CYBER-CRIME & POLICE EVIDENCE DOSSIER', 30, 769, 13.5, true, [1, 1, 1]);
   drawText(
-    'Official P2P Cash <-> UPI Exchange Dispute & Law Enforcement Record (BNS Sec 316/318 & IT Act 66D)',
-    36,
-    740,
-    8.5,
+    'Official Transparent Dual-Party Complaint, KYC & Digital Evidence Record (BNS Sec 316/318 & IT Act 66D)',
+    30,
+    753,
+    8.2,
     false,
-    [0.88, 0.85, 0.98]
+    [0.84, 0.86, 0.96]
   );
   drawText(
-    `Case ID: ${complaint.complaintCode}   |   Status: ${complaint.status || 'ESCALATED'} (${complaint.resolutionDecision || 'PENDING_REVIEW'})`,
-    36,
-    720,
-    9.5,
+    `Case Ref: ${complaint.complaintCode}   |   Status: ${complaint.status || 'ESCALATED'} (${complaint.resolutionDecision || 'UNDER_REVIEW'})   |   Filed: ${istTime} (IST)`,
+    30,
+    737,
+    8.4,
     true,
-    [1, 0.92, 0.78]
+    [1, 0.91, 0.68]
   );
 
-  // Top Metadata Card
-  drawBox(36, 636, 540, 56, [0.97, 0.98, 0.99], [0.82, 0.85, 0.9]);
-  drawText(`Filed Date (IST): ${istTime}`, 46, 675, 9, true);
-  drawText(`UTC Timestamp: ${utcTime}`, 320, 675, 8.5, false, [0.3, 0.35, 0.44]);
-  drawText(
-    `Disputed Amount: ${agreedText}   |   Claimed Shortfall: ${shortfallText}   |   Category: ${complaint.reasonCode || 'PAYMENT_DISPUTE'}`,
-    46,
-    658,
-    9.5,
-    true,
-    [0.75, 0.07, 0.24]
-  );
-  drawText(
-    `Exchange Code: ${e.exchangeCode || 'N/A'}   |   Direction: ${extra?.direction || 'CASH_TO_UPI'}   |   Received: ${receivedText}`,
-    46,
-    643,
-    8.8,
-    false,
-    [0.2, 0.25, 0.33]
+  // Financial & Case Summary Table (672..718)
+  drawBox(30, 672, 552, 46, [1, 1, 1], [0.76, 0.8, 0.87]);
+  drawTwoColRow(718, 15.3, 'Exchange ID:', e.exchangeCode || 'N/A', 'Dispute Type:', complaint.reasonCode || 'PAYMENT_DISPUTE', true);
+  drawTwoColRow(702.7, 15.3, 'Agreed Amount:', agreedText, 'Direction:', extra?.direction || 'CASH_TO_UPI', false);
+  drawTwoColRow(687.4, 15.4, 'Amount Received:', receivedText, 'Claimed Shortfall:', shortfallText, true);
+
+  // Section 1: PARTY A - Complainant Full Transparent Profile (560..664)
+  drawBox(30, 560, 552, 104, [1, 1, 1], [0.55, 0.83, 0.68]);
+  drawBox(30, 646, 552, 18, [0.9, 0.97, 0.93], [0.55, 0.83, 0.68]);
+  drawText('1. PARTY A: COMPLAINANT (APPLICANT) — FULL TRANSPARENT RECORD', 37, 651.5, 8.8, true, [0.02, 0.36, 0.22]);
+  drawTwoColRow(646, 17, 'Legal KYC Name:', extra?.reporterLegalName || e.reporterName || 'N/A', 'Account Name:', e.reporterName || 'N/A', false);
+  drawTwoColRow(629, 17, 'Mobile Number:', e.reporterPhone || 'N/A', 'Email Address:', e.reporterEmail || 'N/A', true);
+  drawTwoColRow(612, 17, 'Masked Aadhaar:', extra?.reporterMaskedAadhaar || 'Protected', 'Masked PAN:', extra?.reporterMaskedPan || 'Protected', false);
+  drawTwoColRow(595, 17, 'Bound UPI ID:', extra?.reporterBoundUpi || 'Not Bound', 'City / Area:', extra?.reporterArea || e.meetupArea || 'N/A', true);
+  drawTwoColRow(
+    578,
+    18,
+    'KYC Status:',
+    reporterKycSummary,
+    'Account History:',
+    `${extra?.reporterAccountStatus || 'ACTIVE'} | Comp: ${extra?.reporterCompletedCount ?? 0} | Disp: ${extra?.reporterDisputedCount ?? 0}`,
+    false
   );
 
-  // Section 1: Complainant (Victim) Verified KYC Record
-  drawBox(36, 538, 540, 88, [1, 1, 1], [0.65, 0.89, 0.76]);
-  drawBox(36, 606, 540, 20, [0.91, 0.98, 0.94], [0.65, 0.89, 0.76]);
-  drawText('1. COMPLAINANT (VICTIM) - VERIFIED ACCOUNT & KYC RECORD', 46, 612, 9.5, true, [0.02, 0.38, 0.24]);
-  drawText(`Verified / Account Name: ${reporterDisplay}`, 46, 591, 9.2, true);
-  drawText(
-    `Phone: ${e.reporterPhone || 'N/A'}   |   Email: ${e.reporterEmail || 'N/A'}`,
-    46,
-    576,
-    9
-  );
-  drawText(
-    `KYC Level: ${extra?.reporterKycTier || 'VERIFIED'}   |   Bound UPI: ${extra?.reporterBoundUpi || 'Not Bound'}`,
-    46,
-    561,
-    9
-  );
-  drawText(
-    `Masked Aadhaar: ${extra?.reporterMaskedAadhaar || 'Protected'}   |   Masked PAN: ${extra?.reporterMaskedPan || 'Protected'}`,
-    46,
-    546,
-    8.8,
-    false,
-    [0.25, 0.32, 0.41]
+  // Section 2: PARTY B - Counterparty Full Transparent Profile (448..552)
+  drawBox(30, 448, 552, 104, [1, 1, 1], [0.94, 0.72, 0.76]);
+  drawBox(30, 534, 552, 18, [1, 0.93, 0.94], [0.94, 0.72, 0.76]);
+  drawText('2. PARTY B: RESPONDENT (COUNTERPARTY) — FULL TRANSPARENT RECORD', 37, 539.5, 8.8, true, [0.6, 0.06, 0.2]);
+  drawTwoColRow(534, 17, 'Legal KYC Name:', extra?.accusedLegalName || e.accusedName || 'N/A', 'Account Name:', e.accusedName || complaint.accusedNameHint || 'N/A', false);
+  drawTwoColRow(517, 17, 'Mobile Number:', e.accusedPhone || 'N/A', 'Email Address:', e.accusedEmail || 'N/A', true);
+  drawTwoColRow(500, 17, 'Masked Aadhaar:', extra?.accusedMaskedAadhaar || 'Protected', 'Masked PAN:', extra?.accusedMaskedPan || 'Protected', false);
+  drawTwoColRow(483, 17, 'Bound UPI ID:', extra?.accusedBoundUpi || 'Not Bound', 'City / Area:', extra?.accusedArea || 'N/A', true);
+  drawTwoColRow(
+    466,
+    18,
+    'KYC Status:',
+    accusedKycSummary,
+    'Risk & Devices:',
+    `${extra?.accusedAccountStatus || 'ACTIVE'} | Flags: ${extra?.accusedFlagsCount ?? 0} | Dev: ${e.accusedDeviceCount ?? 0}`,
+    false
   );
 
-  // Section 2: Accused Counterparty Audit Trail
-  drawBox(36, 424, 540, 104, [1, 1, 1], [0.98, 0.76, 0.8]);
-  drawBox(36, 508, 540, 20, [1, 0.94, 0.95], [0.98, 0.76, 0.8]);
-  drawText(
-    '2. ACCUSED COUNTERPARTY - VERIFIED IDENTITY & RISK AUDIT TRAIL',
-    46,
-    514,
-    9.5,
-    true,
-    [0.62, 0.07, 0.22]
-  );
-  drawText(`Accused Name: ${accusedDisplay}`, 46, 493, 9.2, true);
-  drawText(
-    `Registered Phone: ${e.accusedPhone || 'Preserved in FlipZo Audit DB'}   |   Email: ${e.accusedEmail || 'N/A'}`,
-    46,
-    478,
-    9
-  );
-  drawText(
-    `KYC Tier: ${e.accusedVerificationLevel || 'UNVERIFIED'}   |   Account Status: ${extra?.accusedAccountStatus || 'ACTIVE'}   |   Prior Flags: ${extra?.accusedFlagsCount ?? 0}`,
-    46,
-    463,
-    9
-  );
-  drawText(
-    `Bound UPI: ${extra?.accusedBoundUpi || 'Not Bound'}   |   Masked Aadhaar: ${extra?.accusedMaskedAadhaar || 'N/A'}   |   PAN: ${extra?.accusedMaskedPan || 'N/A'}`,
-    46,
-    448,
-    8.8,
-    false,
-    [0.25, 0.32, 0.41]
-  );
-  drawText(
-    `Device Fingerprints Logged: ${e.accusedDeviceCount ?? 0}   |   Counterparty UTR On Record: ${complaint.utrCounterProof || 'None submitted'}`,
-    46,
-    433,
-    8.8,
-    false,
-    [0.25, 0.32, 0.41]
-  );
+  // Section 3: Exchange Telemetry & Evidence Audit (368..440)
+  drawBox(30, 368, 552, 72, [1, 1, 1], [0.76, 0.8, 0.87]);
+  drawBox(30, 422, 552, 18, [0.93, 0.95, 0.99], [0.76, 0.8, 0.87]);
+  drawText('3. MEETUP TELEMETRY, VERIFICATION & DIGITAL EVIDENCE SUMMARY', 37, 427.5, 8.8, true, [0.11, 0.22, 0.48]);
+  drawTwoColRow(422, 18, 'Meetup Spot:', e.meetupArea || 'N/A', 'GPS Coords:', coordsText, false);
+  drawTwoColRow(404, 18, '4-Digit OTP:', extra?.meetupOtpVerified ? 'VERIFIED (YES)' : 'NOT VERIFIED', 'Face Check:', e.faceCheckCaptured ? 'CAPTURED & AUDITED' : 'Not Captured', true);
+  drawTwoColRow(386, 18, 'Chat & Proofs:', `${extra?.chatMessagesCount ?? 0} msgs | ${e.proofPhotosCapturedCount ?? 0} proof(s)`, 'UTR / Evidence:', `${complaint.utrCounterProof || 'None'} | Photo: ${e.fraudEvidenceCaptured ? 'YES' : 'NO'}`, false);
 
-  // Section 3: Meetup, Telemetry & Evidence Log
-  drawBox(36, 324, 540, 90, [1, 1, 1], [0.82, 0.85, 0.9]);
-  drawBox(36, 394, 540, 20, [0.94, 0.96, 0.99], [0.82, 0.85, 0.9]);
-  drawText('3. EXCHANGE TELEMETRY, GEOLOCATION & PROOF AUDIT', 46, 400, 9.5, true, [0.12, 0.22, 0.48]);
-  drawText(`Agreed Meetup Location: ${e.meetupArea || 'N/A'}`, 46, 379, 9);
-  drawText(
-    `GPS Coordinates: ${coordsText}   |   4-Digit Meetup OTP Verified: ${extra?.meetupOtpVerified ? 'YES' : 'NO'}`,
-    46,
-    363,
-    9
-  );
-  drawText(
-    `Chat Logs Preserved: ${extra?.chatMessagesCount ?? 0} message(s)   |   Live Face Capture: ${e.faceCheckCaptured ? 'YES (Encrypted)' : 'Not Captured'}`,
-    46,
-    348,
-    9
-  );
-  drawText(
-    `AI Exchange Proof Photos: ${e.proofPhotosCapturedCount ?? 0}   |   Fraud Freeze Evidence Photo: ${e.fraudEvidenceCaptured ? 'YES (Attached)' : 'None'}`,
-    46,
-    333,
-    9
-  );
-
-  // Section 4: Victim Incident Statement
-  drawBox(36, 244, 540, 70, [0.98, 0.97, 1], [0.78, 0.72, 0.96]);
-  drawBox(36, 244, 5, 70, [0.43, 0.16, 0.85]);
-  drawText('4. COMPLAINANT INCIDENT STATEMENT', 48, 297, 9.5, true, [0.3, 0.11, 0.58]);
-  const stmtLines = wrapTextLines(complaint.summary || 'No statement recorded.', 92).slice(0, 3);
+  // Section 4: Complainant Statement & Official Admin Determination (248..360)
+  drawBox(30, 248, 552, 112, [0.99, 0.985, 1], [0.76, 0.72, 0.94]);
+  drawBox(30, 342, 552, 18, [0.94, 0.92, 0.99], [0.76, 0.72, 0.94]);
+  drawText('4. COMPLAINANT STATEMENT & PLATFORM REVIEW RECORD', 37, 347.5, 8.8, true, [0.28, 0.11, 0.56]);
+  drawText('Complainant Statement:', 37, 328, 8.2, true, [0.24, 0.28, 0.38]);
+  const stmtLines = wrapTextLines(complaint.summary || 'No statement recorded.', 96).slice(0, 3);
   stmtLines.forEach((ln, i) => {
-    drawText(ln, 48, 281 - i * 14, 9.2);
+    drawText(ln, 42, 314 - i * 12, 8.4);
   });
+  drawLine(30, 276, 582, 276, [0.85, 0.82, 0.95], 0.55);
+  const reviewHeader = complaint.resolutionDecision
+    ? `Admin Review Outcome: ${complaint.resolutionDecision}`
+    : 'Admin Review Status: Under Compliance Inspection';
+  drawText(reviewHeader, 37, 263, 8.3, true, [0.11, 0.22, 0.48]);
+  const adminNote = complaint.adminNotes
+    ? clip(`Notes: ${complaint.adminNotes}`, 102)
+    : 'FlipZo Risk & Compliance Desk preserves complete chat, GPS, device & KYC audit trails for statutory review.';
+  drawText(adminNote, 37, 252, 8, false, [0.26, 0.32, 0.42]);
 
-  // Section 5: 1930 & Police Legal Action Protocol
-  drawBox(36, 104, 540, 130, [1, 1, 1], [0.82, 0.85, 0.9]);
-  drawBox(36, 214, 540, 20, [0.93, 0.95, 1], [0.82, 0.85, 0.9]);
-  drawText(
-    '5. NATIONAL CYBER-CRIME & POLICE RECOVERY ACTION (BNS SEC 316 / 318)',
-    46,
-    220,
-    9.5,
-    true,
-    [0.12, 0.24, 0.54]
-  );
+  // Section 5: Law Enforcement & Statutory Action (108..240)
+  drawBox(30, 108, 552, 132, [1, 1, 1], [0.76, 0.8, 0.87]);
+  drawBox(30, 222, 552, 18, [0.93, 0.95, 0.99], [0.76, 0.8, 0.87]);
+  drawText('5. NATIONAL CYBER-CRIME HELPLINE (1930) & POLICE RECOVERY ACTION (BNS 316 / 318)', 37, 227.5, 8.6, true, [0.11, 0.22, 0.48]);
   const legalLines = [
-    ...(complaint.utrCounterProof
-      ? [`- Counterparty UTR Proof on Record: ${complaint.utrCounterProof} (Cross-verify inside Bank Statement)`]
-      : []),
-    '- Immediately dial National Cyber Helpline 1930 or file online at https://cybercrime.gov.in',
-    '- Attach this Official FlipZo Dossier PDF + your Bank/UPI statement + accused registered phone above.',
-    '- Request immediate Bank Account Lien / Debit Freeze under BNS Sec 316/318 & IT Act Sec 66D.',
-    '- Police FIR Basis: Counterparty collected/attempted cash-UPI swap and failed to complete genuine transfer.',
-    '- FlipZo Risk & Compliance Desk has preserved device hashes, GPS logs & KYC audit trail for law enforcement.',
+    '1. Immediately dial 1930 (National Cyber Helpline) or submit this dossier online at https://cybercrime.gov.in.',
+    '2. Attach this dual-party FlipZo Complaint Dossier + bank/UPI statement + counterparty phone/UPI ID listed above.',
+    '3. Request immediate Bank Account Lien / Hold under BNS Sec 316/318 & IT Act Sec 66D during Golden Hour.',
+    '4. Notice of Transparency: Both parties verified KYC, contact, masked ID & transaction records are disclosed equitably.',
+    '5. Law enforcement queries referencing this Case Ref may verify integrity against the SHA-256 digest below.',
   ];
-  legalLines.slice(0, 6).forEach((ln, i) => {
-    drawText(ln, 46, 198 - i * 16, 8.7, false, [0.15, 0.2, 0.28]);
+  legalLines.forEach((ln, i) => {
+    drawText(ln, 37, 204 - i * 19, 8.2, false, [0.15, 0.2, 0.28]);
   });
 
-  // Footer Digital Integrity Seal
-  drawBox(36, 32, 540, 60, [0.06, 0.09, 0.16]);
+  // Footer Tamper-Evident Cryptographic Seal (30..98)
+  drawBox(30, 30, 552, 68, [0.07, 0.09, 0.16]);
   drawText(
-    `DIGITALLY SEALED BY FLIPZO RISK & COMPLIANCE DESK   |   SHA-256 INTEGRITY DIGEST: ${shaSeal}`,
-    46,
-    72,
-    8.5,
+    `DIGITALLY SEALED BY FLIPZO COMPLIANCE DESK   |   SHA-256 INTEGRITY SEAL: ${shaSeal}`,
+    38,
+    80,
+    8.2,
     true,
-    [0.65, 0.95, 0.82]
+    [0.64, 0.95, 0.81]
   );
   drawText(
     `Case: ${complaint.complaintCode}   |   Match ID: ${complaint.matchId?.toString() || 'N/A'}   |   Record ID: ${complaint.exchangeRecordId?.toString() || 'N/A'}`,
-    46,
-    56,
-    8.2,
+    38,
+    64,
+    8,
     false,
-    [0.82, 0.86, 0.92]
+    [0.84, 0.88, 0.94]
   );
   drawText(
-    'This document is system-generated from verified FlipZo MongoDB audit records and contains zero manually altered fields.',
-    46,
-    41,
+    `UTC Timestamp: ${utcTime}   |   Both Parties Disclosed Transparently Without Manual Modification`,
+    38,
+    50,
     7.8,
     false,
-    [0.62, 0.68, 0.76]
+    [0.75, 0.8, 0.88]
+  );
+  drawText(
+    'This official platform-generated complaint PDF mirrors immutable FlipZo MongoDB audit collections.',
+    38,
+    37,
+    7.4,
+    false,
+    [0.58, 0.64, 0.72]
   );
 
   const streamBody = ops.join('\n');
@@ -452,12 +456,16 @@ export async function buildEnrichedCyberComplaintPdfBuffer(complaint: IFraudComp
   const [reporterDoc, accusedDoc, matchDoc, chatCount] = await Promise.all([
     complaint.reporterId
       ? User.findById(complaint.reporterId)
-          .select('+encryptedKycProfile verifiedLegalName boundUpiId verificationStatus')
+          .select(
+            '+encryptedKycProfile verifiedLegalName boundUpiId verificationStatus accountStatus preferredMeetupArea currentAreaLabel createdAt reputation'
+          )
           .lean()
       : Promise.resolve(null),
     complaint.accusedUserId
       ? User.findById(complaint.accusedUserId)
-          .select('+encryptedKycProfile verifiedLegalName boundUpiId accountStatus suspiciousFlagsCount verificationStatus')
+          .select(
+            '+encryptedKycProfile verifiedLegalName boundUpiId accountStatus suspiciousFlagsCount verificationStatus preferredMeetupArea currentAreaLabel createdAt reputation'
+          )
           .lean()
       : Promise.resolve(null),
     complaint.matchId
@@ -470,6 +478,13 @@ export async function buildEnrichedCyberComplaintPdfBuffer(complaint: IFraudComp
     reporterLegalName: reporterDoc?.verifiedLegalName,
     reporterBoundUpi: reporterDoc?.boundUpiId,
     reporterKycTier: reporterDoc?.verificationStatus?.level,
+    reporterPhoneVerified: Boolean(reporterDoc?.verificationStatus?.phoneVerified),
+    reporterEmailVerified: Boolean(reporterDoc?.verificationStatus?.emailVerified),
+    reporterIdentityVerified: Boolean(reporterDoc?.verificationStatus?.identityVerified),
+    reporterAccountStatus: reporterDoc?.accountStatus,
+    reporterArea: reporterDoc?.currentAreaLabel || reporterDoc?.preferredMeetupArea,
+    reporterCompletedCount: reporterDoc?.reputation?.completedExchanges ?? 0,
+    reporterDisputedCount: reporterDoc?.reputation?.disputedExchanges ?? 0,
     reporterMaskedAadhaar: reporterDoc?.encryptedKycProfile?.maskedAadhaarEnc
       ? safeDecryptSensitiveText(reporterDoc.encryptedKycProfile.maskedAadhaarEnc, 'Protected (Encrypted)')
       : undefined,
@@ -478,7 +493,13 @@ export async function buildEnrichedCyberComplaintPdfBuffer(complaint: IFraudComp
       : undefined,
     accusedLegalName: accusedDoc?.verifiedLegalName,
     accusedBoundUpi: accusedDoc?.boundUpiId,
+    accusedPhoneVerified: Boolean(accusedDoc?.verificationStatus?.phoneVerified),
+    accusedEmailVerified: Boolean(accusedDoc?.verificationStatus?.emailVerified),
+    accusedIdentityVerified: Boolean(accusedDoc?.verificationStatus?.identityVerified),
     accusedAccountStatus: accusedDoc?.accountStatus,
+    accusedArea: accusedDoc?.currentAreaLabel || accusedDoc?.preferredMeetupArea,
+    accusedCompletedCount: accusedDoc?.reputation?.completedExchanges ?? 0,
+    accusedDisputedCount: accusedDoc?.reputation?.disputedExchanges ?? 0,
     accusedFlagsCount: accusedDoc?.suspiciousFlagsCount,
     accusedMaskedAadhaar: accusedDoc?.encryptedKycProfile?.maskedAadhaarEnc
       ? safeDecryptSensitiveText(accusedDoc.encryptedKycProfile.maskedAadhaarEnc, 'Protected (Encrypted)')

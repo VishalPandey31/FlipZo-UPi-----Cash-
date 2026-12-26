@@ -647,12 +647,14 @@ export async function requestAiCallback(params: {
           : {}),
         user_data: {
           flipzo_call_id: callRecord._id.toString(),
+          caller_display_name: 'FlipZo Customer Executive',
+          caller_name: 'FlipZo Customer Executive',
           customer_name: callerUser?.name || 'FlipZo User',
           call_purpose: params.purpose,
           preferred_language: params.language,
           live_flipzo_context: contextSnapshot,
           ivr_language_rule:
-            'Present 1 for English, 2 for Hindi, 3 for Marathi. The moment caller selects 1/2/3 via keypad or speech, call select_language tool and stay strictly in that locked language until the end of the call.',
+            'Always greet as FlipZo Customer Executive. Present 1 for English, 2 for Hindi, 3 for Marathi. The moment caller selects 1/2/3 via keypad or speech, call select_language tool and stay strictly in that locked language until the end of the call.',
         },
       }),
     });

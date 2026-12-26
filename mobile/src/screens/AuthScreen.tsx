@@ -450,7 +450,7 @@ export function AuthScreen() {
                   style={styles.input}
                 />
 
-                <Text style={styles.label}>Gmail Address (Free Backup OTP)</Text>
+                <Text style={styles.label}>Gmail Address</Text>
                 <TextInput
                   value={phoneEmail}
                   onChangeText={(txt) => {
@@ -462,9 +462,6 @@ export function AuthScreen() {
                   placeholder="yourname@gmail.com"
                   style={styles.input}
                 />
-                <Text style={{ fontSize: 11, color: Colors.textMuted, marginTop: -4 }}>
-                  Unverified numbers automatically receive BOTH Your Phone OTP &amp; Your Gmail OTP in Gmail for ₹0.
-                </Text>
 
                 {otpSent && (
                   <>
@@ -528,7 +525,7 @@ export function AuthScreen() {
                         style={styles.secondaryBtn}
                       >
                         <Text style={styles.secondaryBtnText}>
-                          Send Both Phone &amp; Gmail OTP to Gmail (Free)
+                          Send OTP to Gmail Instead
                         </Text>
                       </Pressable>
                     )}

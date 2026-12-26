@@ -449,7 +449,10 @@ export function AiConciergeScreen({
       setCallProvider(cr?.provider || 'in-app-ai-call');
       setPstnStatus(cr?.status || 'RINGING');
       setCallSeconds(0);
-      setCallNotice(res.data?.data?.message || `Dialing ${cleanPhone} on your phone...`);
+      setCallNotice(
+        res.data?.data?.message ||
+          `Calling ${cleanPhone} from FlipZo Customer Executive...`
+      );
       setCallStage('RINGING');
       void api
         .get('/ai/call/history')
@@ -513,11 +516,11 @@ export function AiConciergeScreen({
           <Ionicons name="sparkles" size={16} color="#FFF" />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.topTitle}>FlipZo AI Support</Text>
+          <Text style={styles.topTitle}>FlipZo Customer Executive</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
             <View style={styles.onlineDotSmall} />
             <Text style={styles.topSub}>
-              {pstnReady ? 'Live Chat & Real Phone Call' : 'Online · Instant AI Support'}
+              {pstnReady ? 'Live Chat & Voice Support Call' : 'Online · Instant AI Support'}
             </Text>
           </View>
         </View>
